@@ -203,20 +203,20 @@ public class M0FoundationTests
         Assert.Contains("user_external_identities", authenticationUp, StringComparison.Ordinal);
         Assert.Contains("migrationBuilder.DropTable", authenticationDown, StringComparison.Ordinal);
         Assert.Contains("name: \"user_external_identities\"", authenticationDown, StringComparison.Ordinal);
-        Assert.Equal("079F9D8D9D14043CC2170C3EB38BA9CB27667D5AE45500855E1FF47FCE90BF65", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261119093531_InitialIdentityOrganisationProject.cs")));
-        Assert.Equal("ACF1865B0D30CC141897C963A2EFEF2A05546C9D426D0678D3ACCD611D77130D", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261119093531_InitialIdentityOrganisationProject.Designer.cs")));
-        Assert.Equal("A8E2E0E7671A168900B8D6F764F4EB8E84B09B72396464A4F7C8DFBA8124CA04", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261119144426_AddIdentityAuthenticationFoundation.cs")));
-        Assert.Equal("D13A139B305CA7BFF21BE42EB0DD9F1F128032A16FED2CCA7BF208A133784C17", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261119144426_AddIdentityAuthenticationFoundation.Designer.cs")));
-        Assert.Equal("1E9BDB1B569A8C688DB9B2C8387A9E427497E8F02DADE43B350949AE6B20A2B8", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120024608_AddPortfolioItemsAndServiceCategories.cs")));
-        Assert.Equal("C68C18CD67FEB82833D2BCC29FD646B73350DFA7A3C796BF89D6CA889B3664E2", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120024608_AddPortfolioItemsAndServiceCategories.Designer.cs")));
-        Assert.Equal("0E6C2671974856A379FE5261357EEDBB6BD2FDD97F58207D50D3B5B9E4E36D9C", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120041754_AddStaffAndSavedContractors.cs")));
-        Assert.Equal("070267E7441CAAE72E91E82D9AEBDE4B2C28122E5D5EF443A1A35FD6B5DFF1D4", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120041754_AddStaffAndSavedContractors.Designer.cs")));
-        Assert.Equal("552C0CC539A80C2984470422CE36F08689F6839998BBE5B1D155304B7B19CB5F", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120042551_AddFileAssetsAndFileDeletionJobs.cs")));
-        Assert.Equal("BD68FBD5E9369B8DA0827C101AEC756B4B97F573A9D32AE8B331BB0AAF34080F", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120042551_AddFileAssetsAndFileDeletionJobs.Designer.cs")));
-        Assert.Equal("2FE8DBB69CC11D8863C1EA2BAC7C0913C361C52838BB67030F5D86C6ED3F8663", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120050449_AddProjectAccessAndHistory.cs")));
-        Assert.Equal("25581CB8C44C1892F4518B832771641310C22C59170E85FDFEF0776026F0E3C1", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120050449_AddProjectAccessAndHistory.Designer.cs")));
-        Assert.Equal("56D0CE53A2AF75F15F06F92C92ACEE17DC11CC8E53ED231AD6AB70F78E45BEF4", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120055005_AddTenderQuotationsAndAgreements.cs")));
-        Assert.Equal("9E994C2C1587F7CDB8E4DB773A52D7F2473FC57F5A38FDA59CB7FF201024ED70", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120055005_AddTenderQuotationsAndAgreements.Designer.cs")));
+        Assert.Equal("902903E7D75BECBECD409EA5E8E74A5FE66C417BABA4F456933953B768744FE8", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261119093531_InitialIdentityOrganisationProject.cs")));
+        Assert.Equal("38DBB4228F7A04C9DDA2E6C8F246D7487E69F75E13D14C68B090B63D5D7C8BE8", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261119093531_InitialIdentityOrganisationProject.Designer.cs")));
+        Assert.Equal("209CDCB23E0CA6CBC41B6BCBA0E8F063787EAD7461FF5ACC4BF04C8070079AE0", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261119144426_AddIdentityAuthenticationFoundation.cs")));
+        Assert.Equal("70A36A1446EBF3263C2E434090BEAA47409D51B6C159ECBC3AB100D7DD1C2AB9", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261119144426_AddIdentityAuthenticationFoundation.Designer.cs")));
+        Assert.Equal("10F4A6A4B68371F9FBF891A0E2FB19BA99454D474C5EDA0B157A1123411B507E", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120024608_AddPortfolioItemsAndServiceCategories.cs")));
+        Assert.Equal("E3C49119AD4DCFDFE89647BEF095BBA163FF89ED5CB456D8A43483BEB1CBC5F9", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120024608_AddPortfolioItemsAndServiceCategories.Designer.cs")));
+        Assert.Equal("10C37A98EACF15C96FA54EEB7AE1C721AA1E023839B855181847C6D9B8CC3274", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120041754_AddStaffAndSavedContractors.cs")));
+        Assert.Equal("483412FF9E9EC6E3382B6A5A319B33C6FCFCCD57B2AED7FEF9CECC11E42A00CE", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120041754_AddStaffAndSavedContractors.Designer.cs")));
+        Assert.Equal("CA7C4048BF304F1B2819B403794FA409E75EA0E1A7B79A46424B23D8C3FEDA31", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120042551_AddFileAssetsAndFileDeletionJobs.cs")));
+        Assert.Equal("06C7CFC722A1E1ABAE6371E6018D260DF27FCA06DDAC6052CDA3D60DD65A491E", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120042551_AddFileAssetsAndFileDeletionJobs.Designer.cs")));
+        Assert.Equal("0B40830BC90FBE881F89E66D9B4A6E75CC9C6DAE92A06D2CF13E4B54D57C7DCD", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120050449_AddProjectAccessAndHistory.cs")));
+        Assert.Equal("4984B0E959E0F01CEFA878867EF18BF89322F821A3A8FAE1E871E7407F61E9E0", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120050449_AddProjectAccessAndHistory.Designer.cs")));
+        Assert.Equal("267C9DEC14D483C99333ABE34F61E7452F715F31EB8EB120E180F68C3EC6F4B8", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120055005_AddTenderQuotationsAndAgreements.cs")));
+        Assert.Equal("B52CB3FD58A2A52BA4CD4306FBEB1549C05D14659B741A4404DC2056B566BFB6", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120055005_AddTenderQuotationsAndAgreements.Designer.cs")));
         var tender = File.ReadAllText(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120055005_AddTenderQuotationsAndAgreements.cs"));
         var tenderUp = Between(tender, "void Up", "void Down");
         var tenderDown = After(tender, "void Down");
@@ -256,7 +256,7 @@ public class M0FoundationTests
         Assert.Contains("tender_invitation_documents", snapshot, StringComparison.Ordinal);
         Assert.Contains("agreement_signatures", snapshot, StringComparison.Ordinal);
         Assert.DoesNotContain("project_tasks", snapshot, StringComparison.Ordinal);
-        Assert.Equal("846D3ABF84306483DB05582C9DF48CDE12B0EA451DCFBF321518173522BF636A", HashFile(snapshotPath));
+        Assert.Equal("3723044D8F25116095C60EA081E73E7A2AB44A6CC71EEAB216B4AAC88748556F", HashFile(snapshotPath));
     }
 
     [Fact]
@@ -365,7 +365,47 @@ public class M0FoundationTests
     private static IEnumerable<string?> ReferencedNames(Assembly assembly) =>
         assembly.GetReferencedAssemblies().Select(reference => reference.Name);
 
-    private static string HashFile(string path) => Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path)));
+    [Fact]
+    public void Canonical_migration_hash_treats_crlf_as_lf_and_detects_source_changes()
+    {
+        var source = "migrationBuilder.CreateTable(\n    name: \"users\");\n"u8.ToArray();
+        var crlf = new byte[source.Length + CountLf(source)];
+        var target = 0;
+        foreach (var value in source)
+        {
+            if (value == (byte)'\n')
+            {
+                crlf[target++] = (byte)'\r';
+            }
+
+            crlf[target++] = value;
+        }
+
+        Assert.Equal(HashCanonicalBytes(source), HashCanonicalBytes(crlf));
+
+        var changed = "migrationBuilder.CreateTable(\n    name: \"accounts\");\n"u8.ToArray();
+        Assert.NotEqual(HashCanonicalBytes(source), HashCanonicalBytes(changed));
+    }
+
+    private static int CountLf(byte[] content) => content.Count(value => value == (byte)'\n');
+
+    private static string HashFile(string path) => HashCanonicalBytes(File.ReadAllBytes(path));
+
+    private static string HashCanonicalBytes(byte[] content)
+    {
+        var normalized = new List<byte>(content.Length);
+        for (var index = 0; index < content.Length; index++)
+        {
+            if (content[index] == (byte)'\r' && index + 1 < content.Length && content[index + 1] == (byte)'\n')
+            {
+                continue;
+            }
+
+            normalized.Add(content[index]);
+        }
+
+        return Convert.ToHexString(SHA256.HashData(normalized.ToArray()));
+    }
 
     private static string FindRepositoryRoot()
     {

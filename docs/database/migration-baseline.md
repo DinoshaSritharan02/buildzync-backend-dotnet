@@ -69,6 +69,8 @@ dotnet test BuildZync.sln --no-build
 | `20261119144426_AddIdentityAuthenticationFoundation.Designer.cs` | `D13A139B305CA7BFF21BE42EB0DD9F1F128032A16FED2CCA7BF208A133784C17` |
 | `BuildZyncDbContextModelSnapshot.cs` | `68A58D727C6255000622B2B4422622C1191CF0095DF5119043B7E1CFC9035DF1` |
 
+These historical values are the raw Windows working-copy hashes, including CRLF. The migration governance test now hashes CRLF as LF before comparison. Its expected values are the Git blob hashes, so Windows and Linux checkouts compare the same source bytes. A change other than a CRLF pair still changes the hash.
+
 ## State after the B1 round trip
 
 After the earlier B1 round trip, `buildzync_m0_fresh_test` was at B1. It had both history rows, 8 empty application tables, 13 `NO ACTION` foreign keys, 4 checks, and 27 indexes. The database was not dropped.
