@@ -1,0 +1,26 @@
+name: backend
+
+on:
+  pull_request:
+  push:
+    branches:
+      - dev1
+      - develop
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - name: Restore
+        run: dotnet restore BuildZync.sln
+      - name: Build
+        run: dotnet build BuildZync.sln --no-restore
+      - name: Test
+        run: dotnet test BuildZync.sln --no-build
+
+# This workflow does not connect to buildzync_dev, buildzync_migration_test, or buildzync_m0_fresh_test.
+# Architecture, health, and migration-governance tests use an in-process model connection only.

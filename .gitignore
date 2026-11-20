@@ -480,3 +480,7 @@ $RECYCLE.BIN/
 
 # Vim temporary swap files
 *.swp
+
+# Local secret files. ASP.NET user secrets normally live outside this repository.
+secrets.json
+appsettings.*.local.json
