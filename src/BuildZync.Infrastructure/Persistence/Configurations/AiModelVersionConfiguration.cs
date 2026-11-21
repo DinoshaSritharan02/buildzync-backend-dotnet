@@ -32,6 +32,7 @@ public class AiModelVersionConfiguration : IEntityTypeConfiguration<AiModelVersi
         builder.Property(row => row.ApprovedAt).HasColumnName("approved_at").HasColumnType("timestamptz");
         builder.Property(row => row.DeployedAt).HasColumnName("deployed_at").HasColumnType("timestamptz");
         builder.Property(row => row.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
+        builder.HasIndex(row => new { row.OrgId, row.ModelKey, row.ModelVersion }).IsUnique();
         builder.HasIndex(row => new { row.ModelKey, row.ModelVersion }).IsUnique().HasFilter("org_id IS NULL");
     }
 }

@@ -1,6 +1,28 @@
 # Migration baseline
 
+## Current status — 21 November 2026
+
+This is the current database status. The sections from “M0-04 evidence” through “B5 tender, quotation and agreement evidence” are historical test records. Their table counts, snapshot hashes, and “final disposable state” sentences describe the database at the end of that earlier test. They are not the current schema.
+
+Current verified baseline, on `buildzync_m0_fresh_test` only:
+
+- Runtime model, canonical snapshot, and disposable PostgreSQL each have 97 application tables.
+- Public tables: 98, including `__EFMigrationsHistory`.
+- Applied migrations: 16. The ordered IDs are listed in the B6–B14 section below.
+- Foreign keys: 289. `NO ACTION`: 287. `CASCADE`: 2, the portfolio key and the quotation-line key.
+- Check constraints: 28.
+- Public indexes: 411, including the EF history primary-key index. The migration chain matches 410 indexes after that history index is excluded.
+- Non-history constraints matching the chain: 414, which is 97 primary keys, 289 foreign keys, and 28 checks.
+- `company_ai_doc_chunks` is not mapped and was not created. pgvector is not installed.
+- `UNIQUE(invite,file)` and `UNIQUE(PO,item_code)` remain unresolved aliases.
+- The Dev1–Dev2 develop merge is pending. M0-17 is not frozen.
+- The nine B6–B14 migration pairs are uncommitted. Hosted GitHub CI has not run for them.
+- Nothing in this chain was applied to `buildzync_dev`, `buildzync_migration_test`, or production.
+- Overall M0 is not accepted.
+
 ## M0-04 evidence
+
+Historical B0/B1 test record from 20 November 2026. The “still uncommitted” sentence and the two-migration order describe that test, not the current 16-migration working tree.
 
 Task ID: M0-04.
 
@@ -94,6 +116,8 @@ The B0/B1 chain passed migration-from-zero testing on the disposable database in
 
 ## B2 evidence
 
+Historical. The snapshot count in this section is the count at the end of the B2 test.
+
 Task IDs: M0-03 and M0-04. Date: 20 November 2026. Branch: `dev1`. No commit was created.
 
 Migration: `20261120024608_AddPortfolioItemsAndServiceCategories`.
@@ -120,6 +144,8 @@ Snapshot SHA-256: `4BDE2592E03F8CA7C30AEE4BDA0322F7958E7096A5697AAECC635C7096A62
 B3–B14 were not migrated by the B2 run. The later B3 and early file-asset evidence is recorded below. pgvector still blocks `company_ai_doc_chunks`. Overall M0 is not accepted.
 
 ## B3 and early file-asset evidence
+
+Historical. The snapshot hashes in this section are the hashes at the end of those tests.
 
 Task IDs: M0-03 and M0-04. Date: 20 November 2026. Branch: `dev1`. No commit was created.
 
@@ -153,6 +179,8 @@ Final disposable state: early file slice. History rows are B0, B1, B2, `20261120
 
 ## B4 project access and history evidence
 
+Historical. “Final disposable state: B4” means the end of this test, before B5.
+
 Task IDs: M0-03 and M0-04. Date: 20 November 2026. Branch: `dev1`. No commit was created.
 
 The isolated model contained the existing 15 tables plus T08 `project_attachments`, T09 `project_status_history`, T10 `private_owner_invites`, T56 `project_memberships`, and T57 `project_instructions`. The scope check reported 20 tables, 41 foreign keys, one cascade, and 40 `NO ACTION` relationships. The only omitted relationship was `project_instructions.task_id → project_tasks.id`. The column stayed `character varying(64)` and nullable. `file_asset_id` was included because `file_assets` already exists. Temporary host guards and the temporary relationship omission were not copied back. The canonical `ProjectInstructionConfiguration` still declares `HasOne<ProjectTask>()`. The original runtime model still has 97 configuration files.
@@ -181,6 +209,8 @@ Final disposable state: B4. History rows are B0, B1, B2, `20261120041754_AddStaf
 77 mapped tables remained unmigrated at the end of B4. The later B5 execution is recorded below.
 
 ## B5 tender, quotation and agreement evidence
+
+Historical B5-era record. The 29-table snapshot and the statement that B6 had not started were true at the end of this test on 20 November 2026. The next section replaces them.
 
 Task IDs: M0-03 and M0-04. Date: 20 November 2026. Branch: `dev1`. No commit was created.
 
@@ -213,15 +243,60 @@ All checked application tables were empty. B0 through B4 hashes were unchanged. 
 
 Final disposable state: B5. History ends at `20261120055005_AddTenderQuotationsAndAgreements`, product version `10.0.4`. 29 empty application tables. 70 foreign keys, of which two are `CASCADE` and 68 are `NO ACTION`. 6 checks. 113 indexes.
 
-68 mapped tables remain unmigrated. B6 is the next dependency-safe slice and must restore the deferred instruction foreign key when `project_tasks` is introduced. B12 still has an extra unfiltered unique on `ai_feature_configs.feature_code`. B14 is still missing `UNIQUE(org_id, model_key, model_version)`. `UNIQUE(invite,file)` and `UNIQUE(PO,item_code)` remain unresolved aliases. pgvector still blocks `company_ai_doc_chunks`. M0-03 remains 97 of 98 mapped. M0-04 physical coverage is 29 of 98. Overall M0 is not accepted.
+Historical conclusion at the end of the B5 test: 68 mapped tables remained unmigrated, B6 was the next slice, the B12 unfiltered unique and the missing B14 tenant unique were still model defects, and physical coverage was 29 of 98 proposed tables. Those defects were later corrected and migrated. `UNIQUE(invite,file)`, `UNIQUE(PO,item_code)`, and the pgvector block remained open. Overall M0 was not accepted then and is not accepted now.
 
 
 
+
+## B6–B14 recovery and completion evidence
+
+This section is the current physical evidence. Date: 21 November 2026. Branch: `dev1`. HEAD stayed `b3b6378fd28af2ce1c6fcb027e7816f0a7c146b7`. No commit, push, merge, or protected-database connection was made. The user-secret database name is a protected database and was not used. Every EF and psql command forced `Database=buildzync_m0_fresh_test` on `127.0.0.1` as `buildzync_app`, and checked `current_database()`, `current_user`, and owner before changing schema. `buildzync_dev`, `buildzync_migration_test`, and production were not migration targets.
+
+Ordered migration history:
+
+1. `20261119093531_InitialIdentityOrganisationProject`
+2. `20261119144426_AddIdentityAuthenticationFoundation`
+3. `20261120024608_AddPortfolioItemsAndServiceCategories`
+4. `20261120041754_AddStaffAndSavedContractors`
+5. `20261120042551_AddFileAssetsAndFileDeletionJobs`
+6. `20261120050449_AddProjectAccessAndHistory`
+7. `20261120055005_AddTenderQuotationsAndAgreements`
+8. `20261120171622_AddExecutionTasksAndInspections`
+9. `20261120172159_AddWorkforceAndDailyEvidence`
+10. `20261120172624_AddProcurementFoundation`
+11. `20261120172956_AddOwnerDecisionCycle`
+12. `20261120173230_AddCommercialDocumentsAndHandover`
+13. `20261120182925_AddClaimsPaymentsAndAdjustments`
+14. `20261121022459_AddAdministrationNotificationsAndAudit`
+15. `20261121023148_AddAiJobOutputs`
+16. `20261121023814_AddOptionalModelLineage`
+
+B6–B10 already existed and were not regenerated. Their CRLF-normalized SHA-256 hashes matched the values recorded before rollback. Reverse rollback from B10 to B5, forward reapply, and idempotent replay all matched the migration artifacts: table names, primary keys, foreign keys, check constraints, and indexes. Application tables stayed empty. B6 rollback left nullable `project_instructions.task_id` and removed its foreign key and index. Decision-cycle rollback left nullable `material_requests.linked_decision_id` and removed its foreign key and index.
+
+| Slice | Migration | Snapshot tables | Cycle |
+|---|---|---:|---|
+| B6 | `20261120171622_AddExecutionTasksAndInspections` | 40 | Rollback, reapply, replay. Catalog matched. |
+| B7 | `20261120172159_AddWorkforceAndDailyEvidence` | 47 | Rollback, reapply, replay. Catalog matched. |
+| B8 | `20261120172624_AddProcurementFoundation` | 55 | Rollback, reapply, replay. Catalog matched. |
+| Decision cycle | `20261120172956_AddOwnerDecisionCycle` | 57 | Rollback, reapply, replay. Catalog matched. |
+| B9 remainder | `20261120173230_AddCommercialDocumentsAndHandover` | 71 | Rollback, reapply, replay. Catalog matched. |
+| B10 | `20261120182925_AddClaimsPaymentsAndAdjustments` | 77 | Rollback, reapply, replay. Catalog matched. |
+| B11 remainder | `20261121022459_AddAdministrationNotificationsAndAudit` | 87 | Isolated 87-table model. Apply, rollback to B10, reapply, replay. Ten tables only. `file_assets` was not recreated. |
+| B12 | `20261121023148_AddAiJobOutputs` | 94 | Isolated 94-table model. Apply, rollback to B11, reapply, replay. Feature-config uniques are `(org_id, feature_code)` and partial `feature_code WHERE org_id IS NULL`. |
+| B14 | `20261121023814_AddOptionalModelLineage` | 97 | Full 97-table model, excluding `company_ai_doc_chunks`. Apply, rollback to B12, reapply, replay. Tenant unique is `(org_id, model_key, model_version)`. Partial unique is `(model_key, model_version) WHERE org_id IS NULL`. No one-active-Deployed index. |
+
+Final disposable inventory after B14 replay: database `buildzync_m0_fresh_test`, user and owner `buildzync_app`, 16 history rows, 97 empty application tables, 98 public tables, 414 non-history constraints matching the migration chain, 410 non-history indexes, and no rows in application tables. The two `CASCADE` foreign keys remain the B2 portfolio key and the B5 quotation-line key. The restored instruction and material-request foreign keys are `NO ACTION`.
+
+Final snapshot hash: `66F63E19569AAB3A1972864F47154BBD5B664BFA82F0FD84DB5E6A9E486B2FA8`. Runtime model scope check: 97 tables, `company_ai_doc_chunks` absent. Temporary scoped copies stayed outside the repository. `ScopeModelDump` was not copied back.
+
+A later read-only catalog check on the same disposable database confirmed 289 foreign keys, 28 check constraints, and 411 public indexes. That index count includes the history primary-key index, so it is one higher than the 410 migration-chain indexes above. The 414 non-history constraints are the 97 primary keys, 289 foreign keys, and 28 checks. Local `dotnet test BuildZync.sln` passed 23 tests. The previously recorded model comparison reported no pending EF model changes. This audit’s documentation update did not rerun that comparison.
+
+`UNIQUE(invite,file)` and `UNIQUE(PO,item_code)` stay unresolved. Tax, rounding, retention, activation, and legal-evidence rules stay open. B13 `company_ai_doc_chunks` stays blocked because pgvector is not installed. The Dev1–Dev2 develop merge is still pending. M0-17 is not frozen. The B6–B14 files remain uncommitted, so hosted GitHub CI has not run for them. M0 is not accepted.
 
 ## Open schema decisions
 
 - Physical identifier type remains the proposed `VARCHAR(64)` baseline, not an approved permanent policy.
-- Foreign-key delete behavior remains `NoAction` because the foreign-key inventory does not define `ON DELETE`.
+- An undocumented foreign-key delete action uses the approved `ON DELETE NO ACTION` default. The two documented `CASCADE` keys are `organisation_portfolio_items.org_id` and `quotation_line_items.quotation_id`.
 - `organisation_memberships` uses the literal unfiltered unique `(org_id, user_id)`. Re-join history is unresolved.
 - Status and role values stay strings. Approved transition tables are `OPEN_POLICY`.
 - Money columns may be mapped as minor units, but live amounts must not be populated while tax, rounding, and backfill are `OPEN_POLICY`.

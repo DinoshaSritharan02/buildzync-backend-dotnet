@@ -1,14 +1,14 @@
 # B3–B14 migration readiness review
 
-Date: 20 November 2026. Reviewer role: Dev1 schema review.
+## Current status — 21 November 2026
 
-Execution update, 20 November 2026: B3 `20261120041754_AddStaffAndSavedContractors` and early file migration `20261120042551_AddFileAssetsAndFileDeletionJobs` were generated from isolated 13-table and 15-table models and tested on `buildzync_m0_fresh_test`.
+The runtime model, canonical snapshot, and `buildzync_m0_fresh_test` each have 97 application tables and 16 applied migrations. B6 through B14, except blocked B13, were generated and cycle-tested on that disposable database only. They were not applied to `buildzync_dev`, `buildzync_migration_test`, or production. Evidence is in `migration-baseline.md`.
 
-Later the same day, B4 `20261120050449_AddProjectAccessAndHistory` was generated from an isolated 20-table model and tested on `buildzync_m0_fresh_test`.
+B6 restored `project_instructions.task_id → project_tasks.id` with `ON DELETE NO ACTION`. B12 and B14 use the corrected unique indexes. B13 `company_ai_doc_chunks` remains blocked by pgvector. `UNIQUE(invite,file)` and `UNIQUE(PO,item_code)` remain unresolved. The Dev1–Dev2 develop merge is pending. M0-17 is not frozen. The new migration files are uncommitted, and hosted GitHub CI has not run for them. Overall M0 is not accepted.
 
-B5 `20261120055005_AddTenderQuotationsAndAgreements` was then generated from an isolated 29-table model and tested on the same database. The snapshot now has 29 tables. `project_tasks` is not a B5 table, so `DEFERRED-FK-B4-PROJECT-INSTRUCTIONS-TASK` stays open. `UNIQUE(invite,file)` was omitted because the aliases do not name physical columns. The other 10 B11 tables, B6–B10, B12, B14, and B13 were not generated. The planning findings below remain the baseline for the unmigrated slices. This update does not authorize the next slice.
+The text below is the 20 November 2026 planning review, followed by the same-day B3–B5 execution notes. Readiness labels such as `READY_FOR_APPROVAL`, `NEEDS_SOURCE_CORRECTION`, and “not generated” describe that review. They are not the current migration state. Snapshot counts of 10, 15, 20, and 29 tables in that text are historical.
 
-The original review text follows.
+Historical execution notes from 20 November 2026: B3 `20261120041754_AddStaffAndSavedContractors` and early file migration `20261120042551_AddFileAssetsAndFileDeletionJobs` were generated from isolated 13-table and 15-table models and tested on `buildzync_m0_fresh_test`. B4 `20261120050449_AddProjectAccessAndHistory` was generated from an isolated 20-table model. B5 `20261120055005_AddTenderQuotationsAndAgreements` was generated from an isolated 29-table model. At the end of that day the snapshot had 29 tables, the instruction foreign key was still deferred, and `UNIQUE(invite,file)` was omitted because the aliases do not name physical columns.
 
 Facts below come from Database/ER v3.2, the current EF manifest `v32-model-manifest.json`, the entity configurations, and the B0–B2 migration files. Recommendations and risk labels are marked as such. They do not change the approved `ON DELETE NO ACTION` default in `decisions/2026-11-20-fk-delete-default.md`.
 
@@ -38,7 +38,7 @@ B0–B2 hashes were unchanged at the start of this review:
 | B2 migration | `1E9BDB1B569A8C688DB9B2C8387A9E427497E8F02DADE43B350949AE6B20A2B8` |
 | B2 designer | `C68C18CD67FEB82833D2BCC29FD646B73350DFA7A3C796BF89D6CA889B3664E2` |
 
-`migration-proposal.md` still opens by saying the snapshot describes only B0/B1. That sentence is stale. The table in the same file, the snapshot, and the B2 evidence correctly include B2. This review does not rewrite that historical proposal.
+Historical review note: on 20 November 2026 this review found an opening in `migration-proposal.md` that still described only B0/B1. The 21 November reconciliation replaced that current-status opening. This paragraph does not describe the proposal file after that reconciliation.
 
 ### Remaining scope
 
@@ -270,7 +270,7 @@ High relationships still to be migrated, all `NO ACTION` unless noted:
 
 The medium group is the remaining 94 flagged relationships. They are mostly `project_id`, assignment, task, tender, and workforce links. Recommendation: write a deletion and retention workflow before production parent deletes. Do not block empty create-table migrations for that workflow.
 
-Explicit cascades remain exactly three in the dictionary: portfolio organisation (mapped, B2), quotation lines (mapped, not yet migrated), and chunk `doc_id` (not mapped). Do not add cascades.
+Historical review sentence: explicit cascades were exactly three in the dictionary: portfolio organisation (mapped, B2), quotation lines (mapped, and at that date not yet migrated), and chunk `doc_id` (not mapped). Do not add cascades. Quotation lines were migrated in B5. The chunk cascade remains unmapped with B13.
 
 ## 4. Dependency order
 
@@ -303,7 +303,7 @@ Recommended generation order:
 | 13 | B14, three tables, after adding the tenant unique | Step 2 | 97 |
 | 14 | B13, one table | Step 11 plus pgvector | 98 only after T47 is mapped |
 
-Steps 1–13 cover the 87 mapped tables that are not yet migrated. The snapshot total at step 13 is 97, the same as today's runtime model. `file_assets`, `file_deletion_jobs`, `owner_decision_items`, and `decision_options` are counted in steps 2 and 8, so they are not counted again inside B9 or B11. Step 14 adds the unmapped dictionary table and reaches 98 only after that table is mapped. These counts are the recommended plan. They are not generated migrations.
+Historical plan note: when this table was written, steps 1–13 described 87 mapped tables that were not yet migrated, and the text said they were not generated migrations. Steps 1–4 were then executed on 20 November 2026. Steps 5–13 were executed on 21 November 2026 on `buildzync_m0_fresh_test` only. Step 14, B13, remains ungenerated because pgvector is not installed. `file_assets`, `file_deletion_jobs`, `owner_decision_items`, and `decision_options` are counted in steps 2 and 8, so they are not counted again inside B9 or B11.
 
 B3–B12 and B14 do not require B13. Only B13 is `BLOCKED_BY_B13` in the sense that it is the blocked table. Nothing else is blocked by it.
 
@@ -332,7 +332,7 @@ Status labels: source and model agree unless a row says otherwise.
 
 Rollback of a slice is safe only while a later slice has not been applied and the new tables are empty. A deferred `AddForeignKey` rolls back by dropping that foreign key, not by dropping the earlier table. Do not use migration `0`. Do not roll back B0 or B1 while removing a later slice.
 
-Scoped generation repeats the B2 method: a temporary copy outside the repository, exactly the configurations in the approved closure, no secret files, and `dotnet ef migrations add` only in that copy. Before generation, the temporary model must report no pending changes against the previous snapshot. After inspection, copy back only the new migration, its designer, and the snapshot. Do not copy temporary relationship deletions. Do not run `migrations add` on the 97-table model. One such command would try to create all 87 missing tables.
+Historical generation rule, retained for any future slice such as B13: use a temporary copy outside the repository, include exactly the configurations in the approved closure, and copy back only the inspected migration, designer, and snapshot. Do not copy temporary relationship deletions. Do not run `migrations add` on a model that still contains unrelated unmigrated tables. That warning applied when 87 mapped tables were absent. It does not mean those tables are absent now.
 
 ## 6. Decision and approval register
 

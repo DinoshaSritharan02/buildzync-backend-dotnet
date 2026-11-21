@@ -1,6 +1,12 @@
 # v3.2 table coverage
 
-Source: Database/ER v3.2 data dictionary. 98 tables, 1180 columns, 292 foreign keys. This file records the EF model. It is not a migration approval or a PostgreSQL execution record. Physical coverage through B5 is recorded in `migration-baseline.md`.
+## Current status — 21 November 2026
+
+Source: Database/ER v3.2 data dictionary. 98 proposed tables, 1180 columns, 292 foreign keys. The EF model maps 97 tables. The canonical snapshot and `buildzync_m0_fresh_test` also have those 97 application tables, applied by 16 migrations. Physical evidence is in `migration-baseline.md`.
+
+`company_ai_doc_chunks` is the unmapped table and is blocked by pgvector. The two unresolved uniqueness aliases are `UNIQUE(invite,file)` and `UNIQUE(PO,item_code)`. `daily_site_reports` uniqueness was resolved from section 7.2 and is not one of those open aliases. The Dev1–Dev2 develop merge is pending. M0-17 is not frozen. The B6–B14 migration files are uncommitted, and hosted GitHub CI has not run for them. This schema was not applied to `buildzync_dev`, `buildzync_migration_test`, or production. Overall M0 is not accepted.
+
+The table statuses below are the mapping classification used while the model was built. `ALREADY_MAPPED` and `NEWLY_MAPPED` do not mean the table is absent from the current snapshot. Every mapped row is in the 97-table snapshot. Only `BLOCKED_PGVECTOR` is outside it.
 
 Global foreign-key default, approved by the project owner on 20 November 2026: an undocumented delete action is PostgreSQL `ON DELETE NO ACTION`. Explicit dictionary actions override that default.
 
@@ -125,8 +131,9 @@ These columns do not say `NOT NULL` or `NULL`. They are mapped as optional.
 
 ## Unresolved uniqueness text
 
-These notes do not use physical column names, so no index was created from them.
+These two notes do not use physical column names, so no index was created from them.
 
 - `tender_invitation_documents`: UNIQUE(invite,file)
-- `daily_site_reports`: UNIQUE(project,date,supervisor,version_no)
 - `purchase_order_lines`: UNIQUE(PO,item_code)
+
+`daily_site_reports`: the note UNIQUE(project,date,supervisor,version_no) was resolved by the physical unique index in section 7.2. It is not an open alias.
