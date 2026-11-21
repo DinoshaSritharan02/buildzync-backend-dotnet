@@ -159,6 +159,33 @@ public class M0FoundationTests
     }
 
     [Fact]
+    public void Ai_registry_indexes_follow_the_dictionary_and_the_snapshot()
+    {
+        var options = new DbContextOptionsBuilder<BuildZyncDbContext>().UseNpgsql(ModelOnlyConnectionString).Options;
+        using var db = new BuildZyncDbContext(options);
+        var model = db.GetService<IDesignTimeModel>().Model;
+        var featureIndexes = model.GetEntityTypes().Single(entity => entity.GetTableName() == "ai_feature_configs").GetIndexes().Where(index => index.IsUnique).ToArray();
+        var versionIndexes = model.GetEntityTypes().Single(entity => entity.GetTableName() == "ai_model_versions").GetIndexes().Where(index => index.IsUnique).ToArray();
+
+        Assert.Equal(2, featureIndexes.Length);
+        Assert.Contains(featureIndexes, index => Columns(index).SequenceEqual(["org_id", "feature_code"]) && index.GetFilter() is null);
+        Assert.Contains(featureIndexes, index => Columns(index).SequenceEqual(["feature_code"]) && index.GetFilter() == "org_id IS NULL");
+        Assert.Equal(2, versionIndexes.Length);
+        Assert.Contains(versionIndexes, index => Columns(index).SequenceEqual(["org_id", "model_key", "model_version"]) && index.GetFilter() is null);
+        Assert.Contains(versionIndexes, index => Columns(index).SequenceEqual(["model_key", "model_version"]) && index.GetFilter() == "org_id IS NULL");
+        var snapshotText = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "BuildZyncDbContextModelSnapshot.cs"));
+        Assert.Equal(97, Regex.Matches(snapshotText, @"b\.ToTable\(").Count);
+        Assert.Contains("b.HasIndex(\"OrgId\", \"FeatureCode\")", snapshotText, StringComparison.Ordinal);
+        Assert.Contains("b.HasIndex(\"FeatureCode\")", snapshotText, StringComparison.Ordinal);
+        Assert.Contains(".HasFilter(\"org_id IS NULL\")", snapshotText, StringComparison.Ordinal);
+        Assert.Contains("b.HasIndex(\"OrgId\", \"ModelKey\", \"ModelVersion\")", snapshotText, StringComparison.Ordinal);
+        Assert.Contains("b.HasIndex(\"ModelKey\", \"ModelVersion\")", snapshotText, StringComparison.Ordinal);
+    }
+
+    private static IEnumerable<string?> Columns(Microsoft.EntityFrameworkCore.Metadata.IReadOnlyIndex index) =>
+        index.Properties.Select(property => property.GetColumnName());
+
+    [Fact]
     public void Migration_chain_keeps_the_existing_b0_and_b1_identifiers()
     {
         var infrastructure = typeof(BuildZyncDbContext).Assembly;
@@ -174,7 +201,7 @@ public class M0FoundationTests
 
         Assert.True(migrationIds.Length >= 2);
         Assert.Equal(migrationIds.Distinct(StringComparer.Ordinal).OrderBy(id => id, StringComparer.Ordinal), migrationIds);
-        Assert.Equal(7, migrationIds.Length);
+        Assert.Equal(16, migrationIds.Length);
         Assert.Equal("20261119093531_InitialIdentityOrganisationProject", migrationIds[0]);
         Assert.Equal("20261119144426_AddIdentityAuthenticationFoundation", migrationIds[1]);
         Assert.Equal("20261120024608_AddPortfolioItemsAndServiceCategories", migrationIds[2]);
@@ -182,6 +209,15 @@ public class M0FoundationTests
         Assert.Equal("20261120042551_AddFileAssetsAndFileDeletionJobs", migrationIds[4]);
         Assert.Equal("20261120050449_AddProjectAccessAndHistory", migrationIds[5]);
         Assert.Equal("20261120055005_AddTenderQuotationsAndAgreements", migrationIds[6]);
+        Assert.Equal("20261120171622_AddExecutionTasksAndInspections", migrationIds[7]);
+        Assert.Equal("20261120172159_AddWorkforceAndDailyEvidence", migrationIds[8]);
+        Assert.Equal("20261120172624_AddProcurementFoundation", migrationIds[9]);
+        Assert.Equal("20261120172956_AddOwnerDecisionCycle", migrationIds[10]);
+        Assert.Equal("20261120173230_AddCommercialDocumentsAndHandover", migrationIds[11]);
+        Assert.Equal("20261120182925_AddClaimsPaymentsAndAdjustments", migrationIds[12]);
+        Assert.Equal("20261121022459_AddAdministrationNotificationsAndAudit", migrationIds[13]);
+        Assert.Equal("20261121023148_AddAiJobOutputs", migrationIds[14]);
+        Assert.Equal("20261121023814_AddOptionalModelLineage", migrationIds[15]);
         Assert.Single(snapshots);
         Assert.Single(
             Directory.GetFiles(FindRepositoryRoot(), "*ModelSnapshot.cs", SearchOption.AllDirectories),
@@ -217,6 +253,24 @@ public class M0FoundationTests
         Assert.Equal("4984B0E959E0F01CEFA878867EF18BF89322F821A3A8FAE1E871E7407F61E9E0", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120050449_AddProjectAccessAndHistory.Designer.cs")));
         Assert.Equal("267C9DEC14D483C99333ABE34F61E7452F715F31EB8EB120E180F68C3EC6F4B8", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120055005_AddTenderQuotationsAndAgreements.cs")));
         Assert.Equal("B52CB3FD58A2A52BA4CD4306FBEB1549C05D14659B741A4404DC2056B566BFB6", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120055005_AddTenderQuotationsAndAgreements.Designer.cs")));
+        Assert.Equal("184FE34E51BD64ADF5C7788BC0F032FFBC61CBCC2F7E45C54F963C50F7F33393", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120171622_AddExecutionTasksAndInspections.cs")));
+        Assert.Equal("423D19A3F6C45F8EF765C9F358059733681135B6F8B51265DBF5F95959586F58", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120171622_AddExecutionTasksAndInspections.Designer.cs")));
+        Assert.Equal("1C13DAA1A7E1227F9A200F0F8A23EE3B4C3D7D83B85DFCF3CFD7BADDC24811BD", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120172159_AddWorkforceAndDailyEvidence.cs")));
+        Assert.Equal("8FDB0C682FD382EE3137F856F4F16E4DE7C83698B6992B73552F2A74949CAE82", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120172159_AddWorkforceAndDailyEvidence.Designer.cs")));
+        Assert.Equal("7A35092A26D1E55AF55777A85E1B4AB70C6B2735691121B0AAE2B8397CA70BE0", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120172624_AddProcurementFoundation.cs")));
+        Assert.Equal("2A4FD144E238FCD04301C296E5B3043309860E286363DCBD44645A2566B3591F", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120172624_AddProcurementFoundation.Designer.cs")));
+        Assert.Equal("04501D4480E47AF7B288888A79ADADF6472A7E2A80AB6DAD16916A7C2AE71657", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120172956_AddOwnerDecisionCycle.cs")));
+        Assert.Equal("DE2FA09CB490776F595A1B31BFFCDDF9C1001049086892B9B166C783A4E35C91", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120172956_AddOwnerDecisionCycle.Designer.cs")));
+        Assert.Equal("AFAAE3A973D4D6B517F224D68A51CB7D3824987C5930FE02588C918D7FA98248", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120173230_AddCommercialDocumentsAndHandover.cs")));
+        Assert.Equal("BAA1EC0A219B46DBCF0FC26B85F034DEA6A16492DE807712239BB81FF88A50FF", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120173230_AddCommercialDocumentsAndHandover.Designer.cs")));
+        Assert.Equal("686D8E1C08B56467F96C870B4119951E3F475E2FEE64B0908C5457D664250EAE", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120182925_AddClaimsPaymentsAndAdjustments.cs")));
+        Assert.Equal("8F316954D9E572A18DFFBCF776455AEA4A992B3C400EE43C18737006EE7963F2", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120182925_AddClaimsPaymentsAndAdjustments.Designer.cs")));
+        Assert.Equal("EA33254B22DE7083CB3A1EBD74FC7D631563A4E4B1DA898DFFB7342CC53E7D12", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261121022459_AddAdministrationNotificationsAndAudit.cs")));
+        Assert.Equal("9ACFA49A5A3F518EC56E38551B5F1953A03EDAC4D47A77CFF9B7E85EAA8C2294", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261121022459_AddAdministrationNotificationsAndAudit.Designer.cs")));
+        Assert.Equal("B1330D00F9580A825B3461B0F231BA5A7BE196573A2CE42ED2D0FA49D8A6F736", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261121023148_AddAiJobOutputs.cs")));
+        Assert.Equal("CFD6DAF984F66DC1230FD2B82D63B844F6B592E381796DE6F75E784475D79AEF", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261121023148_AddAiJobOutputs.Designer.cs")));
+        Assert.Equal("0BD23A9658A803344BA1F071ECE79C31A4CB4DC84D16EA268A0A882EA24368B8", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261121023814_AddOptionalModelLineage.cs")));
+        Assert.Equal("129E78ECF884B9687CCE376DE059FFDDBD66123EFB9926E20C6042C85E025F54", HashFile(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261121023814_AddOptionalModelLineage.Designer.cs")));
         var tender = File.ReadAllText(Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "20261120055005_AddTenderQuotationsAndAgreements.cs"));
         var tenderUp = Between(tender, "void Up", "void Down");
         var tenderDown = After(tender, "void Down");
@@ -233,7 +287,7 @@ public class M0FoundationTests
         Assert.Equal(5, Regex.Matches(projectAccessDown, "DropTable").Count);
         var snapshotPath = Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "BuildZyncDbContextModelSnapshot.cs");
         var snapshot = File.ReadAllText(snapshotPath);
-        Assert.Equal(29, Regex.Matches(snapshot, @"b\.ToTable\(").Count);
+        Assert.Equal(97, Regex.Matches(snapshot, @"b\.ToTable\(").Count);
         Assert.Contains("organisation_portfolio_items", snapshot, StringComparison.Ordinal);
         Assert.Contains("service_categories", snapshot, StringComparison.Ordinal);
         Assert.Contains("owner_saved_contractors", snapshot, StringComparison.Ordinal);
@@ -255,8 +309,16 @@ public class M0FoundationTests
         Assert.Contains("agreements", snapshot, StringComparison.Ordinal);
         Assert.Contains("tender_invitation_documents", snapshot, StringComparison.Ordinal);
         Assert.Contains("agreement_signatures", snapshot, StringComparison.Ordinal);
-        Assert.DoesNotContain("project_tasks", snapshot, StringComparison.Ordinal);
-        Assert.Equal("3723044D8F25116095C60EA081E73E7A2AB44A6CC71EEAB216B4AAC88748556F", HashFile(snapshotPath));
+        Assert.Contains("project_tasks", snapshot, StringComparison.Ordinal);
+        Assert.Contains("b.HasOne(\"BuildZync.Domain.Modules.Execution.ProjectTask\", null)", snapshot, StringComparison.Ordinal);
+        Assert.Contains(".HasForeignKey(\"TaskId\")", snapshot, StringComparison.Ordinal);
+        Assert.Contains("owner_decision_items", snapshot, StringComparison.Ordinal);
+        Assert.Contains(".HasForeignKey(\"LinkedDecisionId\")", snapshot, StringComparison.Ordinal);
+        Assert.Contains("verification_requests", snapshot, StringComparison.Ordinal);
+        Assert.Contains("ai_feature_configs", snapshot, StringComparison.Ordinal);
+        Assert.Contains("ai_model_versions", snapshot, StringComparison.Ordinal);
+        Assert.DoesNotContain("company_ai_doc_chunks", snapshot, StringComparison.Ordinal);
+        Assert.Equal("66F63E19569AAB3A1972864F47154BBD5B664BFA82F0FD84DB5E6A9E486B2FA8", HashFile(snapshotPath));
     }
 
     [Fact]

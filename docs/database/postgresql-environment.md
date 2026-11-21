@@ -13,9 +13,9 @@ This note records the local setup contract for Dev1. It does not install softwar
 
 - `buildzync_dev` is the development database. Do not reset or drop it from an unattended script.
 - `buildzync_migration_test` is the migration-test database.
-- `buildzync_m0_fresh_test` is the disposable database used for the B0/B1 chain. Do not use it as the application default.
+- `buildzync_m0_fresh_test` is the disposable database. The current verified chain is 16 migrations and 97 application tables. Do not use it as the application default. Do not treat that chain as deployed to `buildzync_dev` or production.
 
-A read-only catalog check on 20 November 2026 connected to `buildzync_m0_fresh_test` as `buildzync_app` and reported PostgreSQL `18.7`. The same check saw all three database names in `pg_database`. It did not modify any database.
+A read-only catalog check on 20 November 2026 connected to `buildzync_m0_fresh_test` as `buildzync_app` and reported PostgreSQL `18.7`. The same check saw all three database names in `pg_database`. It did not modify any database. A later read-only check on 21 November 2026 confirmed the 16-migration, 97-table inventory on that same disposable database. Protected databases were not modified.
 
 ## PostgreSQL and pgvector
 

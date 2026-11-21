@@ -18,7 +18,7 @@ These notes describe the current backend foundation. They do not freeze a contra
 
 - Google OIDC, JWT, cookie or bearer behavior, Admin MFA recovery, and live permission decisions.
 - An ACTIVE project fixture and typed API v2.4 payloads. Those belong to the shared M0-17 task.
-- The remaining 69 proposed tables.
+- `company_ai_doc_chunks`, the one proposed table still outside the 97-table model. pgvector is not installed.
 
 ## Dev2 boundary
 
@@ -28,4 +28,16 @@ Dev2 submits proposals through `docs/database/schema-change-submission.md`. The 
 
 ## Migration evidence
 
-The B0/B1 chain, B2 `20261120024608_AddPortfolioItemsAndServiceCategories`, B3 `20261120041754_AddStaffAndSavedContractors`, early file migration `20261120042551_AddFileAssetsAndFileDeletionJobs`, B4 `20261120050449_AddProjectAccessAndHistory`, and B5 `20261120055005_AddTenderQuotationsAndAgreements` were tested on `buildzync_m0_fresh_test`. Evidence is in `docs/database/migration-baseline.md`. Ninety-seven of 98 proposed tables are in the in-memory EF model. The snapshot and disposable database contain 29 tables. `project_instructions.task_id` is present and nullable. Its foreign key to `project_tasks` remains deferred under `DEFERRED-FK-B4-PROJECT-INSTRUCTIONS-TASK` because `project_tasks` is not in B5. `UNIQUE(invite,file)` remains open. The other mapped tables are not migrated. The other 10 B11 tables are not migrated. `company_ai_doc_chunks` is blocked by pgvector. M0-17 is not complete.
+Current database status on 21 November 2026:
+
+- Runtime model, canonical snapshot, and `buildzync_m0_fresh_test`: 97 application tables.
+- Public tables: 98. Applied migrations: 16. Foreign keys: 289. Check constraints: 28. Public indexes: 411, including the EF history primary-key index.
+- B0 through B14, except blocked B13, were tested on `buildzync_m0_fresh_test` only. Evidence is in `docs/database/migration-baseline.md`.
+- `project_instructions.task_id` and `material_requests.linked_decision_id` keep their restored `NO ACTION` foreign keys.
+- `UNIQUE(invite,file)` and `UNIQUE(PO,item_code)` remain open.
+- `company_ai_doc_chunks` is blocked by pgvector.
+- The B6–B14 migration files are uncommitted. Hosted GitHub CI has not run for them.
+- The Dev1–Dev2 develop merge is pending.
+- M0-17 is not frozen.
+- This schema was not applied to `buildzync_dev`, `buildzync_migration_test`, or production.
+- Overall M0 is not accepted.

@@ -36,7 +36,6 @@ public class AiFeatureConfigConfiguration : IEntityTypeConfiguration<AiFeatureCo
         builder.HasOne<User>().WithMany().HasForeignKey(row => row.UpdatedByUserId).IsRequired(false).OnDelete(DeleteBehavior.NoAction);
         builder.Property(row => row.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
         builder.HasIndex(row => new { row.OrgId, row.FeatureCode }).IsUnique();
-        builder.HasIndex(row => row.FeatureCode).IsUnique();
         builder.HasIndex(row => new { row.FeatureCode }).IsUnique().HasFilter("org_id IS NULL");
     }
 }

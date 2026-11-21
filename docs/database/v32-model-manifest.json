@@ -17482,17 +17482,6 @@
           "filter": null
         },
         {
-          "table": "ai_feature_configs",
-          "unique": true,
-          "columns": [
-            "feature_code"
-          ],
-          "descending": [
-            false
-          ],
-          "filter": null
-        },
-        {
           "columns": [
             "feature_code"
           ],
@@ -18395,6 +18384,20 @@
       "status": "NEWLY_MAPPED",
       "checks": [],
       "indexes": [
+        {
+          "columns": [
+            "org_id",
+            "model_key",
+            "model_version"
+          ],
+          "unique": true,
+          "descending": [
+            false,
+            false,
+            false
+          ],
+          "filter": null
+        },
         {
           "columns": [
             "model_key",
