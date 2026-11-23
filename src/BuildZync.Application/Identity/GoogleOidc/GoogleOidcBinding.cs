@@ -32,6 +32,7 @@ public enum GoogleBindingRejection
     ExpiredProof,
     InvalidNonce,
     InvalidSignature,
+    UnsupportedAlgorithm,
     MissingSubject,
     InvalidIssuedAt,
     MalformedProof,
@@ -110,6 +111,7 @@ public enum GoogleIdTokenFailure
     None,
     Malformed,
     InvalidSignature,
+    UnsupportedAlgorithm,
     InvalidIssuer,
     InvalidAudience,
     Expired,
@@ -396,6 +398,7 @@ public sealed class GoogleIdentityBindingService
         GoogleIdTokenFailure.Expired => GoogleBindingRejection.ExpiredProof,
         GoogleIdTokenFailure.InvalidNonce => GoogleBindingRejection.InvalidNonce,
         GoogleIdTokenFailure.InvalidSignature => GoogleBindingRejection.InvalidSignature,
+        GoogleIdTokenFailure.UnsupportedAlgorithm => GoogleBindingRejection.UnsupportedAlgorithm,
         GoogleIdTokenFailure.MissingSubject => GoogleBindingRejection.MissingSubject,
         GoogleIdTokenFailure.InvalidIssuedAt => GoogleBindingRejection.InvalidIssuedAt,
         _ => GoogleBindingRejection.MalformedProof

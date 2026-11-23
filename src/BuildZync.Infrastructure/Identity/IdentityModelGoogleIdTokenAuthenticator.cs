@@ -17,9 +17,14 @@ public sealed class IdentityModelGoogleIdTokenAuthenticator : IGoogleIdTokenAuth
             throw new ArgumentException("At least one issuer is required.", nameof(allowedIssuers));
         }
 
-        if (signingKeys.Count == 0)
+        if (signingKeys.Count == 0 || signingKeys.Any(key => key is null))
         {
             throw new ArgumentException("At least one signing key is required.", nameof(signingKeys));
+        }
+
+        if (allowedIssuers.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new ArgumentException("A blank issuer cannot enable authentication.", nameof(allowedIssuers));
         }
 
         _allowedIssuers = allowedIssuers;
@@ -33,6 +38,21 @@ public sealed class IdentityModelGoogleIdTokenAuthenticator : IGoogleIdTokenAuth
         if (string.IsNullOrWhiteSpace(idToken))
         {
             return Reject(GoogleIdTokenFailure.Malformed);
+        }
+
+        if (string.IsNullOrWhiteSpace(expectedAudience))
+        {
+            return Reject(GoogleIdTokenFailure.InvalidAudience);
+        }
+
+        if (!TryReadAlgorithm(idToken, out var algorithm))
+        {
+            return Reject(GoogleIdTokenFailure.Malformed);
+        }
+
+        if (!string.Equals(algorithm, SecurityAlgorithms.RsaSha256, StringComparison.Ordinal))
+        {
+            return Reject(GoogleIdTokenFailure.UnsupportedAlgorithm);
         }
 
         var handler = new JsonWebTokenHandler { MapInboundClaims = false };
@@ -126,9 +146,24 @@ public sealed class IdentityModelGoogleIdTokenAuthenticator : IGoogleIdTokenAuth
         SecurityTokenInvalidAudienceException => GoogleIdTokenFailure.InvalidAudience,
         SecurityTokenExpiredException => GoogleIdTokenFailure.Expired,
         SecurityTokenInvalidLifetimeException => GoogleIdTokenFailure.Expired,
+        SecurityTokenInvalidAlgorithmException => GoogleIdTokenFailure.UnsupportedAlgorithm,
         SecurityTokenInvalidSignatureException => GoogleIdTokenFailure.InvalidSignature,
         _ => GoogleIdTokenFailure.Malformed
     };
+
+    private static bool TryReadAlgorithm(string idToken, out string? algorithm)
+    {
+        algorithm = null;
+        try
+        {
+            algorithm = new JsonWebToken(idToken).Alg;
+            return !string.IsNullOrWhiteSpace(algorithm);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
 
     private static bool SameSecret(string expected, string? presented)
     {
@@ -181,6 +216,26 @@ internal static class GoogleIdTokenFixtureSigner
             Expires = expires.UtcDateTime,
             Claims = claims,
             SigningCredentials = new SigningCredentials(new RsaSecurityKey(rsa) { KeyId = TestKeyId }, SecurityAlgorithms.RsaSha256)
+        };
+        return new JsonWebTokenHandler().CreateToken(descriptor);
+    }
+
+    internal static string CreateHmacToken(string issuer, string audience, string subject, string nonce, DateTimeOffset issuedAt, DateTimeOffset expires)
+    {
+        var key = new SymmetricSecurityKey(RandomNumberGenerator.GetBytes(32));
+        var descriptor = new SecurityTokenDescriptor
+        {
+            Issuer = issuer,
+            Audience = audience,
+            IssuedAt = issuedAt.UtcDateTime,
+            NotBefore = issuedAt.UtcDateTime,
+            Expires = expires.UtcDateTime,
+            Claims = new Dictionary<string, object>
+            {
+                ["sub"] = subject,
+                ["nonce"] = nonce
+            },
+            SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256)
         };
         return new JsonWebTokenHandler().CreateToken(descriptor);
     }

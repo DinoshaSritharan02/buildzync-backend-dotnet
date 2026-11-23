@@ -87,4 +87,56 @@ public class CanonicalPrimitiveTests
         Assert.False(bothConfirmed.Allowed);
         Assert.Contains("OPEN_POLICY", bothConfirmed.Reason, StringComparison.Ordinal);
     }
+
+    [Fact]
+    public void Blank_and_changed_identifiers_are_rejected_without_rewriting_a_stable_project_id()
+    {
+        Assert.Throws<InvalidOperationException>(() => ProjectIdentity.RequireUnchanged("", "project-1"));
+        Assert.Throws<InvalidOperationException>(() => ProjectIdentity.RequireUnchanged("project-1", " "));
+        Assert.Throws<InvalidOperationException>(() => ProjectIdentity.RequireUnchanged("project-1", "project-1 "));
+        Assert.Throws<InvalidOperationException>(() => UserIdentity.RequireUnchanged(" ", "user-1"));
+        Assert.Throws<InvalidOperationException>(() => OrganisationIdentity.RequireUnchanged("org-1", ""));
+        ProjectIdentity.RequireUnchanged("prj_havelock_01", "prj_havelock_01");
+        Assert.False(TenancyBoundary.CanUseOrganisation(" org-1", "org-1"));
+        Assert.False(TenancyBoundary.CanUseOrganisation("", ""));
+    }
+
+    [Fact]
+    public void Money_wire_rejects_scale_whitespace_and_signed_64_bit_overflow()
+    {
+        Assert.Equal("9223372036854775807", LkrMinorUnits.FromMinorUnits(long.MaxValue).ToWireString());
+        Assert.Equal("-9223372036854775808", LkrMinorUnits.FromMinorUnits(long.MinValue).ToWireString());
+        Assert.True(LkrMinorUnits.TryParseWire("9223372036854775807", out var maximum, out _));
+        Assert.Equal(long.MaxValue, maximum.Value);
+        Assert.True(LkrMinorUnits.TryParseWire("-9223372036854775808", out var minimum, out _));
+        Assert.Equal(long.MinValue, minimum.Value);
+        Assert.False(LkrMinorUnits.TryParseWire("-9223372036854775809", out _, out var negativeOverflow));
+        Assert.Contains("64-bit", negativeOverflow, StringComparison.Ordinal);
+        Assert.False(LkrMinorUnits.TryParseWire("", out _, out _));
+        Assert.False(LkrMinorUnits.TryParseWire(" ", out _, out _));
+        Assert.False(LkrMinorUnits.TryParseWire("1,234", out _, out _));
+        Assert.False(LkrMinorUnits.TryParseWire("1.0", out _, out _));
+        Assert.False(LkrMinorUnits.TryParseWire("1e2", out _, out _));
+        Assert.False(LkrMinorUnits.TryParseWire("-", out _, out _));
+        Assert.False(LkrMinorUnits.TryParseWire("-01", out _, out _));
+        Assert.False(LkrMinorUnits.TryParseNonNegativeWire("9223372036854775808", out _, out _));
+    }
+
+    [Fact]
+    public void Record_version_rejects_a_missing_token_and_every_unapproved_activation_cause()
+    {
+        Assert.Throws<InvalidOperationException>(() => RecordVersion.RequireNext(-1));
+        RecordVersion.RequireCurrent(RecordVersion.Initial, RecordVersion.Initial);
+        Assert.Equal(long.MaxValue, RecordVersion.RequireNext(long.MaxValue - 1));
+
+        foreach (var cause in Enum.GetValues<ProjectActivationCause>())
+        {
+            var decision = ProjectLifecycleBoundary.EvaluateActivation(cause);
+            Assert.False(decision.Allowed);
+        }
+
+        var unknown = ProjectLifecycleBoundary.EvaluateActivation((ProjectActivationCause)99);
+        Assert.False(unknown.Allowed);
+        Assert.Contains("not recognised", unknown.Reason, StringComparison.Ordinal);
+    }
 }

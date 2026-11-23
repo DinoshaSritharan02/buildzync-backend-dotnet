@@ -402,6 +402,73 @@ public class M0FoundationTests
     }
 
     [Fact]
+    public void Program_registers_one_health_route_and_does_not_migrate_at_startup()
+    {
+        var repositoryRoot = FindRepositoryRoot();
+        var program = File.ReadAllText(Path.Combine(repositoryRoot, "src", "BuildZync.Api", "Program.cs"));
+        var solution = File.ReadAllText(Path.Combine(repositoryRoot, "BuildZync.sln"));
+
+        Assert.Equal(1, CountOccurrences(program, "MapBuildZyncHealth("));
+        Assert.DoesNotContain("MapBuildZyncHealthEndpoints(", program, StringComparison.Ordinal);
+        Assert.DoesNotContain("Database.Migrate", program, StringComparison.Ordinal);
+        Assert.Contains("AddBuildZyncApplication(", program, StringComparison.Ordinal);
+        Assert.Contains("AddBuildZyncPersistence(", program, StringComparison.Ordinal);
+        Assert.Contains("AddDev2ActiveAndAdminSkeletons(", program, StringComparison.Ordinal);
+        Assert.Contains("MapActiveProjectSkeletonEndpoints(", program, StringComparison.Ordinal);
+        Assert.Contains("MapAdminGovernanceSkeletonEndpoints(", program, StringComparison.Ordinal);
+        foreach (var project in new[]
+        {
+            "BuildZync.Api",
+            "BuildZync.Application",
+            "BuildZync.Contracts",
+            "BuildZync.Domain",
+            "BuildZync.Infrastructure",
+        })
+        {
+            Assert.Contains($"{project}.csproj", solution, StringComparison.Ordinal);
+        }
+
+        var services = new ServiceCollection();
+        services.AddBuildZyncApplication();
+        Assert.Throws<InvalidOperationException>(() => services.AddBuildZyncApplication());
+    }
+
+    [Fact]
+    public async Task Development_and_production_hosts_keep_one_health_route_and_dev2_skeletons()
+    {
+        await using var development = CreateHost("Development");
+        using var developmentClient = development.CreateClient();
+        var developmentHealth = await developmentClient.GetAsync("/health");
+        var developmentBody = await developmentHealth.Content.ReadFromJsonAsync<HealthStatus>();
+        var developmentDatabase = await developmentClient.GetAsync("/health/db");
+        var openApi = await developmentClient.GetAsync("/openapi/v1.json");
+        var activeModules = await developmentClient.GetAsync("/v1/active/modules");
+        var adminModules = await developmentClient.GetAsync("/v1/admin/modules");
+        var activeSkeleton = await developmentClient.GetAsync($"/v1/active/projects/{Guid.NewGuid():D}/planning");
+
+        Assert.Equal(HttpStatusCode.OK, developmentHealth.StatusCode);
+        Assert.Equal("healthy", developmentBody?.Status);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, developmentDatabase.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, openApi.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, activeModules.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, adminModules.StatusCode);
+        Assert.Contains("DESIGN_PROPOSED", await activeModules.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.NotImplemented, activeSkeleton.StatusCode);
+
+        await using var production = CreateHost("Production");
+        using var productionClient = production.CreateClient();
+        var productionHealth = await productionClient.GetAsync("/health");
+        var productionDatabase = await productionClient.GetAsync("/health/db");
+        var productionOpenApi = await productionClient.GetAsync("/openapi/v1.json");
+        var productionActive = await productionClient.GetAsync("/v1/active/modules");
+
+        Assert.Equal(HttpStatusCode.OK, productionHealth.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, productionDatabase.StatusCode);
+        Assert.Equal(HttpStatusCode.NotFound, productionOpenApi.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, productionActive.StatusCode);
+    }
+
+    [Fact]
     public void Database_health_result_distinguishes_connectivity_without_including_a_connection_string()
     {
         var unavailable = BuildZyncHealthEndpoints.DatabaseHealthResult(false);
@@ -423,6 +490,26 @@ public class M0FoundationTests
     private sealed record MappedIndex(List<string> Columns, bool Unique, List<bool> Descending, string? Filter);
 
     private sealed record MappedForeignKey(string Table, string Column, string Target, string DeleteBehavior);
+
+    private static WebApplicationFactory<Program> CreateHost(string environment) =>
+        new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment(environment);
+            builder.UseSetting($"ConnectionStrings:{BuildZyncConnection.Name}", ModelOnlyConnectionString);
+        });
+
+    private static int CountOccurrences(string text, string value)
+    {
+        var count = 0;
+        var index = 0;
+        while ((index = text.IndexOf(value, index, StringComparison.Ordinal)) >= 0)
+        {
+            count++;
+            index += value.Length;
+        }
+
+        return count;
+    }
 
     private static IEnumerable<string?> ReferencedNames(Assembly assembly) =>
         assembly.GetReferencedAssemblies().Select(reference => reference.Name);

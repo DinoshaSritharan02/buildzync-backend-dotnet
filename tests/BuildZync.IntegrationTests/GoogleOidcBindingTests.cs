@@ -293,6 +293,102 @@ public class GoogleOidcBindingTests
         Assert.False(decision.SessionIssued);
     }
 
+    [Fact]
+    public void One_attempt_can_be_consumed_by_only_one_caller()
+    {
+        var store = new MemoryStore();
+        store.Add(new OidcLoginAttempt
+        {
+            AttemptId = "attempt-race",
+            State = "state",
+            Nonce = "nonce",
+            ExpectedAudience = Audience,
+            ClientPlatform = GoogleClientPlatforms.FlutterOwner,
+            RequestedCategory = GoogleWireCategories.Owner,
+            ExpiresAt = Now.AddMinutes(5)
+        });
+        var wins = 0;
+        Parallel.For(0, 8, _ =>
+        {
+            if (store.TryConsume("attempt-race"))
+            {
+                Interlocked.Increment(ref wins);
+            }
+        });
+        Assert.Equal(1, wins);
+    }
+
+    [Fact]
+    public void Empty_issuer_or_signing_key_configuration_cannot_construct_an_authenticator()
+    {
+        using var rsa = RSA.Create(2048);
+        Assert.Throws<ArgumentException>(() => new IdentityModelGoogleIdTokenAuthenticator([], [rsa]));
+        Assert.Throws<ArgumentException>(() => new IdentityModelGoogleIdTokenAuthenticator([GoogleOidcIssuers.Accounts], []));
+        Assert.Throws<ArgumentException>(() => new IdentityModelGoogleIdTokenAuthenticator([" "], [rsa]));
+        Assert.Throws<ArgumentException>(() => new IdentityModelGoogleIdTokenAuthenticator([GoogleOidcIssuers.Accounts], [null!]));
+    }
+
+    [Fact]
+    public void Blank_audience_hmac_and_none_algorithms_are_rejected()
+    {
+        using var rsa = RSA.Create(2048);
+        var authenticator = new IdentityModelGoogleIdTokenAuthenticator([GoogleOidcIssuers.Accounts], [rsa]);
+        var now = Now;
+        var blankAudience = authenticator.Validate(Signed(rsa), " ", "nonce", now);
+        var hmac = authenticator.Validate(
+            GoogleIdTokenFixtureSigner.CreateHmacToken(GoogleOidcIssuers.Accounts, Audience, "subject", "nonce", now.AddMinutes(-1), now.AddMinutes(4)),
+            Audience,
+            "nonce",
+            now);
+        var none = authenticator.Validate(NoneAlgorithmToken(), Audience, "nonce", now);
+
+        Assert.Equal(GoogleIdTokenFailure.InvalidAudience, blankAudience.Failure);
+        Assert.Equal(GoogleIdTokenFailure.UnsupportedAlgorithm, hmac.Failure);
+        Assert.False(hmac.Accepted);
+        Assert.False(none.Accepted);
+        Assert.NotEqual(GoogleIdTokenFailure.None, none.Failure);
+    }
+
+    [Fact]
+    public void Provider_source_does_not_embed_google_client_credentials()
+    {
+        var root = FindRepositoryRoot();
+        foreach (var relative in new[]
+        {
+            Path.Combine("src", "BuildZync.Application", "Identity", "GoogleOidc", "GoogleOidcProductionGate.cs"),
+            Path.Combine("src", "BuildZync.Application", "Identity", "GoogleOidc", "GoogleOidcBinding.cs"),
+            Path.Combine("src", "BuildZync.Infrastructure", "Identity", "IdentityModelGoogleIdTokenAuthenticator.cs")
+        })
+        {
+            var text = File.ReadAllText(Path.Combine(root, relative));
+            Assert.DoesNotContain("googleusercontent.com", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("client_secret", text, StringComparison.OrdinalIgnoreCase);
+            Assert.DoesNotContain("GOCSPX-", text, StringComparison.Ordinal);
+        }
+    }
+
+    private static string Signed(RSA rsa) =>
+        GoogleIdTokenFixtureSigner.CreateToken(rsa, GoogleOidcIssuers.Accounts, Audience, "subject", "nonce", null, Now.AddMinutes(-1), Now.AddMinutes(4));
+
+    private static string NoneAlgorithmToken()
+    {
+        static string Encode(string json) =>
+            Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(json)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+
+        return Encode("{\"alg\":\"none\"}") + "." + Encode("{\"sub\":\"subject\",\"nonce\":\"nonce\"}") + ".";
+    }
+
+    private static string FindRepositoryRoot()
+    {
+        var directory = new DirectoryInfo(AppContext.BaseDirectory);
+        while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "BuildZync.sln")))
+        {
+            directory = directory.Parent;
+        }
+
+        return directory?.FullName ?? throw new InvalidOperationException("The repository root was not found.");
+    }
+
     private sealed class Harness
     {
         private readonly RSA _signingKey;
@@ -419,24 +515,46 @@ public class GoogleOidcBindingTests
 
     private sealed class MemoryStore : IOidcLoginAttemptStore
     {
+        private readonly Lock _gate = new();
         private readonly Dictionary<string, OidcLoginAttempt> _attempts = new(StringComparer.Ordinal);
         private readonly HashSet<string> _proofs = new(StringComparer.Ordinal);
 
-        public OidcLoginAttempt? Find(string attemptId) => _attempts.GetValueOrDefault(attemptId);
+        public OidcLoginAttempt? Find(string attemptId)
+        {
+            lock (_gate)
+            {
+                return _attempts.GetValueOrDefault(attemptId);
+            }
+        }
 
-        public void Add(OidcLoginAttempt attempt) => _attempts[attempt.AttemptId] = attempt;
+        public void Add(OidcLoginAttempt attempt)
+        {
+            lock (_gate)
+            {
+                _attempts[attempt.AttemptId] = attempt;
+            }
+        }
 
         public bool TryConsume(string attemptId)
         {
-            if (!_attempts.TryGetValue(attemptId, out var attempt) || attempt.Consumed)
+            lock (_gate)
             {
-                return false;
-            }
+                if (!_attempts.TryGetValue(attemptId, out var attempt) || attempt.Consumed)
+                {
+                    return false;
+                }
 
-            attempt.Consumed = true;
-            return true;
+                attempt.Consumed = true;
+                return true;
+            }
         }
 
-        public bool TryRememberProof(string proofFingerprint) => _proofs.Add(proofFingerprint);
+        public bool TryRememberProof(string proofFingerprint)
+        {
+            lock (_gate)
+            {
+                return _proofs.Add(proofFingerprint);
+            }
+        }
     }
 }
