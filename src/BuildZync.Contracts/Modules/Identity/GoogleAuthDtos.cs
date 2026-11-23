@@ -1,0 +1,31 @@
+namespace BuildZync.Contracts.Modules.Identity;
+
+public sealed record GoogleAttemptRequest(
+    string ClientPlatform,
+    string RequestedCategory,
+    string? ReturnRoute = null);
+
+public sealed record GoogleAttemptReceipt(
+    string AttemptId,
+    string State,
+    string Nonce,
+    DateTimeOffset ExpiresAt,
+    string? AuthorizationUrl = null);
+
+public sealed record GoogleProofDto(
+    string? IdToken = null,
+    string? Code = null,
+    string? CodeVerifier = null,
+    string? RedirectUri = null);
+
+public sealed record GoogleExchangeRequest(
+    string AttemptId,
+    string State,
+    string ClientPlatform,
+    GoogleProofDto Proof);
+
+public sealed record GoogleExchangeResult(
+    string Outcome,
+    object? Session = null,
+    string? OnboardingTicket = null,
+    DateTimeOffset? ExpiresAt = null);

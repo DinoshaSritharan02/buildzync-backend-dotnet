@@ -2,6 +2,7 @@
 using BuildZync.Api;
 using BuildZync.Api.Endpoints.ActiveProject;
 using BuildZync.Api.Endpoints.AdminGovernance;
+using BuildZync.Api.Endpoints.Identity;
 using BuildZync.Application.DependencyInjection;
 using BuildZync.Infrastructure.DependencyInjection;
 using BuildZync.Infrastructure.Persistence;
@@ -13,6 +14,10 @@ builder.Services.AddOpenApi();
 
 // BuildZync application and database
 builder.Services.AddBuildZyncApplication();
+
+builder.Services.AddGoogleOidcAuthentication(
+    builder.Configuration,
+    builder.Environment);
 
 builder.Services.AddBuildZyncPersistence(
     BuildZyncConnection.Require(
@@ -51,6 +56,7 @@ if (app.Environment.IsDevelopment())
 
 // Existing endpoints
 app.MapBuildZyncHealth();
+app.MapGoogleAuthEndpoints();
 app.MapActiveProjectSkeletonEndpoints();
 app.MapAdminGovernanceSkeletonEndpoints();
 
