@@ -1,0 +1,242 @@
+using System.Security.Cryptography;
+using BuildZync.Application.Identity.GoogleOidc;
+using Microsoft.IdentityModel.JsonWebTokens;
+using Microsoft.IdentityModel.Tokens;
+
+namespace BuildZync.Infrastructure.Identity;
+
+public sealed class IdentityModelGoogleIdTokenAuthenticator : IGoogleIdTokenAuthenticator
+{
+    private readonly IReadOnlyCollection<string> _allowedIssuers;
+    private readonly IReadOnlyCollection<SecurityKey> _signingKeys;
+
+    public IdentityModelGoogleIdTokenAuthenticator(IReadOnlyCollection<string> allowedIssuers, IReadOnlyCollection<RSA> signingKeys)
+    {
+        if (allowedIssuers.Count == 0)
+        {
+            throw new ArgumentException("At least one issuer is required.", nameof(allowedIssuers));
+        }
+
+        if (signingKeys.Count == 0 || signingKeys.Any(key => key is null))
+        {
+            throw new ArgumentException("At least one signing key is required.", nameof(signingKeys));
+        }
+
+        if (allowedIssuers.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new ArgumentException("A blank issuer cannot enable authentication.", nameof(allowedIssuers));
+        }
+
+        _allowedIssuers = allowedIssuers;
+        _signingKeys = signingKeys
+            .Select(key => (SecurityKey)new RsaSecurityKey(key) { KeyId = GoogleIdTokenFixtureSigner.TestKeyId })
+            .ToArray();
+    }
+
+    public GoogleIdTokenValidationResult Validate(string idToken, string expectedAudience, string expectedNonce, DateTimeOffset now)
+    {
+        if (string.IsNullOrWhiteSpace(idToken))
+        {
+            return Reject(GoogleIdTokenFailure.Malformed);
+        }
+
+        if (string.IsNullOrWhiteSpace(expectedAudience))
+        {
+            return Reject(GoogleIdTokenFailure.InvalidAudience);
+        }
+
+        if (!TryReadAlgorithm(idToken, out var algorithm))
+        {
+            return Reject(GoogleIdTokenFailure.Malformed);
+        }
+
+        if (!string.Equals(algorithm, SecurityAlgorithms.RsaSha256, StringComparison.Ordinal))
+        {
+            return Reject(GoogleIdTokenFailure.UnsupportedAlgorithm);
+        }
+
+        var handler = new JsonWebTokenHandler { MapInboundClaims = false };
+        var parameters = new TokenValidationParameters
+        {
+            ValidIssuers = _allowedIssuers,
+            ValidAudience = expectedAudience,
+            ValidateIssuer = true,
+            ValidateAudience = true,
+            ValidateLifetime = true,
+            ValidateIssuerSigningKey = true,
+            RequireExpirationTime = true,
+            RequireSignedTokens = true,
+            ValidAlgorithms = [SecurityAlgorithms.RsaSha256],
+            IssuerSigningKeys = _signingKeys,
+            ClockSkew = TimeSpan.Zero,
+            LifetimeValidator = (notBefore, expires, _, _) =>
+                expires is not null
+                && expires.Value.ToUniversalTime() > now.UtcDateTime
+                && (notBefore is null || notBefore.Value.ToUniversalTime() <= now.UtcDateTime)
+        };
+
+        TokenValidationResult result;
+        try
+        {
+            result = handler.ValidateTokenAsync(idToken, parameters).GetAwaiter().GetResult();
+        }
+        catch (SecurityTokenException exception)
+        {
+            return Reject(Map(exception));
+        }
+
+        if (!result.IsValid)
+        {
+            return Reject(Map(result.Exception));
+        }
+
+        if (result.SecurityToken is not JsonWebToken jwt)
+        {
+            return Reject(GoogleIdTokenFailure.Malformed);
+        }
+
+        if (!jwt.TryGetPayloadValue<string>("sub", out var subject) || string.IsNullOrWhiteSpace(subject))
+        {
+            return Reject(GoogleIdTokenFailure.MissingSubject);
+        }
+
+        if (!jwt.TryGetPayloadValue<string>("nonce", out var nonce) || !SameSecret(expectedNonce, nonce))
+        {
+            return Reject(GoogleIdTokenFailure.InvalidNonce);
+        }
+
+        if (!TryReadIssuedAt(jwt, out var issuedAt) || issuedAt > now)
+        {
+            return Reject(GoogleIdTokenFailure.InvalidIssuedAt);
+        }
+
+        jwt.TryGetPayloadValue<string>("email", out var email);
+        if (string.IsNullOrWhiteSpace(jwt.Issuer))
+        {
+            return Reject(GoogleIdTokenFailure.InvalidIssuer);
+        }
+
+        return new GoogleIdTokenValidationResult(true, new GoogleVerifiedSubject(jwt.Issuer, subject, email), GoogleIdTokenFailure.None);
+    }
+
+    private static bool TryReadIssuedAt(JsonWebToken jwt, out DateTimeOffset issuedAt)
+    {
+        issuedAt = default;
+        if (jwt.TryGetPayloadValue<long>("iat", out var seconds))
+        {
+            issuedAt = DateTimeOffset.FromUnixTimeSeconds(seconds);
+            return true;
+        }
+
+        if (jwt.TryGetPayloadValue<string>("iat", out var text) && long.TryParse(text, out seconds))
+        {
+            issuedAt = DateTimeOffset.FromUnixTimeSeconds(seconds);
+            return true;
+        }
+
+        return false;
+    }
+
+    private static GoogleIdTokenValidationResult Reject(GoogleIdTokenFailure failure) =>
+        new(false, null, failure);
+
+    private static GoogleIdTokenFailure Map(Exception? exception) => exception switch
+    {
+        SecurityTokenInvalidIssuerException => GoogleIdTokenFailure.InvalidIssuer,
+        SecurityTokenInvalidAudienceException => GoogleIdTokenFailure.InvalidAudience,
+        SecurityTokenExpiredException => GoogleIdTokenFailure.Expired,
+        SecurityTokenInvalidLifetimeException => GoogleIdTokenFailure.Expired,
+        SecurityTokenInvalidAlgorithmException => GoogleIdTokenFailure.UnsupportedAlgorithm,
+        SecurityTokenInvalidSignatureException => GoogleIdTokenFailure.InvalidSignature,
+        _ => GoogleIdTokenFailure.Malformed
+    };
+
+    private static bool TryReadAlgorithm(string idToken, out string? algorithm)
+    {
+        algorithm = null;
+        try
+        {
+            algorithm = new JsonWebToken(idToken).Alg;
+            return !string.IsNullOrWhiteSpace(algorithm);
+        }
+        catch (ArgumentException)
+        {
+            return false;
+        }
+    }
+
+    private static bool SameSecret(string expected, string? presented)
+    {
+        if (presented is null)
+        {
+            return false;
+        }
+
+        var left = System.Text.Encoding.UTF8.GetBytes(expected);
+        var right = System.Text.Encoding.UTF8.GetBytes(presented);
+        return left.Length == right.Length && CryptographicOperations.FixedTimeEquals(left, right);
+    }
+}
+
+internal static class GoogleIdTokenFixtureSigner
+{
+    internal const string TestKeyId = "buildzync-test";
+
+    internal static string CreateToken(
+        RSA rsa,
+        string issuer,
+        string audience,
+        string? subject,
+        string nonce,
+        string? email,
+        DateTimeOffset issuedAt,
+        DateTimeOffset expires,
+        DateTimeOffset? notBefore = null)
+    {
+        var claims = new Dictionary<string, object>
+        {
+            ["nonce"] = nonce
+        };
+        if (!string.IsNullOrWhiteSpace(subject))
+        {
+            claims["sub"] = subject;
+        }
+
+        if (!string.IsNullOrWhiteSpace(email))
+        {
+            claims["email"] = email;
+        }
+
+        var descriptor = new SecurityTokenDescriptor
+        {
+            Issuer = issuer,
+            Audience = audience,
+            IssuedAt = issuedAt.UtcDateTime,
+            NotBefore = (notBefore ?? issuedAt).UtcDateTime,
+            Expires = expires.UtcDateTime,
+            Claims = claims,
+            SigningCredentials = new SigningCredentials(new RsaSecurityKey(rsa) { KeyId = TestKeyId }, SecurityAlgorithms.RsaSha256)
+        };
+        return new JsonWebTokenHandler().CreateToken(descriptor);
+    }
+
+    internal static string CreateHmacToken(string issuer, string audience, string subject, string nonce, DateTimeOffset issuedAt, DateTimeOffset expires)
+    {
+        var key = new SymmetricSecurityKey(RandomNumberGenerator.GetBytes(32));
+        var descriptor = new SecurityTokenDescriptor
+        {
+            Issuer = issuer,
+            Audience = audience,
+            IssuedAt = issuedAt.UtcDateTime,
+            NotBefore = issuedAt.UtcDateTime,
+            Expires = expires.UtcDateTime,
+            Claims = new Dictionary<string, object>
+            {
+                ["sub"] = subject,
+                ["nonce"] = nonce
+            },
+            SigningCredentials = new SigningCredentials(key, SecurityAlgorithms.HmacSha256)
+        };
+        return new JsonWebTokenHandler().CreateToken(descriptor);
+    }
+}
