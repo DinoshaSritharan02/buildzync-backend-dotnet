@@ -1,5 +1,6 @@
 using BuildZync.Application.DependencyInjection;
 using BuildZync.Application.Identity;
+using BuildZync.Application.Identity.GoogleOidc;
 using BuildZync.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -39,6 +40,18 @@ public class AuthenticationFoundationTests
         Assert.False(inspection.Active);
         Assert.Equal(SessionFailure.NotConfigured, inspection.Failure);
         Assert.False(SyntheticDevelopmentFixtures.PlatformAdminWithoutMfa().MfaVerified);
+    }
+
+    [Fact]
+    public void Production_registration_does_not_bind_google_identities_or_store_attempts()
+    {
+        var services = new ServiceCollection();
+        services.AddBuildZyncApplication();
+
+        Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(IGoogleIdTokenAuthenticator));
+        Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(IOidcLoginAttemptStore));
+        Assert.DoesNotContain(services, descriptor => descriptor.ServiceType == typeof(GoogleIdentityBindingService));
+        Assert.DoesNotContain(services, descriptor => descriptor.ImplementationType == typeof(GoogleIdentityBindingService));
     }
 
     [Fact]
