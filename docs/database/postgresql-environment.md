@@ -49,6 +49,41 @@ For a native Windows pgvector build, verify that the matching PostgreSQL server 
 
 For API local development, configure the `BuildZyncDb` user-secret key on the API project or set `ConnectionStrings__BuildZyncDb` in the process environment. Supply a local disposable database connection only. Confirm that the secret targets the intended sandbox before starting the API.
 
+## Supported stack
+
+- PostgreSQL 16 or newer. The current Windows 11 workstation uses PostgreSQL 19.0 on local port 5432. Binary versions are CODEX_VERIFIED; the authenticated server version is USER_VERIFIED through pgAdmin as reported on 24 November 2026.
+- .NET 10. The repository `global.json` requests SDK 10.0.401 and allows the latest feature-band patch; verify the effective SDK with `dotnet --version` from this repository.
+- EF Core Design 10.0.3 and `Npgsql.EntityFrameworkCore.PostgreSQL` 10.0.3 are referenced by the current backend project. Do not add pgvector EF integration just to verify the server extension.
+- pgvector is optional for the current EF model. Use a stable upstream release built for the exact PostgreSQL major version. The audited upstream release was 0.8.7; do not copy extension binaries between PostgreSQL major versions.
+
+## Verify the local PostgreSQL installation
+
+Use explicit paths when more than one PostgreSQL major version is installed. These commands inspect local tools and service readiness; they do not authenticate to SQL or change a database.
+
+```powershell
+$pgRoot = 'C:\Program Files\PostgreSQL\19'
+& "$pgRoot\bin\postgres.exe" --version
+& "$pgRoot\bin\psql.exe" --version
+& "$pgRoot\bin\pg_config.exe" --version
+& "$pgRoot\bin\pg_config.exe" --bindir
+& "$pgRoot\bin\pg_config.exe" --includedir-server
+& "$pgRoot\bin\pg_isready.exe" -h 127.0.0.1 -p 5432
+Get-Service -Name 'postgresql-x64-19' | Select-Object Name, Status, StartType
+```
+
+`pg_isready` proves only that a server accepts connection attempts. It does not prove successful authentication, the server version, or database identity. Obtain those from an authenticated SQL session to the approved sandbox.
+
+For a native Windows pgvector build, verify that the matching PostgreSQL server headers (including `include\server\postgres.h`), x64 Visual Studio C++ tools, `nmake.exe`, and `cl.exe` are present. Build with the exact PostgreSQL installation selected. `nmake install` writes into PostgreSQL installation directories and therefore needs administrator authorization. Docker is optional and is not a prerequisite for the native Windows environment.
+
+## Secrets and connection configuration
+
+- The API reads `ConnectionStrings:BuildZyncDb`. Keep the value in .NET User Secrets or a protected environment/secret manager; never add it to either committed `appsettings` file.
+- The diagnostic uses only the password named by `BUILDZYNC_SANDBOX_PASSWORD`, plus explicit `-UserName`, host and port. Set the variable in a protected local shell/session. Never pass the password on the command line or print the environment variable.
+- Do not use `PGHOST`, `PGHOSTADDR`, `PGDATABASE`, `PGUSER`, `PGSERVICE`, `PGSERVICEFILE` or `PGOPTIONS` while running the diagnostic; it rejects these defaults to prevent redirecting a connection.
+- `.env`, User Secrets files and local secret overrides must remain untracked. Confirm with `git status` and a secret scanner before handoff.
+
+For API local development, configure the `BuildZyncDb` user-secret key on the API project or set `ConnectionStrings__BuildZyncDb` in the process environment. Supply a local disposable database connection only. Confirm that the secret targets the intended sandbox before starting the API.
+
 ## Disposable M0-02 sandbox
 
 The reserved database name is `buildzync_m002_pgvector_sandbox`. It is not a credential and does not by itself prove that an existing database is disposable. Before provisioning, confirm the server is the local PostgreSQL instance, query that exact name for existence and active sessions, verify no application owns it, and verify the connecting role has the required privilege. If any check is uncertain, stop. Never drop or overwrite the target.
