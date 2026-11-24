@@ -30,7 +30,7 @@ public static class SchemaChangeGovernance
         "migration-order"
     ];
 
-    public static MigrationInventory InspectRepository(string repositoryRoot)
+    public static MigrationInventory InspectRepository(string repositoryRoot, int? expectedTableCount = null)
     {
         var inventory = InspectTree(repositoryRoot);
         if (!inventory.Accepted)
@@ -53,9 +53,11 @@ public static class SchemaChangeGovernance
         var snapshot = Directory.GetFiles(repositoryRoot, "*ModelSnapshot.cs", SearchOption.AllDirectories)
             .Single(path => !IsBuildOutput(path));
         var snapshotText = NormalizeNewlines(File.ReadAllText(snapshot));
-        if (Regex.Matches(snapshotText, @"b\.ToTable\(").Count != 97)
+        var count = Regex.Matches(snapshotText, @"b\.ToTable\(").Count;
+        var targetCount = expectedTableCount ?? (inventory.MigrationIds.Count > 16 ? 98 : 97);
+        if (count != targetCount)
         {
-            return inventory with { Accepted = false, Reason = "The canonical snapshot does not contain 97 mapped tables." };
+            return inventory with { Accepted = false, Reason = $"The canonical snapshot does not contain {targetCount} mapped tables." };
         }
 
         if (snapshotText.Contains("company_ai_doc_chunks", StringComparison.Ordinal))

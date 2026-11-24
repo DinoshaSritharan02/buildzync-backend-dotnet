@@ -13,10 +13,20 @@ public class M0SchemaGovernanceTests
         Assert.Equal(1, inventory.DbContextCount);
         Assert.Equal(1, inventory.SnapshotCount);
         Assert.Equal(1, inventory.MigrationDirectoryCount);
-        Assert.Equal(16, inventory.MigrationIds.Count);
+        Assert.True(inventory.MigrationIds.Count >= 16);
         Assert.Equal(inventory.MigrationIds.Distinct(StringComparer.Ordinal).OrderBy(id => id, StringComparer.Ordinal), inventory.MigrationIds);
         Assert.Equal("20261119093531_InitialIdentityOrganisationProject", inventory.MigrationIds[0]);
-        Assert.Equal("20261121023814_AddOptionalModelLineage", inventory.MigrationIds[^1]);
+        Assert.Equal("20261121023814_AddOptionalModelLineage", inventory.MigrationIds[15]);
+    }
+
+    [Fact]
+    public void M1_extension_has_seventeen_ordered_migrations_and_ninety_eight_tables()
+    {
+        var inventory = SchemaChangeGovernance.InspectRepository(FindRepositoryRoot(), expectedTableCount: 98);
+
+        Assert.True(inventory.Accepted, inventory.Reason);
+        Assert.Equal(17, inventory.MigrationIds.Count);
+        Assert.EndsWith("_AddOidcLoginAttempts", inventory.MigrationIds[16], StringComparison.Ordinal);
     }
 
     [Fact]

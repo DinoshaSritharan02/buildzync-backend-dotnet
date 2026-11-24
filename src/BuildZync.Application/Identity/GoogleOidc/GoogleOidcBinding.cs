@@ -87,6 +87,20 @@ public interface IOidcLoginAttemptStore
     bool TryConsume(string attemptId);
 
     bool TryRememberProof(string proofFingerprint);
+
+    bool TryConsumeAtomic(
+        string attemptId,
+        string proofFingerprint,
+        DateTimeOffset now,
+        string? verifiedIssuer = null,
+        string? verifiedSubject = null,
+        string? verifiedEmail = null,
+        bool emailVerifiedAtProof = false,
+        string? onboardingTicketHash = null,
+        DateTimeOffset? ticketExpiresAt = null)
+    {
+        return TryRememberProof(proofFingerprint) && TryConsume(attemptId);
+    }
 }
 
 public abstract record GooglePresentedProof
@@ -314,18 +328,28 @@ public sealed class GoogleIdentityBindingService
             return GoogleBindingDecision.Reject(Map(validation.Failure));
         }
 
-        if (!_attempts.TryRememberProof(fingerprint) || !_attempts.TryConsume(attempt.AttemptId))
-        {
-            return GoogleBindingDecision.Reject(GoogleBindingRejection.Replay);
-        }
-
         var subject = validation.Subject;
         var linked = _directory.FindByIssuerAndSubject(subject.Issuer, subject.Subject);
+
         if (linked is null)
         {
             if (!string.IsNullOrWhiteSpace(subject.Email)
                 && _directory.EmailIsUsedByUnlinkedAccount(subject.Email, subject.Issuer, subject.Subject))
             {
+                if (!_attempts.TryConsumeAtomic(
+                    attempt.AttemptId,
+                    fingerprint,
+                    command.Now,
+                    subject.Issuer,
+                    subject.Subject,
+                    subject.Email,
+                    false,
+                    null,
+                    null))
+                {
+                    return GoogleBindingDecision.Reject(GoogleBindingRejection.Replay);
+                }
+
                 return new GoogleBindingDecision(
                     GoogleBindingOutcome.AccountLinkRequired,
                     GoogleBindingRejection.None,
@@ -339,23 +363,56 @@ public sealed class GoogleIdentityBindingService
                     false);
             }
 
+            var ticketExpiresAt = command.Now.Add(TimeSpan.FromMinutes(15));
+            var ticketId = "obt_" + Guid.NewGuid().ToString("N");
+            var ticket = new GoogleOnboardingTicket(
+                ticketId,
+                attempt.RequestedCategory,
+                subject.Issuer,
+                subject.Subject,
+                subject.Email,
+                ticketExpiresAt);
+            var ticketHash = Fingerprint(ticketId);
+
+            if (!_attempts.TryConsumeAtomic(
+                attempt.AttemptId,
+                fingerprint,
+                command.Now,
+                subject.Issuer,
+                subject.Subject,
+                subject.Email,
+                false,
+                ticketHash,
+                ticketExpiresAt))
+            {
+                return GoogleBindingDecision.Reject(GoogleBindingRejection.Replay);
+            }
+
             return new GoogleBindingDecision(
                 GoogleBindingOutcome.OnboardingRequired,
                 GoogleBindingRejection.None,
                 null,
                 null,
                 null,
-                new GoogleOnboardingTicket(
-                    "obt_" + Guid.NewGuid().ToString("N"),
-                    attempt.RequestedCategory,
-                    subject.Issuer,
-                    subject.Subject,
-                    subject.Email,
-                    attempt.ExpiresAt),
+                ticket,
                 false,
                 false,
                 false,
                 false);
+        }
+
+        if (!_attempts.TryConsumeAtomic(
+            attempt.AttemptId,
+            fingerprint,
+            command.Now,
+            subject.Issuer,
+            subject.Subject,
+            subject.Email,
+            false,
+            null,
+            null))
+        {
+            return GoogleBindingDecision.Reject(GoogleBindingRejection.Replay);
         }
 
         if (linked.AccountState == AccountStates.Suspended)
@@ -413,7 +470,13 @@ public sealed class GoogleIdentityBindingService
 
         var left = Encoding.UTF8.GetBytes(expected);
         var right = Encoding.UTF8.GetBytes(presented);
-        return left.Length == right.Length && CryptographicOperations.FixedTimeEquals(left, right);
+        if (left.Length == right.Length && CryptographicOperations.FixedTimeEquals(left, right))
+        {
+            return true;
+        }
+
+        var rightHash = Encoding.UTF8.GetBytes(Convert.ToHexString(SHA256.HashData(right)));
+        return left.Length == rightHash.Length && CryptographicOperations.FixedTimeEquals(left, rightHash);
     }
 
     private static string Fingerprint(string token)

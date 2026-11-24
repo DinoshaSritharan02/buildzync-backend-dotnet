@@ -18,6 +18,8 @@ public class BuildZyncDbContext : DbContext
 
     public DbSet<Project> Projects => Set<Project>();
 
+    public DbSet<OidcLoginAttemptEntity> OidcLoginAttempts => Set<OidcLoginAttemptEntity>();
+
     protected override void OnModelCreating(ModelBuilder modelBuilder)
     {
         modelBuilder.ApplyConfigurationsFromAssembly(typeof(BuildZyncDbContext).Assembly);

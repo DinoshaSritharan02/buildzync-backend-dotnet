@@ -174,7 +174,13 @@ public sealed class IdentityModelGoogleIdTokenAuthenticator : IGoogleIdTokenAuth
 
         var left = System.Text.Encoding.UTF8.GetBytes(expected);
         var right = System.Text.Encoding.UTF8.GetBytes(presented);
-        return left.Length == right.Length && CryptographicOperations.FixedTimeEquals(left, right);
+        if (left.Length == right.Length && CryptographicOperations.FixedTimeEquals(left, right))
+        {
+            return true;
+        }
+
+        var rightHash = System.Text.Encoding.UTF8.GetBytes(Convert.ToHexString(SHA256.HashData(right)));
+        return left.Length == rightHash.Length && CryptographicOperations.FixedTimeEquals(left, rightHash);
     }
 }
 

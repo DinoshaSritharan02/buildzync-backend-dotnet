@@ -4448,6 +4448,136 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                     b.ToTable("auth_sessions", (string)null);
                 });
 
+            modelBuilder.Entity("BuildZync.Domain.Modules.Identity.OidcLoginAttemptEntity", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("id");
+
+                    b.Property<string>("Audience")
+                        .IsRequired()
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("audience");
+
+                    b.Property<string>("ClientPlatform")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("client_platform");
+
+                    b.Property<string>("CodeChallenge")
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("code_challenge");
+
+                    b.Property<DateTimeOffset?>("ConsumedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("consumed_at");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at")
+                        .HasDefaultValueSql("CURRENT_TIMESTAMP");
+
+                    b.Property<bool>("EmailVerifiedAtProof")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("email_verified_at_proof");
+
+                    b.Property<DateTimeOffset>("ExpiresAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("expires_at");
+
+                    b.Property<string>("NonceHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .HasColumnName("nonce_hash")
+                        .IsFixedLength();
+
+                    b.Property<string>("OnboardingTicketHash")
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .HasColumnName("onboarding_ticket_hash")
+                        .IsFixedLength();
+
+                    b.Property<string>("ProofFingerprint")
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .HasColumnName("proof_fingerprint")
+                        .IsFixedLength();
+
+                    b.Property<string>("RequestedCategory")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("requested_category");
+
+                    b.Property<string>("StateHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character(64)")
+                        .HasColumnName("state_hash")
+                        .IsFixedLength();
+
+                    b.Property<DateTimeOffset?>("TicketExpiresAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("ticket_expires_at");
+
+                    b.Property<DateTimeOffset?>("TicketRedeemedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("ticket_redeemed_at");
+
+                    b.Property<string>("VerifiedEmail")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("verified_email");
+
+                    b.Property<string>("VerifiedIssuer")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("verified_issuer");
+
+                    b.Property<string>("VerifiedSubject")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("verified_subject");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ExpiresAt")
+                        .HasDatabaseName("ix_oidc_login_attempts_expires_at");
+
+                    b.HasIndex("OnboardingTicketHash")
+                        .IsUnique()
+                        .HasDatabaseName("ix_oidc_login_attempts_onboarding_ticket_hash")
+                        .HasFilter("onboarding_ticket_hash IS NOT NULL");
+
+                    b.HasIndex("ProofFingerprint")
+                        .IsUnique()
+                        .HasDatabaseName("ix_oidc_login_attempts_proof_fingerprint")
+                        .HasFilter("proof_fingerprint IS NOT NULL");
+
+                    b.HasIndex("TicketExpiresAt")
+                        .HasDatabaseName("ix_oidc_login_attempts_ticket_expires_at")
+                        .HasFilter("ticket_expires_at IS NOT NULL");
+
+                    b.ToTable("oidc_login_attempts", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_oidc_login_attempts_category", "requested_category IN ('OWNER', 'CONTRACTOR_PM')");
+
+                            t.HasCheckConstraint("ck_oidc_login_attempts_consumed_state", "(consumed_at IS NULL AND proof_fingerprint IS NULL AND verified_issuer IS NULL AND verified_subject IS NULL) OR (consumed_at IS NOT NULL AND proof_fingerprint IS NOT NULL AND verified_issuer IS NOT NULL AND verified_subject IS NOT NULL AND consumed_at <= expires_at)");
+
+                            t.HasCheckConstraint("ck_oidc_login_attempts_platform", "client_platform IN ('FlutterOwner', 'AngularContractor')");
+
+                            t.HasCheckConstraint("ck_oidc_login_attempts_ticket_state", "(onboarding_ticket_hash IS NULL AND ticket_expires_at IS NULL AND ticket_redeemed_at IS NULL) OR (consumed_at IS NOT NULL AND onboarding_ticket_hash IS NOT NULL AND ticket_expires_at IS NOT NULL AND ticket_expires_at >= consumed_at AND (ticket_redeemed_at IS NULL OR (ticket_redeemed_at >= consumed_at AND ticket_redeemed_at <= ticket_expires_at)))");
+                        });
+                });
+
             modelBuilder.Entity("BuildZync.Domain.Modules.Identity.User", b =>
                 {
                     b.Property<string>("Id")

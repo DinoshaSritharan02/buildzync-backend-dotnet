@@ -34,6 +34,11 @@ public static class GoogleOidcServiceRegistration
                 options.EnableTestSigningKeys = testKeys;
             }
 
+            if (bool.TryParse(section["UseInMemoryAttemptStore"], out var inMem))
+            {
+                options.UseInMemoryAttemptStore = inMem;
+            }
+
             var audiences = section.GetSection("AllowedAudiences").GetChildren().Select(c => c.Value).Where(v => !string.IsNullOrWhiteSpace(v)).ToList();
             if (audiences.Count > 0)
             {
@@ -42,7 +47,17 @@ public static class GoogleOidcServiceRegistration
         }
 
         services.AddSingleton(options);
-        services.AddSingleton<IOidcLoginAttemptStore, MemoryOidcLoginAttemptStore>();
+
+        // Production strictly requires EF Core persistence (fail-closed, no in-memory fallback)
+        if (!environment.IsDevelopment() || !options.UseInMemoryAttemptStore)
+        {
+            services.AddScoped<IOidcLoginAttemptStore, EfOidcLoginAttemptStore>();
+        }
+        else
+        {
+            services.AddSingleton<IOidcLoginAttemptStore, MemoryOidcLoginAttemptStore>();
+        }
+
         services.AddScoped<IGoogleIdentityDirectory, EfGoogleIdentityDirectory>();
 
         services.AddSingleton<IGoogleIdTokenAuthenticator>(sp =>

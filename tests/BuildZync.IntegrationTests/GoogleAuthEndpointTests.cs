@@ -40,6 +40,7 @@ public class GoogleAuthEndpointTests : IDisposable
             builder.UseSetting("BuildZync:GoogleOidc:Issuer", TestIssuer);
             builder.UseSetting("BuildZync:GoogleOidc:OwnerFlutterAudience", OwnerAudience);
             builder.UseSetting("BuildZync:GoogleOidc:ContractorAngularAudience", ContractorAudience);
+            builder.UseSetting("BuildZync:GoogleOidc:UseInMemoryAttemptStore", "true");
 
             builder.ConfigureServices(services =>
             {

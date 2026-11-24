@@ -22,6 +22,8 @@ public sealed class GoogleOidcOptions
 
     public bool EnableTestSigningKeys { get; set; } = false;
 
+    public bool UseInMemoryAttemptStore { get; set; } = false;
+
     public List<RSA> SigningKeys { get; set; } = [];
 
     public string ResolveAudience(string clientPlatform) => clientPlatform switch

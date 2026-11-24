@@ -45,4 +45,26 @@ public sealed class MemoryOidcLoginAttemptStore : IOidcLoginAttemptStore
             return _proofs.Add(proofFingerprint);
         }
     }
+
+    public bool TryConsumeAtomic(
+        string attemptId,
+        string proofFingerprint,
+        DateTimeOffset now,
+        string? verifiedIssuer = null,
+        string? verifiedSubject = null,
+        string? verifiedEmail = null,
+        bool emailVerifiedAtProof = false,
+        string? onboardingTicketHash = null,
+        DateTimeOffset? ticketExpiresAt = null)
+    {
+        lock (_gate)
+        {
+            if (!_proofs.Add(proofFingerprint) || !TryConsume(attemptId))
+            {
+                return false;
+            }
+
+            return true;
+        }
+    }
 }
