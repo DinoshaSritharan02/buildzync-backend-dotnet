@@ -11,13 +11,13 @@ public static class SyntheticFixtureEnvironment
 
     public static void EnsureAllowed(IHostEnvironment environment, bool enableSyntheticFixtures)
     {
-        if (environment.IsProduction() && enableSyntheticFixtures)
+        if (!environment.IsDevelopment() && !environment.IsEnvironment("Testing") && enableSyntheticFixtures)
         {
             throw new InvalidOperationException(
-                "Synthetic Active Project fixtures cannot be enabled in Production.");
+                "Synthetic Active Project fixtures require Development or Testing.");
         }
     }
 
     public static bool IsAllowed(IHostEnvironment environment, bool enableSyntheticFixtures) =>
-        !environment.IsProduction() && enableSyntheticFixtures;
+        (environment.IsDevelopment() || environment.IsEnvironment("Testing")) && enableSyntheticFixtures;
 }

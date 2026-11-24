@@ -12,6 +12,19 @@ public static class ActiveProjectSyntheticFixture
 {
     public const string FixtureName = "colombo-villa-active-v1";
 
+    /// <summary>New independent access directory per test; never a real session store.</summary>
+    public static Dictionary<Guid, SyntheticActorAccess> CreateAccessDirectory() => new()
+    {
+        [SyntheticFixtureIds.OwnerUserId] = new(ActorRole.ProjectOwner, true, [], [SyntheticFixtureIds.ProjectId]),
+        [SyntheticFixtureIds.ContractorPmUserId] = new(ActorRole.ContractorPm, true,
+            [SyntheticFixtureIds.OrganisationId], [SyntheticFixtureIds.ProjectId]),
+        [SyntheticFixtureIds.SupervisorUserId] = new(ActorRole.SiteSupervisor, true,
+            [SyntheticFixtureIds.OrganisationId], [SyntheticFixtureIds.ProjectId]),
+        [SyntheticFixtureIds.UnassignedSupervisorUserId] = new(ActorRole.SiteSupervisor, true,
+            [SyntheticFixtureIds.OrganisationId], []),
+        [SyntheticFixtureIds.AdminUserId] = new(ActorRole.PlatformAdmin, true, [], [])
+    };
+
     public static ActiveProjectSnapshotDto ColomboVilla { get; } = new(
         ProjectId: SyntheticFixtureIds.ProjectId,
         Title: "Colombo Villa — Synthetic ACTIVE",

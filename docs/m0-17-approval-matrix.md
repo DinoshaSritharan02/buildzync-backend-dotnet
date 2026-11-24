@@ -2,6 +2,14 @@
 
 This file asks for decisions. It does not record them. No stakeholder has signed it. `APPROVED_WITH_EVIDENCE` is not used because no written approval was found. Every row is `OPEN` and `REVIEW_REQUESTED`.
 
+## 2026-11-24 evidence reconciliation — no approvals added
+
+The historical baseline and evidence cells below remain the original decision requests. Current backend baseline is `DEV01-M0-M1` at `532fa0757fb5ba9f3b282293b376700ad38f5653`: 17 migrations and 98 snapshot tables, including the M1 OIDC addition. These counts are model evidence, not a live schema inspection. M0-02 PostgreSQL 19 / pgvector 0.8.7 environment evidence is recorded in `docs/database/postgresql-environment.md`; D13's historical extension-installation blocker is resolved, while B13 embedding/model/dimension/schema decisions remain open and no chunk-table migration is added.
+
+The uncommitted M0-17 changes strengthen the existing synthetic client with current synthetic account, membership, project-grant and participant checks and withhold Supervisor contract amounts. They do not choose D1/D2 role or ID mappings, resolve D4 production route policy, or establish live HTTP/database tenant security. Selected C#/JSON design-candidate checks do not freeze the 10 typed OpenAPI operations. All D1–D13 states and sign-off lines remain unchanged.
+
+The complete implementation, test evidence, gap register and Dev1–Dev2 handoff are in the sibling Second Brain document [M0-17 end-to-end reference](../../buildzync-second-brain/08_team_coordination/milestones/M0-17_Shared_Contract_Freeze_End_to_End_Implementation_and_Acceptance.md). This relative link assumes sibling repository checkouts.
+
 Dev1 evidence already on `dev-01`, and not formally accepted, is one `BuildZyncDbContext`, 16 migration pairs, 97 snapshot tables, fail-closed auth interfaces, and a production fixture-flag refusal. Those facts do not answer the rows below.
 
 | ID | Decision | Evidence | Options, with no choice made here | Decision maker | Affects | Blocks M0-17 freeze? | State |
