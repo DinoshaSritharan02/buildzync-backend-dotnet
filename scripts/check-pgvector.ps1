@@ -1,307 +1,277 @@
 #Requires -Version 5.1
-<#
-.SYNOPSIS
-    Read-only pgvector diagnostic. Default invocation does not connect.
-
-.DESCRIPTION
-    A future connection requires both -DatabaseName buildzync_m0_pg18_vector_sandbox
-    and -ConfirmReadOnlySandbox. This script does not install pgvector, create a
-    database, or approve a vector width.
-#>
 [CmdletBinding()]
 param(
     [string]$DatabaseName,
-    [switch]$ConfirmReadOnlySandbox,
-    [string]$ServerHost = "127.0.0.1",
-    [int]$Port = 5432,
+    [switch]$ConfirmDisposableSandbox,
+    [string]$ServerHost = '127.0.0.1',
+    [ValidateRange(1, 65535)][int]$Port = 5432,
     [string]$UserName,
+    [string]$PostgresRoot,
+    [string]$PgConfigPath,
     [string]$PsqlPath,
-    [string]$PasswordEnvironmentVariable = "BUILDZYNC_SANDBOX_PASSWORD"
+    [string]$PasswordEnvironmentVariable = 'BUILDZYNC_SANDBOX_PASSWORD'
 )
 
-$ErrorActionPreference = "Stop"
-
-$CanonicalDatabase = "buildzync_m0_pg18_vector_sandbox"
-$DefaultPsqlPath = "C:\Program Files\PostgreSQL\18\bin\psql.exe"
-$RejectedDatabases = @(
-    "buildzync_dev",
-    "buildzync_migration_test",
-    "postgres"
+$ErrorActionPreference = 'Stop'
+$script:MinimumPostgresMajor = 16
+$script:SandboxName = 'buildzync_m002_pgvector_sandbox'
+$script:RejectedDatabaseNames = @(
+    'postgres', 'template0', 'template1', 'buildzync_dev',
+    'buildzync_dev3_local', 'buildzync_migration_test'
 )
-$ReadOnlySql = @"
-SELECT 'database=' || current_database();
-SELECT 'version=' || current_setting('server_version');
-SELECT 'available=' || CASE WHEN EXISTS (SELECT 1 FROM pg_available_extensions WHERE name = 'vector') THEN 'true' ELSE 'false' END;
-SELECT 'enabled=' || CASE WHEN EXISTS (SELECT 1 FROM pg_extension WHERE extname = 'vector') THEN 'true' ELSE 'false' END;
-"@
 
-function Exit-Diagnostic {
+function Get-PostgresMajorVersion {
     param(
-        [Parameter(Mandatory = $true)][string]$Status,
-        [Parameter(Mandatory = $true)][int]$Code,
-        [string]$Detail
+        [AllowNull()][AllowEmptyString()][string]$VersionText,
+        [ValidateSet('Server', 'PgConfig', 'Psql')][string]$Format = 'Server'
     )
 
-    Write-Output $Status
-    if (-not [string]::IsNullOrWhiteSpace($Detail)) {
-        Write-Output $Detail
-    }
-
-    exit $Code
+    # Stable Windows outputs only. Do not search arbitrary text for a number.
+    $number = '(?<major>[1-9][0-9]*)\.(?<minor>0|[1-9][0-9]*)'
+    $pattern = '\A' + $number + '\z'
+    if ($Format -eq 'PgConfig') { $pattern = '\APostgreSQL ' + $number + '\z' }
+    if ($Format -eq 'Psql') { $pattern = '\Apsql \(PostgreSQL\) ' + $number + '\z' }
+    if ($null -eq $VersionText -or $VersionText -cnotmatch $pattern) { return $null }
+    $major = 0
+    $minor = 0
+    if (-not [int]::TryParse($Matches['major'], [ref]$major) -or
+        -not [int]::TryParse($Matches['minor'], [ref]$minor)) { return $null }
+    return $major
 }
 
-function Test-ExactSandboxName {
-    param([string]$Name)
-
-    if ([string]::IsNullOrWhiteSpace($Name)) {
-        return $false
+function Get-PostgresRoots {
+    $roots = New-Object System.Collections.Generic.List[string]
+    foreach ($base in @($env:ProgramW6432, $env:ProgramFiles, ${env:ProgramFiles(x86)})) {
+        if (-not [string]::IsNullOrWhiteSpace($base)) {
+            $candidate = Join-Path $base 'PostgreSQL'
+            if (-not $roots.Contains($candidate)) { $roots.Add($candidate) }
+        }
     }
-
-    return [string]::Equals($Name.Trim(), $CanonicalDatabase, [System.StringComparison]::OrdinalIgnoreCase)
+    return @($roots)
 }
 
-function Format-ChildArgument {
-    param([string]$Value)
+function Get-PgConfigCandidates {
+    param([string]$ExplicitPath, [string]$RootOverride)
 
-    if ([string]::IsNullOrEmpty($Value)) {
-        return '""'
+    # An explicit installation root is exclusive; never inspect PATH in this branch.
+    if (-not [string]::IsNullOrWhiteSpace($RootOverride)) {
+        if (-not (Test-Path -LiteralPath $RootOverride -PathType Container)) { return @() }
+        $bin = Join-Path (Get-Item -LiteralPath $RootOverride).FullName 'bin'
+        $config = Join-Path $bin 'pg_config.exe'
+        if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) { $config = $ExplicitPath }
+        if (-not (Test-Path -LiteralPath $config -PathType Leaf)) { return @() }
+        $config = Get-Item -LiteralPath $config
+        if (-not [string]::Equals($config.Directory.FullName, [IO.Path]::GetFullPath($bin), [StringComparison]::OrdinalIgnoreCase)) { return @() }
+        if ($config.Name -ne 'pg_config.exe') { return @() }
+        return @($config.FullName)
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ExplicitPath)) {
+        if (-not (Test-Path -LiteralPath $ExplicitPath -PathType Leaf)) { return @() }
+        $item = Get-Item -LiteralPath $ExplicitPath
+        if ($item.Name -ne 'pg_config.exe') { return @() }
+        return @($item.FullName)
     }
 
-    if ($Value -match '\s') {
-        return '"' + $Value + '"'
+    $paths = New-Object System.Collections.Generic.List[string]
+    $onPath = Get-Command pg_config.exe -ErrorAction SilentlyContinue
+    if ($null -ne $onPath -and $onPath.Source -and -not $paths.Contains($onPath.Source)) {
+        $paths.Add($onPath.Source)
     }
-
-    return $Value
-}
-
-function Invoke-ReadOnlyQuery {
-    param(
-        [string]$ExecutablePath,
-        [string[]]$ArgumentValues,
-        [string]$SqlText,
-        [string]$ChildPassword
-    )
-
-    $process = $null
-    $started = $false
-    $timedOut = $false
-    $stdoutText = ""
-    $stderrText = ""
-    $exitCode = 1
-
-    try {
-        $quotedArguments = @($ArgumentValues | ForEach-Object { Format-ChildArgument -Value $_ })
-        $startInfo = New-Object System.Diagnostics.ProcessStartInfo
-        $startInfo.UseShellExecute = $false
-        $startInfo.CreateNoWindow = $true
-        $startInfo.RedirectStandardInput = $true
-        $startInfo.RedirectStandardOutput = $true
-        $startInfo.RedirectStandardError = $true
-
-        $extension = [System.IO.Path]::GetExtension($ExecutablePath)
-        if ($extension -eq ".cmd" -or $extension -eq ".bat") {
-            $startInfo.FileName = $env:ComSpec
-            $startInfo.Arguments = '/d /s /c "' + '"' + $ExecutablePath + '" ' + ($quotedArguments -join " ") + '"'
-        }
-        else {
-            $startInfo.FileName = $ExecutablePath
-            $startInfo.Arguments = ($quotedArguments -join " ")
-        }
-
-        $startInfo.EnvironmentVariables["PGPASSWORD"] = $ChildPassword
-
-        $process = New-Object System.Diagnostics.Process
-        $process.StartInfo = $startInfo
-        $started = $process.Start()
-        $stdoutTask = $process.StandardOutput.ReadToEndAsync()
-        $stderrTask = $process.StandardError.ReadToEndAsync()
-        $process.StandardInput.Write($SqlText)
-        $process.StandardInput.Close()
-
-        if (-not $process.WaitForExit(20000)) {
-            $timedOut = $true
-            try { $process.Kill() } catch { }
-        }
-
-        $process.WaitForExit() | Out-Null
-        $stdoutText = $stdoutTask.Result
-        $stderrText = $stderrTask.Result
-        $exitCode = $process.ExitCode
-    }
-    catch {
-        $started = $false
-        $exitCode = 1
-        $stdoutText = ""
-        $stderrText = ""
-    }
-    finally {
-        if ($null -ne $process) {
-            try {
-                if (-not $process.HasExited) {
-                    $process.Kill()
+    foreach ($root in (Get-PostgresRoots)) {
+        if (Test-Path -LiteralPath $root -PathType Container) {
+            foreach ($directory in (Get-ChildItem -LiteralPath $root -Directory -ErrorAction SilentlyContinue)) {
+                $bin = Join-Path $directory.FullName 'bin'
+                $path = Join-Path $bin 'pg_config.exe'
+                if ((Test-Path -LiteralPath $path -PathType Leaf) -and -not $paths.Contains($path)) {
+                    $paths.Add($path)
                 }
             }
-            catch { }
+        }
+    }
+    return @($paths)
+}
+
+function Invoke-ToolText {
+    param([string]$Executable, [string[]]$Arguments)
+    try {
+        $text = (& $Executable @Arguments 2>$null | Out-String).TrimEnd([char[]]"`r`n")
+        if ($LASTEXITCODE -ne 0) { return $null }
+        return $text
+    }
+    catch { return $null }
+}
+
+function Resolve-PostgresTools {
+    param([string]$SelectedPgConfig, [string]$SelectedPsql, [string]$RootOverride)
+
+    try {
+        if (-not [string]::IsNullOrWhiteSpace($SelectedPsql) -and [string]::IsNullOrWhiteSpace($SelectedPgConfig) -and [string]::IsNullOrWhiteSpace($RootOverride)) {
+            $SelectedPgConfig = Join-Path (Split-Path -Parent ([IO.Path]::GetFullPath($SelectedPsql))) 'pg_config.exe'
+        }
+        $candidates = @()
+        foreach ($pgConfig in (Get-PgConfigCandidates -ExplicitPath $SelectedPgConfig -RootOverride $RootOverride)) {
+            $version = Invoke-ToolText -Executable $pgConfig -Arguments @('--version')
+            $major = Get-PostgresMajorVersion -VersionText $version -Format PgConfig
+            if ($null -eq $major -or $major -lt $script:MinimumPostgresMajor) { continue }
+            # Keep both tools in one installation, regardless of pg_config's text output.
+            $bindir = (Get-Item -LiteralPath $pgConfig).Directory.FullName
+            $psql = Join-Path $bindir 'psql.exe'
+            if (-not [string]::IsNullOrWhiteSpace($SelectedPsql)) {
+                if (-not (Test-Path -LiteralPath $SelectedPsql -PathType Leaf)) { continue }
+                $selected = Get-Item -LiteralPath $SelectedPsql
+                if (-not [string]::Equals($selected.Directory.FullName, $bindir, [StringComparison]::OrdinalIgnoreCase) -or $selected.Name -ne 'psql.exe') { continue }
+                $psql = $selected.FullName
+            }
+            if (-not (Test-Path -LiteralPath $psql -PathType Leaf)) { continue }
+            $clientVersion = Invoke-ToolText -Executable $psql -Arguments @('--version')
+            $clientMajor = Get-PostgresMajorVersion -VersionText $clientVersion -Format Psql
+            if ($clientMajor -eq $major) {
+                $candidates += [pscustomobject]@{ Major = $major; Version = $version; PgConfig = $pgConfig; Psql = $psql }
+            }
+        }
+        if ($candidates.Count -eq 0) { return $null }
+        return ($candidates | Sort-Object Major -Descending | Select-Object -First 1)
+    }
+    catch { return $null }
+}
+
+function Test-DisposableSandboxTarget {
+    param([string]$Name, [string]$HostName, [bool]$Confirmed)
+
+    if ([string]::IsNullOrWhiteSpace($Name)) { return 'DATABASE_NAME_REQUIRED' }
+    if ($script:RejectedDatabaseNames -contains $Name.Trim().ToLowerInvariant()) { return 'PROTECTED_DATABASE_DENIED' }
+    if (-not [string]::Equals($Name.Trim(), $script:SandboxName, [System.StringComparison]::OrdinalIgnoreCase)) { return 'UNAPPROVED_DATABASE_DENIED' }
+    if (-not $Confirmed) { return 'SANDBOX_CONFIRMATION_REQUIRED' }
+    if ($HostName -notin @('127.0.0.1', 'localhost', '::1')) { return 'NONLOCAL_HOST_DENIED' }
+    return 'APPROVED_SANDBOX_TARGET'
+}
+
+function Parse-PgVectorDiagnosticRow {
+    param([string]$Text)
+
+    $lines = @($Text -split "\r?\n" | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    if ($lines.Count -ne 1) { return $null }
+    $fields = @($lines[0] -split '~', -1)
+    if ($fields.Count -ne 7) { return $null }
+    $major = Get-PostgresMajorVersion -VersionText $fields[2]
+    if ($null -eq $major -or [string]::IsNullOrWhiteSpace($fields[0]) -or [string]::IsNullOrWhiteSpace($fields[1])) { return $null }
+    if ($fields[3] -cnotin @('true', 'false')) { return $null }
+    if (($fields[4] -eq '') -and ($fields[5] -ne '')) { return $null }
+    if (($fields[3] -eq 'false') -and (($fields[4] -ne '') -or ($fields[5] -ne ''))) { return $null }
+    if (($fields[3] -eq 'true') -and [string]::IsNullOrWhiteSpace($fields[4])) { return $null }
+    if (($fields[5] -ne '') -and ($fields[5] -ne $fields[6])) { return $null }
+    if (($fields[6] -ne '') -and (($fields[3] -ne 'true') -or ($fields[5] -eq ''))) { return $null }
+    foreach ($version in @($fields[4], $fields[5], $fields[6])) {
+        if ($version -ne '' -and $version -cnotmatch '\A[0-9]+\.[0-9]+\.[0-9]+\z') { return $null }
+    }
+    return [pscustomobject]@{
+        Database = $fields[0]; Role = $fields[1]; ServerVersion = $fields[2]; Major = $major
+        Available = ($fields[3] -eq 'true'); DefaultVersion = $fields[4]
+        AvailableInstalledVersion = $fields[5]; EnabledVersion = $fields[6]
+    }
+}
+
+function Invoke-ReadOnlyPsql {
+    param([string]$ExecutablePath, [string[]]$ArgumentValues, [string]$SqlText, [string]$Password)
+
+    $process = $null
+    try {
+        $quoted = @($ArgumentValues | ForEach-Object {
+            if ($_ -match '[\s"]') { '"' + $_.Replace('"', '\"') + '"' } else { $_ }
+        })
+        $start = New-Object System.Diagnostics.ProcessStartInfo
+        $start.UseShellExecute = $false
+        $start.CreateNoWindow = $true
+        $start.RedirectStandardInput = $true
+        $start.RedirectStandardOutput = $true
+        $start.RedirectStandardError = $true
+        $start.FileName = $ExecutablePath
+        $start.Arguments = $quoted -join ' '
+        $start.EnvironmentVariables['PGPASSWORD'] = $Password
+        $process = New-Object System.Diagnostics.Process
+        $process.StartInfo = $start
+        if (-not $process.Start()) { return $null }
+        $outTask = $process.StandardOutput.ReadToEndAsync()
+        $errTask = $process.StandardError.ReadToEndAsync()
+        $process.StandardInput.WriteLine($SqlText)
+        $process.StandardInput.Close()
+        if (-not $process.WaitForExit(20000)) { try { $process.Kill() } catch {}; return $null }
+        $stdout = $outTask.Result
+        $stderr = $errTask.Result
+        if ($process.ExitCode -ne 0 -or -not [string]::IsNullOrWhiteSpace($stderr)) { return $null }
+        return $stdout
+    }
+    catch { return $null }
+    finally {
+        if ($null -ne $process) {
+            try { if (-not $process.HasExited) { $process.Kill() } } catch { }
             $process.Dispose()
         }
     }
+}
 
-    return @{
-        Started = $started
-        TimedOut = $timedOut
-        ExitCode = $exitCode
-        StdOut = $stdoutText
-        StdErr = $stderrText
+function Exit-Diagnostic {
+    param([string]$Status, [int]$Code, [string]$Detail)
+    $classification = 'FAIL'
+    if ($Status -eq 'PASS_VECTOR_ENABLED') { $classification = 'PASS' }
+    elseif ($Status -in @('SAFE_USAGE_ONLY','SANDBOX_CONFIRMATION_REQUIRED','PENDING_VECTOR_NOT_ENABLED','PENDING_VECTOR_UNAVAILABLE')) { $classification = 'PENDING' }
+    elseif ($Status -in @('PROTECTED_DATABASE_DENIED','UNAPPROVED_DATABASE_DENIED','NONLOCAL_HOST_DENIED','CONFIGURATION_ERROR','POSTGRES_TOOLS_NOT_FOUND')) { $classification = 'BLOCKED' }
+    Write-Output "STATUS=$classification"
+    Write-Output "RESULT=$Status"
+    if ($Detail) { Write-Output $Detail }
+    exit $Code
+}
+
+if ($PSBoundParameters.ContainsKey('PostgresRoot') -and [string]::IsNullOrWhiteSpace($PostgresRoot)) {
+    Exit-Diagnostic 'POSTGRES_TOOLS_NOT_FOUND' 4 'PostgresRoot must name one PostgreSQL installation.'
+}
+$targetStatus = Test-DisposableSandboxTarget -Name $DatabaseName -HostName $ServerHost -Confirmed ([bool]$ConfirmDisposableSandbox)
+if ($targetStatus -eq 'DATABASE_NAME_REQUIRED') {
+    $tools = Resolve-PostgresTools -SelectedPgConfig $PgConfigPath -SelectedPsql $PsqlPath -RootOverride $PostgresRoot
+    if ($null -eq $tools) { Exit-Diagnostic 'POSTGRES_TOOLS_NOT_FOUND' 4 'Install PostgreSQL 16+ or specify -PgConfigPath/-PsqlPath.' }
+    Write-Output "STATUS=LOCAL_TOOLS_FOUND"
+    Write-Output "PG_CONFIG=$($tools.PgConfig)"
+    Write-Output "PSQL=$($tools.Psql)"
+    Write-Output "CLIENT_VERSION=$($tools.Version)"
+    Write-Output 'DATABASE_CHECK=NOT_RUN'
+    Exit-Diagnostic 'SAFE_USAGE_ONLY' 2 "For a live read-only check, explicitly name $script:SandboxName and pass -ConfirmDisposableSandbox."
+}
+if ($targetStatus -ne 'APPROVED_SANDBOX_TARGET') {
+    $code = 3
+    if ($targetStatus -eq 'SANDBOX_CONFIRMATION_REQUIRED') { $code = 2 }
+    Exit-Diagnostic $targetStatus $code 'No database connection was attempted.'
+}
+if ([string]::IsNullOrWhiteSpace($UserName) -or $UserName -notmatch '^[A-Za-z0-9_][A-Za-z0-9_.-]{0,62}$') { Exit-Diagnostic 'CONFIGURATION_ERROR' 4 'UserName must be a simple PostgreSQL role name; no database connection was attempted.' }
+if ([string]::IsNullOrWhiteSpace($PasswordEnvironmentVariable) -or [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable($PasswordEnvironmentVariable))) {
+    Exit-Diagnostic 'CONFIGURATION_ERROR' 4 'The named password environment variable is empty; no database connection was attempted.'
+}
+foreach ($variable in @('PGHOST', 'PGHOSTADDR', 'PGDATABASE', 'PGUSER', 'PGSERVICE', 'PGSERVICEFILE', 'PGOPTIONS')) {
+    if (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($variable))) {
+        Exit-Diagnostic 'CONFIGURATION_ERROR' 4 "PostgreSQL default $variable is set; clear it to prevent connection redirection."
     }
 }
 
-function Get-QueryFields {
-    param([string]$Text)
-
-    $counts = @{
-        database = 0
-        version = 0
-        available = 0
-        enabled = 0
-    }
-    $values = @{}
-    $malformed = $false
-    $nonSandbox = $false
-
-    foreach ($rawLine in ($Text -split "\r?\n")) {
-        $line = $rawLine.Trim()
-        if ($line.Length -eq 0) {
-            continue
-        }
-
-        if ($line -notmatch '^(database|version|available|enabled)=(.*)$') {
-            $malformed = $true
-            continue
-        }
-
-        $key = $Matches[1]
-        $value = $Matches[2]
-        $counts[$key] = $counts[$key] + 1
-        $values[$key] = $value
-        if ($key -eq "database" -and -not [string]::Equals($value, $CanonicalDatabase, [System.StringComparison]::Ordinal)) {
-            $nonSandbox = $true
-        }
-    }
-
-    return @{
-        Counts = $counts
-        Values = $values
-        Malformed = $malformed
-        NonSandbox = $nonSandbox
-    }
-}
-
-if ([string]::IsNullOrWhiteSpace($DatabaseName) -and -not $ConfirmReadOnlySandbox) {
-    Exit-Diagnostic -Status "SAFE_USAGE_ONLY" -Code 2 -Detail "No database connection was attempted. A future read-only check needs -DatabaseName $CanonicalDatabase and -ConfirmReadOnlySandbox together. This script does not install pgvector, create a database, or approve vector(1536)."
-}
-
-$requestedName = ""
-if ($null -ne $DatabaseName) {
-    $requestedName = $DatabaseName.Trim()
-}
-
-foreach ($rejected in $RejectedDatabases) {
-    if ([string]::Equals($requestedName, $rejected, [System.StringComparison]::OrdinalIgnoreCase)) {
-        Exit-Diagnostic -Status "INVALID_DATABASE_DENIED" -Code 3 -Detail "The database name is not the disposable sandbox. No database connection was attempted."
-    }
-}
-
-if (-not (Test-ExactSandboxName -Name $requestedName)) {
-    Exit-Diagnostic -Status "INVALID_DATABASE_DENIED" -Code 3 -Detail "The database name is not the disposable sandbox. No database connection was attempted."
-}
-
-if (-not $ConfirmReadOnlySandbox) {
-    Exit-Diagnostic -Status "OPT_IN_REQUIRED" -Code 4 -Detail "The sandbox name was recognized, but -ConfirmReadOnlySandbox was not set. No database connection was attempted."
-}
-
-if ([string]::IsNullOrWhiteSpace($UserName)) {
-    Exit-Diagnostic -Status "CONNECTIVITY_FAILURE" -Code 5 -Detail "UserName is required before a read-only check. No database connection was attempted."
-}
-
-if ([string]::IsNullOrWhiteSpace($PasswordEnvironmentVariable) -or [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($PasswordEnvironmentVariable))) {
-    Exit-Diagnostic -Status "CONNECTIVITY_FAILURE" -Code 5 -Detail "The named password environment variable is empty. No database connection was attempted."
-}
-
-foreach ($ambiguousVariable in @("PGHOST", "PGHOSTADDR", "PGDATABASE", "PGUSER", "PGSERVICE", "PGSERVICEFILE")) {
-    if (-not [string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($ambiguousVariable))) {
-        Exit-Diagnostic -Status "CONNECTIVITY_FAILURE" -Code 5 -Detail "A PostgreSQL environment default is set. Unset PGHOST, PGHOSTADDR, PGDATABASE, PGUSER, PGSERVICE, and PGSERVICEFILE before a future check. No database connection was attempted."
-    }
-}
-
-$resolvedPsql = $DefaultPsqlPath
-if (-not [string]::IsNullOrWhiteSpace($PsqlPath)) {
-    $resolvedPsql = $PsqlPath
-}
-
-if (-not (Test-Path -LiteralPath $resolvedPsql)) {
-    Exit-Diagnostic -Status "CONNECTIVITY_FAILURE" -Code 5 -Detail "psql was not found at the explicit path. No database connection was attempted."
-}
-
-foreach ($connectionArgument in @($resolvedPsql, $ServerHost, $UserName)) {
-    if ($connectionArgument -match '["&|<>^]') {
-        Exit-Diagnostic -Status "CONNECTIVITY_FAILURE" -Code 5 -Detail "A connection argument contains an unsupported character. No database connection was attempted."
-    }
-}
-
-$argumentValues = @(
-    "-X",
-    "-h", $ServerHost,
-    "-p", [string]$Port,
-    "-U", $UserName,
-    "-d", $CanonicalDatabase,
-    "-v", "ON_ERROR_STOP=1",
-    "-q",
-    "-t",
-    "-A"
-)
-
-$invocation = Invoke-ReadOnlyQuery -ExecutablePath $resolvedPsql -ArgumentValues $argumentValues -SqlText $ReadOnlySql -ChildPassword ([Environment]::GetEnvironmentVariable($PasswordEnvironmentVariable))
-
-if ((-not $invocation.Started) -or $invocation.TimedOut -or $invocation.ExitCode -ne 0 -or -not [string]::IsNullOrWhiteSpace($invocation.StdErr)) {
-    Exit-Diagnostic -Status "CONNECTIVITY_FAILURE" -Code 5 -Detail "The read-only check failed. Credentials were not printed."
-}
-
-$parsed = Get-QueryFields -Text $invocation.StdOut
-if ($parsed.Malformed) {
-    Exit-Diagnostic -Status "CONNECTIVITY_FAILURE" -Code 5 -Detail "The read-only response was malformed. Extension results were ignored."
-}
-
-if ($parsed.NonSandbox) {
-    Exit-Diagnostic -Status "UNEXPECTED_DATABASE" -Code 6 -Detail "current_database() did not match the disposable sandbox. Extension results were ignored."
-}
-
-foreach ($fieldName in @("database", "version", "available", "enabled")) {
-    if ($parsed.Counts[$fieldName] -ne 1) {
-        Exit-Diagnostic -Status "CONNECTIVITY_FAILURE" -Code 5 -Detail "The read-only response was incomplete. Extension results were ignored."
-    }
-}
-
-$versionValue = [string]$parsed.Values["version"]
-$availableValue = [string]$parsed.Values["available"]
-$enabledValue = [string]$parsed.Values["enabled"]
-
-if ([string]::IsNullOrWhiteSpace($versionValue) -or (($availableValue -ne "true") -and ($availableValue -ne "false")) -or (($enabledValue -ne "true") -and ($enabledValue -ne "false"))) {
-    Exit-Diagnostic -Status "CONNECTIVITY_FAILURE" -Code 5 -Detail "The read-only response fields were not exact. Extension results were ignored."
-}
-
-if (($enabledValue -eq "true") -and ($availableValue -ne "true")) {
-    Exit-Diagnostic -Status "CONNECTIVITY_FAILURE" -Code 5 -Detail "The extension flags were inconsistent. Extension results were ignored."
-}
-
-Write-Output ("SERVER_VERSION=" + $versionValue)
-Write-Output "VECTOR_EXTENSION_FILE_STATE_NOT_CHECKED_BY_THIS_CONNECTION"
-
-if ($enabledValue -eq "true") {
-    Exit-Diagnostic -Status "VECTOR_ENABLED" -Code 0 -Detail "This result does not approve vector(1536) or a B13 migration."
-}
-
-if ($availableValue -eq "true") {
-    Exit-Diagnostic -Status "VECTOR_AVAILABLE_NOT_ENABLED" -Code 11 -Detail "The extension is available and was not enabled. This script does not install it."
-}
-
-Exit-Diagnostic -Status "VECTOR_NOT_AVAILABLE" -Code 12 -Detail "The vector extension is not available. This script does not install it or approve vector(1536)."
+$tools = Resolve-PostgresTools -SelectedPgConfig $PgConfigPath -SelectedPsql $PsqlPath -RootOverride $PostgresRoot
+if ($null -eq $tools) { Exit-Diagnostic 'POSTGRES_TOOLS_NOT_FOUND' 4 'A matching PostgreSQL 16+ psql executable could not be resolved.' }
+$sql = "SELECT current_database(), current_user, current_setting('server_version'), CASE WHEN EXISTS (SELECT 1 FROM pg_available_extensions WHERE name='vector') THEN 'true' ELSE 'false' END, COALESCE((SELECT default_version FROM pg_available_extensions WHERE name='vector'),''), COALESCE((SELECT installed_version FROM pg_available_extensions WHERE name='vector'),''), COALESCE((SELECT extversion FROM pg_extension WHERE extname='vector'),'');"
+$args = @('-X', '-w', '-q', '-t', '-A', '-F', '~', '-v', 'ON_ERROR_STOP=1', '-h', $ServerHost, '-p', [string]$Port, '-U', $UserName, '-d', $script:SandboxName)
+$raw = Invoke-ReadOnlyPsql -ExecutablePath $tools.Psql -ArgumentValues $args -SqlText $sql -Password ([Environment]::GetEnvironmentVariable($PasswordEnvironmentVariable))
+if ($null -eq $raw) { Exit-Diagnostic 'CONNECTIVITY_FAILURE' 5 'Read-only SQL failed or returned an error. Connection details and credentials were withheld.' }
+$row = Parse-PgVectorDiagnosticRow -Text $raw
+if ($null -eq $row) { Exit-Diagnostic 'MALFORMED_RESPONSE' 5 'Read-only SQL returned an unexpected result. Credentials and raw server errors were withheld.' }
+if ($raw.Contains([Environment]::GetEnvironmentVariable($PasswordEnvironmentVariable))) { Exit-Diagnostic 'MALFORMED_RESPONSE' 5 'Response contained credential material and was withheld.' }
+if ($row.Major -lt $script:MinimumPostgresMajor) { Exit-Diagnostic 'UNSUPPORTED_SERVER_VERSION' 7 'PostgreSQL 16 or newer is required.' }
+if ($row.Major -ne $tools.Major) { Exit-Diagnostic 'CLIENT_SERVER_VERSION_MISMATCH' 8 'The selected psql and connected server major versions differ.' }
+if (-not [string]::Equals($row.Database, $script:SandboxName, [StringComparison]::Ordinal)) { Exit-Diagnostic 'UNEXPECTED_DATABASE' 6 'Connected database identity did not match the approved sandbox.' }
+Write-Output "SERVER_VERSION=$($row.ServerVersion)"
+Write-Output "SERVER_HOST=$ServerHost"
+Write-Output "SERVER_PORT=$Port"
+Write-Output "DATABASE=$($row.Database)"
+Write-Output "ROLE=$($row.Role)"
+Write-Output "PGVECTOR_AVAILABLE=$($row.Available.ToString().ToLowerInvariant())"
+Write-Output "PGVECTOR_DEFAULT_VERSION=$($row.DefaultVersion)"
+Write-Output "PGVECTOR_AVAILABLE_INSTALLED_VERSION=$($row.AvailableInstalledVersion)"
+Write-Output "PGVECTOR_ENABLED_VERSION=$($row.EnabledVersion)"
+if ($row.EnabledVersion) { Exit-Diagnostic 'PASS_VECTOR_ENABLED' 0 'The vector extension is enabled in the sandbox. This does not approve a vector dimension or business migration.' }
+if ($row.Available) { Exit-Diagnostic 'PENDING_VECTOR_NOT_ENABLED' 11 'The extension is available but not enabled. This diagnostic never enables it.' }
+Exit-Diagnostic 'PENDING_VECTOR_UNAVAILABLE' 12 'The extension is not available to this server. This diagnostic never installs it.'
