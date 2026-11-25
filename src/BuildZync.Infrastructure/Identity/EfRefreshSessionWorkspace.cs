@@ -8,6 +8,7 @@ namespace BuildZync.Infrastructure.Identity;
 /// <summary>
 /// EF persistence adapter for refresh-session operations. This adapter is not a
 /// session issuer and does not activate the approval-gated production session issuer.
+/// session issuer and does not activate the OPEN_POLICY production session gate.
 /// </summary>
 public sealed class EfRefreshSessionWorkspace(BuildZyncDbContext dbContext) : IRefreshSessionWorkspace
 {
