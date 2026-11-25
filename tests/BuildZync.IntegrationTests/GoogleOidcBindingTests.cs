@@ -55,6 +55,67 @@ public class GoogleOidcBindingTests
     }
 
     [Fact]
+    public void Wrong_authorized_party_is_rejected_even_when_audience_matches()
+    {
+        using var rsa = RSA.Create(2048);
+        var harness = Harness.Create(rsa, linked: null, emailTaken: false, subject: "google-subject-1");
+        var decision = harness.Exchange(authorizedParty: "another-google-client.apps.googleusercontent.com");
+
+        Assert.Equal(GoogleBindingRejection.InvalidAudience, decision.Rejection);
+        Assert.False(harness.Attempt.Consumed);
+    }
+
+    [Fact]
+    public void Missing_client_specific_audience_does_not_fall_back_to_another_configured_client()
+    {
+        var options = new GoogleOidcOptions
+        {
+            AllowedAudiences = ["generic-owner.apps.googleusercontent.com", "generic-contractor.apps.googleusercontent.com"]
+        };
+
+        Assert.Equal(string.Empty, options.ResolveAudience(GoogleClientPlatforms.FlutterOwner));
+        Assert.Equal(string.Empty, options.ResolveAudience(GoogleClientPlatforms.AngularContractor));
+
+        options.OwnerFlutterAudience = "owner.apps.googleusercontent.com";
+        Assert.Equal("owner.apps.googleusercontent.com", options.ResolveAudience(GoogleClientPlatforms.FlutterOwner));
+        Assert.Equal(string.Empty, options.ResolveAudience(GoogleClientPlatforms.AngularContractor));
+    }
+
+    [Fact]
+    public void Malformed_token_is_rejected_without_throwing()
+    {
+        using var rsa = RSA.Create(2048);
+        var authenticator = new IdentityModelGoogleIdTokenAuthenticator([GoogleOidcIssuers.Accounts], [rsa]);
+
+        var result = authenticator.Validate("not-a-jwt", Audience, "nonce", Now);
+
+        Assert.False(result.Accepted);
+        Assert.Equal(GoogleIdTokenFailure.Malformed, result.Failure);
+    }
+
+    [Fact]
+    public void Verified_email_claim_is_preserved_as_proof_metadata()
+    {
+        using var rsa = RSA.Create(2048);
+        var authenticator = new IdentityModelGoogleIdTokenAuthenticator([GoogleOidcIssuers.Accounts], [rsa]);
+        var token = GoogleIdTokenFixtureSigner.CreateToken(
+            rsa,
+            GoogleOidcIssuers.Accounts,
+            Audience,
+            "subject",
+            "nonce",
+            "owner@example.com",
+            Now.AddMinutes(-1),
+            Now.AddMinutes(4),
+            emailVerified: true);
+
+        var result = authenticator.Validate(token, Audience, "nonce", Now);
+
+        Assert.True(result.Accepted);
+        Assert.True(result.Subject!.EmailVerified);
+    }
+
+    [Fact]
     public void Expired_proof_is_rejected()
     {
         using var rsa = RSA.Create(2048);
@@ -435,7 +496,8 @@ public class GoogleOidcBindingTests
             DateTimeOffset? issuedAt = null,
             DateTimeOffset? expires = null,
             DateTimeOffset? notBefore = null,
-            bool includeSubject = true)
+            bool includeSubject = true,
+            string? authorizedParty = null)
         {
             return GoogleIdTokenFixtureSigner.CreateToken(
                 _signingKey,
@@ -446,7 +508,8 @@ public class GoogleOidcBindingTests
                 email ?? "owner@example.com",
                 issuedAt ?? Now.AddMinutes(-1),
                 expires ?? Now.AddMinutes(4),
-                notBefore);
+                notBefore,
+                authorizedParty: authorizedParty);
         }
 
         public OidcLoginAttempt AddAttempt(string? nonce = null)
@@ -490,10 +553,11 @@ public class GoogleOidcBindingTests
             string? token = null,
             string? clientRole = null,
             bool omitSubject = false,
-            OidcLoginAttempt? attempt = null)
+            OidcLoginAttempt? attempt = null,
+            string? authorizedParty = null)
         {
             var selected = attempt ?? Attempt;
-            var proof = token ?? Token(issuer, audience, nonce, email, issuedAt, expires, notBefore, includeSubject: !omitSubject);
+            var proof = token ?? Token(issuer, audience, nonce, email, issuedAt, expires, notBefore, includeSubject: !omitSubject, authorizedParty: authorizedParty);
             return Service.Exchange(new GoogleExchangeCommand(
                 selected.AttemptId,
                 presentedState ?? selected.State,

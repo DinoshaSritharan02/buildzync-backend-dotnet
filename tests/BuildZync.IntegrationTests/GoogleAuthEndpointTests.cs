@@ -167,6 +167,33 @@ public class GoogleAuthEndpointTests : IDisposable
     }
 
     [Fact]
+    public async Task Exchange_RejectsRequestContainingBothTokenAndCodeProofWithoutEchoingEither()
+    {
+        await using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+        var createResponse = await client.PostAsJsonAsync(
+            "/v1/auth/google/attempts",
+            new GoogleAttemptRequest("FlutterOwner", "OWNER"));
+        var receipt = await createResponse.Content.ReadFromJsonAsync<GoogleAttemptReceipt>();
+        Assert.NotNull(receipt);
+
+        const string tokenMarker = "raw-id-token-must-not-be-echoed";
+        const string codeMarker = "raw-code-must-not-be-echoed";
+        var request = new GoogleExchangeRequest(
+            receipt.AttemptId,
+            receipt.State,
+            "FlutterOwner",
+            new GoogleProofDto(IdToken: tokenMarker, Code: codeMarker));
+
+        var response = await client.PostAsJsonAsync("/v1/auth/google/exchange", request);
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.DoesNotContain(tokenMarker, body, StringComparison.Ordinal);
+        Assert.DoesNotContain(codeMarker, body, StringComparison.Ordinal);
+    }
+
+    [Fact]
     public async Task Exchange_WithValidIdToken_ForNewUser_Returns200OK_OnboardingRequired()
     {
         await using var factory = CreateFactory();

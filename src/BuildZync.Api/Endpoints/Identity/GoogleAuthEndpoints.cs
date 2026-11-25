@@ -25,7 +25,8 @@ public static class GoogleAuthEndpoints
             .Produces<GoogleExchangeResult>(StatusCodes.Status200OK)
             .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
             .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
-            .Produces<ApiProblem>(StatusCodes.Status403Forbidden);
+            .Produces<ApiProblem>(StatusCodes.Status403Forbidden)
+            .Produces<ApiProblem>(StatusCodes.Status503ServiceUnavailable);
 
         return endpoints;
     }
@@ -70,7 +71,7 @@ public static class GoogleAuthEndpoints
         return Results.Created($"/v1/auth/google/attempts/{attempt.AttemptId}", receipt);
     }
 
-    private static IResult ExchangeProof(
+    private static async Task<IResult> ExchangeProof(
         GoogleExchangeRequest request,
         GoogleIdentityBindingService bindingService)
     {
@@ -82,12 +83,14 @@ public static class GoogleAuthEndpoints
                 detail: "Attempt ID and State are required.");
         }
 
-        if (request.Proof is null || (string.IsNullOrWhiteSpace(request.Proof.IdToken) && string.IsNullOrWhiteSpace(request.Proof.Code)))
+        var hasIdToken = !string.IsNullOrWhiteSpace(request.Proof?.IdToken);
+        var hasCode = !string.IsNullOrWhiteSpace(request.Proof?.Code);
+        if (request.Proof is null || (!hasIdToken && !hasCode) || (hasIdToken && hasCode))
         {
             return Results.Problem(
                 statusCode: StatusCodes.Status400BadRequest,
                 title: "Invalid exchange request",
-                detail: "Either IdToken or Code proof must be provided.");
+                detail: "Provide exactly one supported proof value.");
         }
 
         GooglePresentedProof proof = !string.IsNullOrWhiteSpace(request.Proof.IdToken)
@@ -105,7 +108,7 @@ public static class GoogleAuthEndpoints
             proof,
             DateTimeOffset.UtcNow);
 
-        var decision = bindingService.Exchange(command);
+        var decision = await bindingService.ExchangeAsync(command);
 
         if (decision.Outcome == GoogleBindingOutcome.Rejected)
         {
@@ -154,6 +157,8 @@ public static class GoogleAuthEndpoints
         GoogleBindingRejection.SupervisorSelfRegistrationRejected or
         GoogleBindingRejection.ClientRoleRejected or
         GoogleBindingRejection.CodeFlowNotApproved => StatusCodes.Status403Forbidden,
+
+        GoogleBindingRejection.ProviderUnavailable => StatusCodes.Status503ServiceUnavailable,
 
         _ => StatusCodes.Status400BadRequest
     };

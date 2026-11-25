@@ -28,8 +28,10 @@ public sealed class GoogleOidcOptions
 
     public string ResolveAudience(string clientPlatform) => clientPlatform switch
     {
-        "FlutterOwner" => OwnerFlutterAudience ?? AllowedAudiences.FirstOrDefault() ?? "buildzync-owner-audience",
-        "AngularContractor" => ContractorAngularAudience ?? AllowedAudiences.FirstOrDefault() ?? "buildzync-contractor-audience",
-        _ => AllowedAudiences.FirstOrDefault() ?? ""
+        // Do not fall back to a generic audience: doing so can let one client
+        // platform create an attempt for another platform's OAuth client.
+        "FlutterOwner" => OwnerFlutterAudience ?? "",
+        "AngularContractor" => ContractorAngularAudience ?? "",
+        _ => ""
     };
 }

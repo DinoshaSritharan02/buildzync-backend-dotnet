@@ -141,7 +141,7 @@ public sealed class EfOidcLoginAttemptStorePostgresExceptionTests
                 PostgresErrorCodes.UniqueViolation,
                 EfOidcLoginAttemptStore.ProofFingerprintIndexName));
 
-        var result = store.TryConsumeAtomic("att_test", "fp_duplicate", DateTimeOffset.UtcNow);
+        var result = Consume(store, "att_test", "fp_duplicate");
 
         Assert.False(result);
     }
@@ -156,7 +156,7 @@ public sealed class EfOidcLoginAttemptStorePostgresExceptionTests
                 PostgresErrorCodes.UniqueViolation,
                 EfOidcLoginAttemptStore.OnboardingTicketHashIndexName));
 
-        var result = store.TryConsumeAtomic("att_test", "fp_unique", DateTimeOffset.UtcNow);
+        var result = Consume(store, "att_test", "fp_unique");
 
         Assert.False(result);
     }
@@ -174,7 +174,7 @@ public sealed class EfOidcLoginAttemptStorePostgresExceptionTests
             logger: null,
             rawSqlExecutor: (sql, p) => throw dbEx);
 
-        var result = store.TryConsumeAtomic("att_test", "fp_duplicate", DateTimeOffset.UtcNow);
+        var result = Consume(store, "att_test", "fp_duplicate");
 
         Assert.False(result);
     }
@@ -191,7 +191,7 @@ public sealed class EfOidcLoginAttemptStorePostgresExceptionTests
             rawSqlExecutor: (sql, p) => throw CreatePostgresException(sqlState, constraintName));
 
         var ex = Assert.Throws<PostgresException>(() =>
-            store.TryConsumeAtomic("att_test", "fp_test", DateTimeOffset.UtcNow));
+            Consume(store, "att_test", "fp_test"));
 
         Assert.Equal(sqlState, ex.SqlState);
     }
@@ -207,7 +207,7 @@ public sealed class EfOidcLoginAttemptStorePostgresExceptionTests
                 "ck_oidc_login_attempts_consumed_state"));
 
         var ex = Assert.Throws<PostgresException>(() =>
-            store.TryConsumeAtomic("att_test", "fp_test", DateTimeOffset.UtcNow));
+            Consume(store, "att_test", "fp_test"));
 
         Assert.Equal(PostgresErrorCodes.CheckViolation, ex.SqlState);
         Assert.Equal("ck_oidc_login_attempts_consumed_state", ex.ConstraintName);
@@ -224,7 +224,7 @@ public sealed class EfOidcLoginAttemptStorePostgresExceptionTests
                 "ix_users_email"));
 
         var ex = Assert.Throws<PostgresException>(() =>
-            store.TryConsumeAtomic("att_test", "fp_test", DateTimeOffset.UtcNow));
+            Consume(store, "att_test", "fp_test"));
 
         Assert.Equal(PostgresErrorCodes.UniqueViolation, ex.SqlState);
         Assert.Equal("ix_users_email", ex.ConstraintName);
@@ -238,7 +238,7 @@ public sealed class EfOidcLoginAttemptStorePostgresExceptionTests
             logger: null,
             rawSqlExecutor: (sql, p) => 1);
 
-        var result = store.TryConsumeAtomic("att_test", "fp_test", DateTimeOffset.UtcNow);
+        var result = Consume(store, "att_test", "fp_test");
 
         Assert.True(result);
     }
@@ -251,10 +251,41 @@ public sealed class EfOidcLoginAttemptStorePostgresExceptionTests
             logger: null,
             rawSqlExecutor: (sql, p) => 0);
 
-        var result = store.TryConsumeAtomic("att_test", "fp_test", DateTimeOffset.UtcNow);
+        var result = Consume(store, "att_test", "fp_test");
 
         Assert.False(result);
     }
+
+    [Fact]
+    public void CommandPath_rejects_missing_or_untrusted_identity_before_database_execution()
+    {
+        var executed = false;
+        var store = new EfOidcLoginAttemptStore(
+            null!,
+            logger: null,
+            rawSqlExecutor: (_, _) =>
+            {
+                executed = true;
+                return 1;
+            });
+
+        Assert.False(store.TryConsumeAtomic("att_test", "fp_test", DateTimeOffset.UtcNow));
+        Assert.False(store.TryConsumeAtomic(
+            "att_test",
+            "fp_test",
+            DateTimeOffset.UtcNow,
+            "https://attacker.invalid",
+            "subject"));
+        Assert.False(executed);
+    }
+
+    private static bool Consume(EfOidcLoginAttemptStore store, string attemptId, string fingerprint) =>
+        store.TryConsumeAtomic(
+            attemptId,
+            fingerprint,
+            DateTimeOffset.UtcNow,
+            BuildZync.Application.Identity.GoogleOidc.GoogleOidcIssuers.Accounts,
+            "test-google-subject");
 
     private static PostgresException CreatePostgresException(string sqlState, string? constraintName)
     {

@@ -1,5 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using BuildZync.Domain.Modules.Identity;
 
 namespace BuildZync.Application.Identity.GoogleOidc;
@@ -9,6 +11,10 @@ public static class GoogleOidcIssuers
     public const string Accounts = "https://accounts.google.com";
 
     public const string AccountsLegacy = "accounts.google.com";
+
+    public static bool IsTrusted(string? issuer) =>
+        string.Equals(issuer, Accounts, StringComparison.Ordinal)
+        || string.Equals(issuer, AccountsLegacy, StringComparison.Ordinal);
 }
 
 public enum GoogleBindingOutcome
@@ -42,7 +48,8 @@ public enum GoogleBindingRejection
     SupervisorSelfRegistrationRejected,
     ClientRoleRejected,
     UnsupportedCategory,
-    CodeFlowNotApproved
+    CodeFlowNotApproved,
+    ProviderUnavailable
 }
 
 public sealed record LinkedGoogleAccount(
@@ -99,6 +106,15 @@ public interface IOidcLoginAttemptStore
         string? onboardingTicketHash = null,
         DateTimeOffset? ticketExpiresAt = null)
     {
+        // A consumed attempt must carry identity evidence returned by a
+        // successful server-side provider validation. Never synthesize claims.
+        if (!GoogleOidcIssuers.IsTrusted(verifiedIssuer)
+            || string.IsNullOrWhiteSpace(verifiedSubject)
+            || verifiedSubject.Length > 255)
+        {
+            return false;
+        }
+
         return TryRememberProof(proofFingerprint) && TryConsume(attemptId);
     }
 }
@@ -118,7 +134,11 @@ public sealed record GoogleExchangeCommand(
     GooglePresentedProof Proof,
     DateTimeOffset Now);
 
-public sealed record GoogleVerifiedSubject(string Issuer, string Subject, string? Email);
+public sealed record GoogleVerifiedSubject(
+    string Issuer,
+    string Subject,
+    string? Email,
+    bool EmailVerified = false);
 
 public enum GoogleIdTokenFailure
 {
@@ -131,7 +151,8 @@ public enum GoogleIdTokenFailure
     Expired,
     InvalidNonce,
     MissingSubject,
-    InvalidIssuedAt
+    InvalidIssuedAt,
+    SigningKeysUnavailable
 }
 
 public sealed record GoogleIdTokenValidationResult(
@@ -142,6 +163,14 @@ public sealed record GoogleIdTokenValidationResult(
 public interface IGoogleIdTokenAuthenticator
 {
     GoogleIdTokenValidationResult Validate(string idToken, string expectedAudience, string expectedNonce, DateTimeOffset now);
+
+    ValueTask<GoogleIdTokenValidationResult> ValidateAsync(
+        string idToken,
+        string expectedAudience,
+        string expectedNonce,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default) =>
+        ValueTask.FromResult(Validate(idToken, expectedAudience, expectedNonce, now));
 }
 
 public sealed record GoogleOnboardingTicket(
@@ -263,6 +292,11 @@ public sealed class GoogleIdentityBindingService
     }
 
     public GoogleBindingDecision Exchange(GoogleExchangeCommand command)
+        => ExchangeAsync(command).GetAwaiter().GetResult();
+
+    public async Task<GoogleBindingDecision> ExchangeAsync(
+        GoogleExchangeCommand command,
+        CancellationToken cancellationToken = default)
     {
         var attempt = _attempts.Find(command.AttemptId);
         if (attempt is null)
@@ -322,7 +356,12 @@ public sealed class GoogleIdentityBindingService
         }
 
         var fingerprint = Fingerprint(idToken.Token);
-        var validation = _authenticator.Validate(idToken.Token, attempt.ExpectedAudience, attempt.Nonce, command.Now);
+        var validation = await _authenticator.ValidateAsync(
+            idToken.Token,
+            attempt.ExpectedAudience,
+            attempt.Nonce,
+            command.Now,
+            cancellationToken);
         if (!validation.Accepted || validation.Subject is null)
         {
             return GoogleBindingDecision.Reject(Map(validation.Failure));
@@ -343,7 +382,7 @@ public sealed class GoogleIdentityBindingService
                     subject.Issuer,
                     subject.Subject,
                     subject.Email,
-                    false,
+                    subject.EmailVerified,
                     null,
                     null))
                 {
@@ -381,7 +420,7 @@ public sealed class GoogleIdentityBindingService
                 subject.Issuer,
                 subject.Subject,
                 subject.Email,
-                false,
+                subject.EmailVerified,
                 ticketHash,
                 ticketExpiresAt))
             {
@@ -408,7 +447,7 @@ public sealed class GoogleIdentityBindingService
             subject.Issuer,
             subject.Subject,
             subject.Email,
-            false,
+            subject.EmailVerified,
             null,
             null))
         {
@@ -458,6 +497,7 @@ public sealed class GoogleIdentityBindingService
         GoogleIdTokenFailure.UnsupportedAlgorithm => GoogleBindingRejection.UnsupportedAlgorithm,
         GoogleIdTokenFailure.MissingSubject => GoogleBindingRejection.MissingSubject,
         GoogleIdTokenFailure.InvalidIssuedAt => GoogleBindingRejection.InvalidIssuedAt,
+        GoogleIdTokenFailure.SigningKeysUnavailable => GoogleBindingRejection.ProviderUnavailable,
         _ => GoogleBindingRejection.MalformedProof
     };
 

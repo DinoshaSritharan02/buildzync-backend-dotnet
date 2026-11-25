@@ -18,6 +18,15 @@ public static class GoogleOidcServiceRegistration
         var section = configuration.GetSection(GoogleOidcOptions.SectionName);
         if (section.Exists())
         {
+            var issuers = section.GetSection("AllowedIssuers").GetChildren()
+                .Select(child => child.Value)
+                .Where(value => !string.IsNullOrWhiteSpace(value))
+                .ToList();
+            if (issuers.Count > 0)
+            {
+                options.AllowedIssuers = issuers!;
+            }
+
             var ownerAud = section["OwnerFlutterAudience"];
             if (!string.IsNullOrWhiteSpace(ownerAud)) options.OwnerFlutterAudience = ownerAud;
 
@@ -47,6 +56,19 @@ public static class GoogleOidcServiceRegistration
         }
 
         services.AddSingleton(options);
+        services.AddSingleton<IGoogleJwksSigningKeyProvider>(_ =>
+        {
+            var handler = new SocketsHttpHandler
+            {
+                PooledConnectionLifetime = TimeSpan.FromMinutes(10),
+                AllowAutoRedirect = false
+            };
+            return new GoogleJwksSigningKeyProvider(new HttpClient(handler)
+            {
+                Timeout = TimeSpan.FromSeconds(5),
+                MaxResponseContentBufferSize = 1024 * 1024
+            });
+        });
 
         // Production strictly requires EF Core persistence (fail-closed, no in-memory fallback)
         if (!environment.IsDevelopment() || !options.UseInMemoryAttemptStore)
@@ -72,6 +94,17 @@ public static class GoogleOidcServiceRegistration
             {
                 var rsa = RSA.Create(2048);
                 return new IdentityModelGoogleIdTokenAuthenticator(opt.AllowedIssuers, [rsa]);
+            }
+
+            var assessment = GoogleOidcProductionGate.Assess(
+                opt.AllowedIssuers,
+                [opt.OwnerFlutterAudience ?? string.Empty, opt.ContractorAngularAudience ?? string.Empty],
+                signingKeyCount: 1);
+            if (assessment.ProductionAuthenticationEnabled)
+            {
+                return new IdentityModelGoogleIdTokenAuthenticator(
+                    opt.AllowedIssuers,
+                    sp.GetRequiredService<IGoogleJwksSigningKeyProvider>());
             }
 
             return new ClosedGoogleIdTokenAuthenticator();

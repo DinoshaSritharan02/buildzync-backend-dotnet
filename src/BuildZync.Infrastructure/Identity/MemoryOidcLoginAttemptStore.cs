@@ -57,6 +57,13 @@ public sealed class MemoryOidcLoginAttemptStore : IOidcLoginAttemptStore
         string? onboardingTicketHash = null,
         DateTimeOffset? ticketExpiresAt = null)
     {
+        if (!GoogleOidcIssuers.IsTrusted(verifiedIssuer)
+            || string.IsNullOrWhiteSpace(verifiedSubject)
+            || verifiedSubject.Length > 255)
+        {
+            return false;
+        }
+
         lock (_gate)
         {
             if (!_proofs.Add(proofFingerprint) || !TryConsume(attemptId))
