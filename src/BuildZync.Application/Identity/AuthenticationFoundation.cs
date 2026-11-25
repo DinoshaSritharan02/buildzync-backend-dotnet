@@ -163,7 +163,7 @@ public sealed class UnconfiguredAdminMfaVerifier : IAdminMfaVerifier
 public sealed class UnconfiguredSessionBoundary : IBuildZyncSessionBoundary
 {
     public SessionBoundaryResult Issue() =>
-        new(false, null, "Cookie, bearer and token lifetime policy are OPEN_POLICY. No token is issued.");
+        new(false, null, "No configured session issuer is available. Production session issuance remains disabled pending API, key-management, schema, identity, and deployment review.");
 
     public SessionInspection Inspect(long presentedTokenVersion, long currentTokenVersion, bool expired, bool revoked) =>
         new(false, SessionFailure.NotConfigured);

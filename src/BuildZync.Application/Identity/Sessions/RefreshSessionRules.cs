@@ -9,7 +9,7 @@ public static class SessionProductionGate
     public static readonly bool IssuanceApproved = false;
 
     public static string Blocker =>
-        "Access-token lifetime, refresh lifetime, and cookie-versus-bearer transport are OPEN_POLICY. No production credential is issued.";
+        "Production session issuance remains disabled pending managed signing-key configuration, typed API publication, required session-schema review, identity/MFA integration, and production deployment approval.";
 }
 
 public enum RefreshRejection
