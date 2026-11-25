@@ -1,4 +1,6 @@
 using BuildZync.Infrastructure.Persistence;
+using BuildZync.Application.Identity.Sessions;
+using BuildZync.Infrastructure.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -14,6 +16,7 @@ public static class BuildZyncPersistenceRegistration
         }
 
         services.AddDbContext<BuildZyncDbContext>(options => options.UseNpgsql(connectionString));
+        services.AddScoped<IRefreshSessionWorkspace, EfRefreshSessionWorkspace>();
         return services;
     }
 }

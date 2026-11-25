@@ -52,6 +52,13 @@ public class M1FoundationTests
         var first = RefreshSessionRules.Rotate(Command("refresh-1", AccountStates.Active, 1, 1, Now, Now.AddMinutes(5)), store);
         Assert.True(first.Rotated);
         Assert.False(first.ProductionCredentialIssued);
+        Assert.NotNull(first.NewRefreshToken);
+        Assert.Equal(64, first.NewRefreshToken!.Length);
+        Assert.NotEqual("refresh-1", first.NewRefreshToken);
+        Assert.Contains(store.Family(family), session =>
+            session.RefreshTokenHash == SecretDigest.Sha256Hex(first.NewRefreshToken));
+        Assert.DoesNotContain(store.Family(family), session =>
+            session.RefreshTokenHash == first.NewRefreshToken);
         var replay = RefreshSessionRules.Rotate(Command("refresh-1", AccountStates.Active, 1, 1, Now, Now.AddMinutes(5)), store);
         Assert.Equal(RefreshRejection.Replayed, replay.Rejection);
         Assert.True(replay.FamilyRevoked);
@@ -65,8 +72,8 @@ public class M1FoundationTests
         Seed(store, "fam_race", "refresh-race", Now.AddMinutes(5));
         var results = new RefreshRotateResult[2];
         Parallel.Invoke(
-            () => results[0] = store.Execute(() => RefreshSessionRules.Rotate(Command("refresh-race", AccountStates.Active, 1, 1, Now, Now.AddMinutes(5)), store)),
-            () => results[1] = store.Execute(() => RefreshSessionRules.Rotate(Command("refresh-race", AccountStates.Active, 1, 1, Now, Now.AddMinutes(5)), store)));
+            () => results[0] = RefreshSessionRules.Rotate(Command("refresh-race", AccountStates.Active, 1, 1, Now, Now.AddMinutes(5)), store),
+            () => results[1] = RefreshSessionRules.Rotate(Command("refresh-race", AccountStates.Active, 1, 1, Now, Now.AddMinutes(5)), store));
 
         Assert.Equal(1, results.Count(result => result.Rotated));
         Assert.Contains(results, result => result.Rejection == RefreshRejection.Replayed);
@@ -244,37 +251,78 @@ public class M1FoundationTests
         private readonly Lock _gate = new();
         private readonly List<AuthSession> _sessions = [];
 
-        public AuthSession? FindByRefreshHash(string hash) =>
-            _sessions.FirstOrDefault(session => session.RefreshTokenHash == hash);
-
-        public void Revoke(AuthSession session, DateTimeOffset at) => session.RevokedAt = at;
-
-        public void RevokeFamily(string familyId, DateTimeOffset at)
+        public AuthSession? FindByRefreshHash(string hash)
         {
-            foreach (var session in _sessions.Where(session => session.FamilyId == familyId))
+            lock (_gate)
+            {
+                return _sessions.FirstOrDefault(session => session.RefreshTokenHash == hash);
+            }
+        }
+
+        public void Revoke(AuthSession session, DateTimeOffset at)
+        {
+            lock (_gate)
             {
                 session.RevokedAt = at;
             }
         }
 
-        public void Add(AuthSession session) => _sessions.Add(session);
-
-        public IReadOnlyList<AuthSession> Family(string familyId) =>
-            _sessions.Where(session => session.FamilyId == familyId).ToArray();
-
-        public void ClearRevocation(string familyId)
-        {
-            foreach (var session in _sessions.Where(session => session.FamilyId == familyId))
-            {
-                session.RevokedAt = null;
-            }
-        }
-
-        public T Execute<T>(Func<T> action)
+        public void RevokeFamily(string familyId, DateTimeOffset at)
         {
             lock (_gate)
             {
-                return action();
+                foreach (var session in _sessions.Where(session => session.FamilyId == familyId))
+                {
+                    session.RevokedAt = at;
+                }
+            }
+        }
+
+        public void Add(AuthSession session)
+        {
+            lock (_gate)
+            {
+                _sessions.Add(session);
+            }
+        }
+
+        public bool TryRotateAtomically(AuthSession current, AuthSession replacement, DateTimeOffset at)
+        {
+            lock (_gate)
+            {
+                var persisted = _sessions.SingleOrDefault(session =>
+                    session.Id == current.Id
+                    && session.UserId == current.UserId
+                    && session.FamilyId == current.FamilyId
+                    && session.RefreshTokenHash == current.RefreshTokenHash);
+                if (persisted is null || persisted.RevokedAt is not null || persisted.ExpiresAt <= at)
+                {
+                    return false;
+                }
+
+                persisted.RevokedAt = at;
+                persisted.LastUsedAt = at;
+                _sessions.Add(replacement);
+                return true;
+            }
+        }
+
+        public IReadOnlyList<AuthSession> Family(string familyId)
+        {
+            lock (_gate)
+            {
+                return _sessions.Where(session => session.FamilyId == familyId).ToArray();
+            }
+        }
+
+        public void ClearRevocation(string familyId)
+        {
+            lock (_gate)
+            {
+                foreach (var session in _sessions.Where(session => session.FamilyId == familyId))
+                {
+                    session.RevokedAt = null;
+                }
             }
         }
     }
