@@ -1,5 +1,7 @@
 # M0-02 PostgreSQL 18 next step
 
+> **Superseded on 2026-11-24.** Keep the PG18 paths, fixed sandbox name, and proposed steps below as historical context only. Current evidence is in [`postgresql-environment.md`](postgresql-environment.md): PostgreSQL 19 is ready and pgvector 0.8.7 files are CODEX_VERIFIED; the user reports successful native installation, sandbox creation/authentication, activation and distance SQL as USER_VERIFIED. Codex CLI SQL is NOT_RUN. The earlier missing-environment blockers were resolved manually; review/merge/formal acceptance remains pending.
+
 Status: PROPOSED / NOT EXECUTED. Date: 2026-11-22. This note does not connect to PostgreSQL, install pgvector, create a database, or accept M0-02.
 
 ## A. Local files and service

@@ -79,7 +79,9 @@ public sealed class EfOidcLoginAttemptStore : IOidcLoginAttemptStore
 
     public bool TryConsume(string attemptId)
     {
-        return TryConsumeAtomic(attemptId, "legacy_" + Guid.NewGuid().ToString("N"), DateTimeOffset.UtcNow);
+        // Legacy callers do not carry a verified provider identity. Refuse to
+        // consume rather than write invented issuer/subject values.
+        return false;
     }
 
     public bool TryRememberProof(string proofFingerprint)
@@ -98,6 +100,14 @@ public sealed class EfOidcLoginAttemptStore : IOidcLoginAttemptStore
         string? onboardingTicketHash = null,
         DateTimeOffset? ticketExpiresAt = null)
     {
+        if (!GoogleOidcIssuers.IsTrusted(verifiedIssuer)
+            || string.IsNullOrWhiteSpace(verifiedSubject)
+            || verifiedSubject.Length > 255
+            || (verifiedEmail is not null && verifiedEmail.Length > 255))
+        {
+            return false;
+        }
+
         const string sql =
             """
             UPDATE oidc_login_attempts
@@ -118,8 +128,8 @@ public sealed class EfOidcLoginAttemptStore : IOidcLoginAttemptStore
         [
             now,
             proofFingerprint,
-            verifiedIssuer ?? "https://accounts.google.com",
-            verifiedSubject ?? "verified-subject",
+            verifiedIssuer,
+            verifiedSubject,
             verifiedEmail,
             emailVerifiedAtProof,
             onboardingTicketHash,

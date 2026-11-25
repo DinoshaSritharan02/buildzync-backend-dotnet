@@ -1,0 +1,11 @@
+{
+  "$comment": "DESIGN_PROPOSED v2.4 GoogleAttemptRequest, transcribed from the canonical OpenAPI component; not stakeholder approval. Source: buildzync-second-brain/02_architecture/api-contracts/v2.4/BuildZync_Final_Shared_API_Contract_v2.4_Corrected/BuildZync_API_v2.4/BuildZync_OpenAPI_3.1_Route_Security_And_Key_DTOs_v2.4.yaml, components.schemas.GoogleAttemptRequest, reviewed 2026-11-24.",
+  "type": "object",
+  "properties": {
+    "clientPlatform": { "type": "string", "enum": ["FlutterOwner", "AngularContractor"] },
+    "requestedCategory": { "type": "string", "enum": ["OWNER", "CONTRACTOR_PM"] },
+    "returnRoute": { "type": "string", "description": "Whitelisted internal path only" }
+  },
+  "additionalProperties": false,
+  "required": ["clientPlatform", "requestedCategory"]
+}

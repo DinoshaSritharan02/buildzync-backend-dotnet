@@ -52,6 +52,13 @@ public class M1FoundationTests
         var first = RefreshSessionRules.Rotate(Command("refresh-1", AccountStates.Active, 1, 1, Now, Now.AddMinutes(5)), store);
         Assert.True(first.Rotated);
         Assert.False(first.ProductionCredentialIssued);
+        Assert.NotNull(first.NewRefreshToken);
+        Assert.Equal(64, first.NewRefreshToken!.Length);
+        Assert.NotEqual("refresh-1", first.NewRefreshToken);
+        Assert.Contains(store.Family(family), session =>
+            session.RefreshTokenHash == SecretDigest.Sha256Hex(first.NewRefreshToken));
+        Assert.DoesNotContain(store.Family(family), session =>
+            session.RefreshTokenHash == first.NewRefreshToken);
         var replay = RefreshSessionRules.Rotate(Command("refresh-1", AccountStates.Active, 1, 1, Now, Now.AddMinutes(5)), store);
         Assert.Equal(RefreshRejection.Replayed, replay.Rejection);
         Assert.True(replay.FamilyRevoked);
@@ -65,8 +72,8 @@ public class M1FoundationTests
         Seed(store, "fam_race", "refresh-race", Now.AddMinutes(5));
         var results = new RefreshRotateResult[2];
         Parallel.Invoke(
-            () => results[0] = store.Execute(() => RefreshSessionRules.Rotate(Command("refresh-race", AccountStates.Active, 1, 1, Now, Now.AddMinutes(5)), store)),
-            () => results[1] = store.Execute(() => RefreshSessionRules.Rotate(Command("refresh-race", AccountStates.Active, 1, 1, Now, Now.AddMinutes(5)), store)));
+            () => results[0] = RefreshSessionRules.Rotate(Command("refresh-race", AccountStates.Active, 1, 1, Now, Now.AddMinutes(5)), store),
+            () => results[1] = RefreshSessionRules.Rotate(Command("refresh-race", AccountStates.Active, 1, 1, Now, Now.AddMinutes(5)), store));
 
         Assert.Equal(1, results.Count(result => result.Rotated));
         Assert.Contains(results, result => result.Rejection == RefreshRejection.Replayed);
@@ -99,6 +106,80 @@ public class M1FoundationTests
         var result = RefreshSessionRules.Rotate(Command("refresh-life", AccountStates.Active, 1, 1, Now, Now), store);
         Assert.Equal(RefreshRejection.LifetimeNotSupplied, result.Rejection);
         Assert.False(result.Rotated);
+    }
+
+    [Fact]
+    public async Task Session_listing_is_user_scoped_groups_families_and_exposes_only_safe_metadata()
+    {
+        var workspace = new MemorySessionManagementWorkspace();
+        workspace.Add(SeedSession("usr_1", "fam_current", "hash-a", Now.AddHours(1), "Owner phone"));
+        var refreshed = SeedSession("usr_1", "fam_current", "hash-b", Now.AddHours(2), "Owner phone");
+        refreshed.CreatedAt = Now.AddMinutes(1);
+        refreshed.LastUsedAt = Now;
+        workspace.Add(refreshed);
+        workspace.Add(SeedSession("usr_1", "fam_old", "hash-c", Now.AddHours(1), "Tablet"));
+        workspace.Add(SeedSession("usr_1", "fam_expired", "hash-d", Now.AddSeconds(-1), "Expired"));
+        var revoked = SeedSession("usr_1", "fam_revoked", "hash-e", Now.AddHours(1), "Revoked");
+        revoked.RevokedAt = Now;
+        workspace.Add(revoked);
+        workspace.Add(SeedSession("usr_other", "fam_foreign", "hash-f", Now.AddHours(1), "Other user"));
+
+        var sessions = await SessionManagementRules.ListCurrentUserSessionsAsync("usr_1", "fam_current", Now, workspace);
+
+        Assert.Equal(2, sessions.Count);
+        Assert.True(sessions[0].IsCurrent);
+        Assert.Equal(Now.AddHours(2), sessions[0].ExpiresAt);
+        Assert.Equal(Now.AddMinutes(1), sessions[0].LastActiveAt);
+        Assert.False(sessions[1].IsCurrent);
+        var wire = System.Text.Json.JsonSerializer.Serialize(sessions);
+        Assert.DoesNotContain("hash-a", wire);
+        Assert.DoesNotContain("fam_current", wire);
+        Assert.DoesNotContain("Other user", wire);
+        Assert.DoesNotContain("Owner phone", wire);
+    }
+
+    [Fact]
+    public async Task Revoke_other_sessions_preserves_current_family_and_cannot_revoke_another_users_sessions()
+    {
+        var workspace = new MemorySessionManagementWorkspace();
+        var current = SeedSession("usr_1", "fam_current", "hash-current", Now.AddHours(1), "Current");
+        var other = SeedSession("usr_1", "fam_other", "hash-other", Now.AddHours(1), "Other device");
+        workspace.Add(SeedSession("usr_1", "fam_other", "hash-other-rotated", Now.AddHours(2), "Other device"));
+        var foreign = SeedSession("usr_other", "fam_foreign", "hash-foreign", Now.AddHours(1), "Foreign");
+        workspace.Add(current);
+        workspace.Add(other);
+        workspace.Add(foreign);
+
+        var changed = await SessionManagementRules.RevokeOtherSessionsAsync("usr_1", "fam_current", Now, workspace);
+
+        Assert.Equal(1, changed);
+        Assert.Null(current.RevokedAt);
+        Assert.Equal(Now, other.RevokedAt);
+        Assert.Null(foreign.RevokedAt);
+    }
+
+    [Fact]
+    public async Task Sign_out_revokes_only_the_authenticated_users_current_family()
+    {
+        var workspace = new MemorySessionManagementWorkspace();
+        var owned = SeedSession("usr_1", "fam_shared_test", "hash-owned", Now.AddHours(1), "Current");
+        var foreign = SeedSession("usr_other", "fam_shared_test", "hash-foreign", Now.AddHours(1), "Foreign");
+        workspace.Add(owned);
+        workspace.Add(foreign);
+
+        var revokedFamilies = await SessionManagementRules.SignOutCurrentSessionAsync("usr_1", "fam_shared_test", Now, workspace);
+
+        Assert.Equal(1, revokedFamilies);
+        Assert.Equal(Now, owned.RevokedAt);
+        Assert.Null(foreign.RevokedAt);
+    }
+
+    [Fact]
+    public async Task Session_management_requires_trusted_user_and_current_family()
+    {
+        var workspace = new MemorySessionManagementWorkspace();
+        await Assert.ThrowsAsync<ArgumentException>(() => SessionManagementRules.ListCurrentUserSessionsAsync(" ", "fam", Now, workspace));
+        await Assert.ThrowsAsync<ArgumentException>(() => SessionManagementRules.RevokeOtherSessionsAsync("usr_1", " ", Now, workspace));
     }
 
     [Theory]
@@ -222,6 +303,17 @@ public class M1FoundationTests
         return session;
     }
 
+    private static AuthSession SeedSession(string userId, string family, string hash, DateTimeOffset expires, string? clientLabel) => new()
+    {
+        Id = "ses_" + Guid.NewGuid().ToString("N"),
+        UserId = userId,
+        RefreshTokenHash = hash,
+        FamilyId = family,
+        CreatedAt = Now,
+        ExpiresAt = expires,
+        ClientLabel = clientLabel
+    };
+
     private static AuthChallenge Challenge(string purpose, string secretHash, DateTimeOffset expires, string? userId = "usr_1") =>
         new()
         {
@@ -244,38 +336,130 @@ public class M1FoundationTests
         private readonly Lock _gate = new();
         private readonly List<AuthSession> _sessions = [];
 
-        public AuthSession? FindByRefreshHash(string hash) =>
-            _sessions.FirstOrDefault(session => session.RefreshTokenHash == hash);
-
-        public void Revoke(AuthSession session, DateTimeOffset at) => session.RevokedAt = at;
-
-        public void RevokeFamily(string familyId, DateTimeOffset at)
+        public AuthSession? FindByRefreshHash(string hash)
         {
-            foreach (var session in _sessions.Where(session => session.FamilyId == familyId))
+            lock (_gate)
+            {
+                return _sessions.FirstOrDefault(session => session.RefreshTokenHash == hash);
+            }
+        }
+
+        public void Revoke(AuthSession session, DateTimeOffset at)
+        {
+            lock (_gate)
             {
                 session.RevokedAt = at;
             }
         }
 
-        public void Add(AuthSession session) => _sessions.Add(session);
-
-        public IReadOnlyList<AuthSession> Family(string familyId) =>
-            _sessions.Where(session => session.FamilyId == familyId).ToArray();
-
-        public void ClearRevocation(string familyId)
-        {
-            foreach (var session in _sessions.Where(session => session.FamilyId == familyId))
-            {
-                session.RevokedAt = null;
-            }
-        }
-
-        public T Execute<T>(Func<T> action)
+        public void RevokeFamily(string familyId, DateTimeOffset at)
         {
             lock (_gate)
             {
-                return action();
+                foreach (var session in _sessions.Where(session => session.FamilyId == familyId))
+                {
+                    session.RevokedAt = at;
+                }
             }
+        }
+
+        public void Add(AuthSession session)
+        {
+            lock (_gate)
+            {
+                _sessions.Add(session);
+            }
+        }
+
+        public bool TryRotateAtomically(AuthSession current, AuthSession replacement, DateTimeOffset at)
+        {
+            lock (_gate)
+            {
+                var persisted = _sessions.SingleOrDefault(session =>
+                    session.Id == current.Id
+                    && session.UserId == current.UserId
+                    && session.FamilyId == current.FamilyId
+                    && session.RefreshTokenHash == current.RefreshTokenHash);
+                if (persisted is null || persisted.RevokedAt is not null || persisted.ExpiresAt <= at)
+                {
+                    return false;
+                }
+
+                persisted.RevokedAt = at;
+                persisted.LastUsedAt = at;
+                _sessions.Add(replacement);
+                return true;
+            }
+        }
+
+        public IReadOnlyList<AuthSession> Family(string familyId)
+        {
+            lock (_gate)
+            {
+                return _sessions.Where(session => session.FamilyId == familyId).ToArray();
+            }
+        }
+
+        public void ClearRevocation(string familyId)
+        {
+            lock (_gate)
+            {
+                foreach (var session in _sessions.Where(session => session.FamilyId == familyId))
+                {
+                    session.RevokedAt = null;
+                }
+            }
+        }
+    }
+
+    private sealed class MemorySessionManagementWorkspace : ISessionManagementWorkspace
+    {
+        private readonly List<AuthSession> _sessions = [];
+
+        public void Add(AuthSession session) => _sessions.Add(session);
+
+        public Task<IReadOnlyList<AuthSession>> GetActiveSessionsForUserAsync(
+            string canonicalUserId,
+            DateTimeOffset now,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<IReadOnlyList<AuthSession>>(_sessions.Where(session => session.UserId == canonicalUserId
+                && session.RevokedAt is null
+                && session.ExpiresAt > now)
+                .ToArray());
+
+        public Task<int> RevokeOtherActiveFamiliesAsync(
+            string canonicalUserId,
+            string currentFamilyId,
+            DateTimeOffset now,
+            CancellationToken cancellationToken = default)
+        {
+            var targets = _sessions.Where(session => session.UserId == canonicalUserId
+                && session.FamilyId != currentFamilyId
+                && session.RevokedAt is null
+                && session.ExpiresAt > now)
+                .ToArray();
+            foreach (var session in targets)
+            {
+                session.RevokedAt = now;
+            }
+            return Task.FromResult(targets.Select(session => session.FamilyId).Distinct(StringComparer.Ordinal).Count());
+        }
+
+        public Task<int> RevokeCurrentFamilyAsync(
+            string canonicalUserId,
+            string currentFamilyId,
+            DateTimeOffset now,
+            CancellationToken cancellationToken = default)
+        {
+            var targets = _sessions.Where(session => session.UserId == canonicalUserId
+                && session.FamilyId == currentFamilyId
+                && session.RevokedAt is null)
+                .ToArray();
+            foreach (var session in targets)
+            {
+                session.RevokedAt = now;
+            }
+            return Task.FromResult(targets.Select(session => session.FamilyId).Distinct(StringComparer.Ordinal).Count());
         }
     }
 

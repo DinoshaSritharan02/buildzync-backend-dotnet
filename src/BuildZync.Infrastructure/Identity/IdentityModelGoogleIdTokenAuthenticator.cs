@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text.Json;
 using BuildZync.Application.Identity.GoogleOidc;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
@@ -9,6 +10,7 @@ public sealed class IdentityModelGoogleIdTokenAuthenticator : IGoogleIdTokenAuth
 {
     private readonly IReadOnlyCollection<string> _allowedIssuers;
     private readonly IReadOnlyCollection<SecurityKey> _signingKeys;
+    private readonly IGoogleJwksSigningKeyProvider? _signingKeyProvider;
 
     public IdentityModelGoogleIdTokenAuthenticator(IReadOnlyCollection<string> allowedIssuers, IReadOnlyCollection<RSA> signingKeys)
     {
@@ -33,7 +35,101 @@ public sealed class IdentityModelGoogleIdTokenAuthenticator : IGoogleIdTokenAuth
             .ToArray();
     }
 
+    public IdentityModelGoogleIdTokenAuthenticator(
+        IReadOnlyCollection<string> allowedIssuers,
+        IGoogleJwksSigningKeyProvider signingKeyProvider)
+    {
+        if (allowedIssuers.Count == 0 || allowedIssuers.Any(string.IsNullOrWhiteSpace))
+        {
+            throw new ArgumentException("At least one trusted issuer is required.", nameof(allowedIssuers));
+        }
+
+        _allowedIssuers = allowedIssuers;
+        _signingKeys = [];
+        _signingKeyProvider = signingKeyProvider ?? throw new ArgumentNullException(nameof(signingKeyProvider));
+    }
+
     public GoogleIdTokenValidationResult Validate(string idToken, string expectedAudience, string expectedNonce, DateTimeOffset now)
+    {
+        if (_signingKeyProvider is not null)
+        {
+            // Production endpoint calls ValidateAsync. Keep synchronous callers fail-closed.
+            return Reject(GoogleIdTokenFailure.SigningKeysUnavailable);
+        }
+
+        return ValidateWithKeys(idToken, expectedAudience, expectedNonce, now, _signingKeys);
+    }
+
+    public async ValueTask<GoogleIdTokenValidationResult> ValidateAsync(
+        string idToken,
+        string expectedAudience,
+        string expectedNonce,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        if (_signingKeyProvider is null)
+        {
+            return Validate(idToken, expectedAudience, expectedNonce, now);
+        }
+
+        if (string.IsNullOrWhiteSpace(idToken)
+            || string.IsNullOrWhiteSpace(expectedAudience)
+            || !TryReadAlgorithmAndKeyId(idToken, out var algorithm, out var keyId))
+        {
+            return Reject(string.IsNullOrWhiteSpace(expectedAudience)
+                ? GoogleIdTokenFailure.InvalidAudience
+                : GoogleIdTokenFailure.Malformed);
+        }
+
+        if (!string.Equals(algorithm, SecurityAlgorithms.RsaSha256, StringComparison.Ordinal))
+        {
+            return Reject(GoogleIdTokenFailure.UnsupportedAlgorithm);
+        }
+
+        if (string.IsNullOrWhiteSpace(keyId))
+        {
+            return Reject(GoogleIdTokenFailure.InvalidSignature);
+        }
+
+        IReadOnlyCollection<SecurityKey> keys;
+        try
+        {
+            keys = await _signingKeyProvider.GetSigningKeysAsync(keyId!, cancellationToken);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            // HttpClient timeout is distinct from caller cancellation and is a
+            // provider outage, not an unhandled API exception.
+            return Reject(GoogleIdTokenFailure.SigningKeysUnavailable);
+        }
+        catch (Exception exception) when (exception is HttpRequestException
+            or JsonException
+            or InvalidOperationException
+            or FormatException
+            or ArgumentException
+            or Microsoft.IdentityModel.Tokens.SecurityTokenException)
+        {
+            return Reject(GoogleIdTokenFailure.SigningKeysUnavailable);
+        }
+
+        if (keys.Count == 0)
+        {
+            return Reject(GoogleIdTokenFailure.InvalidSignature);
+        }
+
+        return ValidateWithKeys(idToken, expectedAudience, expectedNonce, now, keys);
+    }
+
+    private GoogleIdTokenValidationResult ValidateWithKeys(
+        string idToken,
+        string expectedAudience,
+        string expectedNonce,
+        DateTimeOffset now,
+        IReadOnlyCollection<SecurityKey> signingKeys)
     {
         if (string.IsNullOrWhiteSpace(idToken))
         {
@@ -45,7 +141,7 @@ public sealed class IdentityModelGoogleIdTokenAuthenticator : IGoogleIdTokenAuth
             return Reject(GoogleIdTokenFailure.InvalidAudience);
         }
 
-        if (!TryReadAlgorithm(idToken, out var algorithm))
+        if (!TryReadAlgorithmAndKeyId(idToken, out var algorithm, out _))
         {
             return Reject(GoogleIdTokenFailure.Malformed);
         }
@@ -67,7 +163,7 @@ public sealed class IdentityModelGoogleIdTokenAuthenticator : IGoogleIdTokenAuth
             RequireExpirationTime = true,
             RequireSignedTokens = true,
             ValidAlgorithms = [SecurityAlgorithms.RsaSha256],
-            IssuerSigningKeys = _signingKeys,
+            IssuerSigningKeys = signingKeys,
             ClockSkew = TimeSpan.Zero,
             LifetimeValidator = (notBefore, expires, _, _) =>
                 expires is not null
@@ -110,31 +206,62 @@ public sealed class IdentityModelGoogleIdTokenAuthenticator : IGoogleIdTokenAuth
             return Reject(GoogleIdTokenFailure.InvalidIssuedAt);
         }
 
+        var audiences = jwt.Audiences.ToArray();
+        var hasAuthorizedParty = jwt.TryGetPayloadValue<string>("azp", out var authorizedParty)
+            && !string.IsNullOrWhiteSpace(authorizedParty);
+        if ((audiences.Length > 1 && !hasAuthorizedParty)
+            || (hasAuthorizedParty && !string.Equals(authorizedParty, expectedAudience, StringComparison.Ordinal)))
+        {
+            return Reject(GoogleIdTokenFailure.InvalidAudience);
+        }
+
         jwt.TryGetPayloadValue<string>("email", out var email);
+        var emailVerified = ReadEmailVerified(jwt);
         if (string.IsNullOrWhiteSpace(jwt.Issuer))
         {
             return Reject(GoogleIdTokenFailure.InvalidIssuer);
         }
 
-        return new GoogleIdTokenValidationResult(true, new GoogleVerifiedSubject(jwt.Issuer, subject, email), GoogleIdTokenFailure.None);
+        return new GoogleIdTokenValidationResult(
+            true,
+            new GoogleVerifiedSubject(jwt.Issuer, subject, email, emailVerified),
+            GoogleIdTokenFailure.None);
     }
 
     private static bool TryReadIssuedAt(JsonWebToken jwt, out DateTimeOffset issuedAt)
     {
         issuedAt = default;
-        if (jwt.TryGetPayloadValue<long>("iat", out var seconds))
+        try
         {
-            issuedAt = DateTimeOffset.FromUnixTimeSeconds(seconds);
-            return true;
-        }
+            if (jwt.TryGetPayloadValue<long>("iat", out var seconds))
+            {
+                issuedAt = DateTimeOffset.FromUnixTimeSeconds(seconds);
+                return true;
+            }
 
-        if (jwt.TryGetPayloadValue<string>("iat", out var text) && long.TryParse(text, out seconds))
+            if (jwt.TryGetPayloadValue<string>("iat", out var text) && long.TryParse(text, out seconds))
+            {
+                issuedAt = DateTimeOffset.FromUnixTimeSeconds(seconds);
+                return true;
+            }
+        }
+        catch (ArgumentOutOfRangeException)
         {
-            issuedAt = DateTimeOffset.FromUnixTimeSeconds(seconds);
-            return true;
+            return false;
         }
 
         return false;
+    }
+
+    private static bool ReadEmailVerified(JsonWebToken jwt)
+    {
+        if (jwt.TryGetPayloadValue<bool>("email_verified", out var booleanValue))
+        {
+            return booleanValue;
+        }
+
+        return jwt.TryGetPayloadValue<string>("email_verified", out var stringValue)
+            && string.Equals(stringValue, "true", StringComparison.OrdinalIgnoreCase);
     }
 
     private static GoogleIdTokenValidationResult Reject(GoogleIdTokenFailure failure) =>
@@ -151,15 +278,18 @@ public sealed class IdentityModelGoogleIdTokenAuthenticator : IGoogleIdTokenAuth
         _ => GoogleIdTokenFailure.Malformed
     };
 
-    private static bool TryReadAlgorithm(string idToken, out string? algorithm)
+    private static bool TryReadAlgorithmAndKeyId(string idToken, out string? algorithm, out string? keyId)
     {
         algorithm = null;
+        keyId = null;
         try
         {
-            algorithm = new JsonWebToken(idToken).Alg;
+            var token = new JsonWebToken(idToken);
+            algorithm = token.Alg;
+            keyId = token.Kid;
             return !string.IsNullOrWhiteSpace(algorithm);
         }
-        catch (ArgumentException)
+        catch (Exception exception) when (exception is ArgumentException or SecurityTokenException or FormatException or IndexOutOfRangeException)
         {
             return false;
         }
@@ -197,7 +327,10 @@ internal static class GoogleIdTokenFixtureSigner
         string? email,
         DateTimeOffset issuedAt,
         DateTimeOffset expires,
-        DateTimeOffset? notBefore = null)
+        DateTimeOffset? notBefore = null,
+        bool? emailVerified = null,
+        string? authorizedParty = null,
+        string keyId = TestKeyId)
     {
         var claims = new Dictionary<string, object>
         {
@@ -212,6 +345,14 @@ internal static class GoogleIdTokenFixtureSigner
         {
             claims["email"] = email;
         }
+        if (emailVerified is not null)
+        {
+            claims["email_verified"] = emailVerified.Value;
+        }
+        if (!string.IsNullOrWhiteSpace(authorizedParty))
+        {
+            claims["azp"] = authorizedParty;
+        }
 
         var descriptor = new SecurityTokenDescriptor
         {
@@ -221,7 +362,7 @@ internal static class GoogleIdTokenFixtureSigner
             NotBefore = (notBefore ?? issuedAt).UtcDateTime,
             Expires = expires.UtcDateTime,
             Claims = claims,
-            SigningCredentials = new SigningCredentials(new RsaSecurityKey(rsa) { KeyId = TestKeyId }, SecurityAlgorithms.RsaSha256)
+            SigningCredentials = new SigningCredentials(new RsaSecurityKey(rsa) { KeyId = keyId }, SecurityAlgorithms.RsaSha256)
         };
         return new JsonWebTokenHandler().CreateToken(descriptor);
     }

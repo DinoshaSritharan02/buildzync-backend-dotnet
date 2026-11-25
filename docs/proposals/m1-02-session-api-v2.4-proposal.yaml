@@ -1,0 +1,200 @@
+# PROPOSED — owner/API review required. This fragment is not the authoritative API v2.4 contract.
+# It is deliberately kept separate from the published OpenAPI file until reviewed and approved.
+openapi: 3.1.0
+info:
+  title: BuildZync M1-02 Session API proposal
+  version: 0.1.0-proposed
+  description: >-
+    Review fragment for the registered M1-02 operations. Do not generate or activate
+    production routes from this proposal before API publication, CSRF/CORS review,
+    database schema approval, and deployment readiness.
+paths:
+  /v1/auth/session/refresh:
+    post:
+      operationId: refreshBuildZyncSessionProposed
+      security: []
+      description: >-
+        Flutter MUST send a refresh credential in the JSON body. Browser clients MUST
+        send the credential only via the Secure HttpOnly cookie and MUST omit the JSON
+        credential. Admin Angular uses a separate Admin refresh-cookie/session context
+        from Contractor Angular. Reject requests that provide competing sources. Browser requests require
+        the approved CSRF token/header and exact allowed Origin. A successful browser
+        response rotates the cookie with Set-Cookie; the refresh value is not returned
+        in JSON. Access tokens are returned only with Cache-Control: no-store.
+      parameters:
+        - in: cookie
+          name: buildzync_refresh
+          required: false
+          schema: { type: string }
+        - in: cookie
+          name: buildzync_admin_refresh
+          required: false
+          schema: { type: string }
+        - in: header
+          name: X-CSRF-Token
+          required: false
+          schema: { type: string }
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshSessionRequestProposed'
+      responses:
+        '200':
+          description: Refresh accepted; cookie transport receives rotated Set-Cookie.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+            Set-Cookie:
+              description: Browser transport only; Secure, HttpOnly, Path scoped, SameSite per approved deployment topology.
+              schema: { type: string }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/MobileRefreshResponseProposed'
+                  - $ref: '#/components/schemas/BrowserRefreshResponseProposed'
+                description: BrowserRefreshResponseProposed is also used for the separate Admin cookie/session context after server-verified MFA.
+        '400': { $ref: '#/components/responses/Problem400' }
+        '401': { $ref: '#/components/responses/Problem401' }
+        '403': { $ref: '#/components/responses/Problem403' }
+        '429': { $ref: '#/components/responses/Problem429' }
+  /v1/auth/sign-out:
+    post:
+      operationId: signOutCurrentBuildZyncSessionProposed
+      security:
+        - BuildZyncBearer: []
+      description: Revoke only the current authenticated sid family. No client-selected user or family identifier is accepted.
+      responses:
+        '200':
+          description: Current family revoked; browser cookie is cleared where applicable.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+            Set-Cookie:
+              description: Browser transport only; expired cookie with matching attributes.
+              schema: { type: string }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SignOutResponseProposed' }
+        '401': { $ref: '#/components/responses/Problem401' }
+        '403': { $ref: '#/components/responses/Problem403' }
+  /v1/me/sessions:
+    get:
+      operationId: listCurrentUserSessionsProposed
+      security:
+        - BuildZyncBearer: []
+      description: List active session families for the canonical sub in the validated access token; never accept a user id query parameter.
+      responses:
+        '200':
+          description: Current user's active session families, with no IP address or credential material.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/SessionListResponseProposed' }
+        '401': { $ref: '#/components/responses/Problem401' }
+        '403': { $ref: '#/components/responses/Problem403' }
+    delete:
+      operationId: revokeOtherBuildZyncSessionsProposed
+      security:
+        - BuildZyncBearer: []
+      description: Revoke every other active family belonging to the canonical sub; preserve the validated current sid family.
+      responses:
+        '200':
+          description: Other active families revoked; current family remains active.
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RevokeOtherSessionsResponseProposed' }
+        '401': { $ref: '#/components/responses/Problem401' }
+        '403': { $ref: '#/components/responses/Problem403' }
+components:
+  securitySchemes:
+    BuildZyncBearer:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    RefreshSessionRequestProposed:
+      type: object
+      additionalProperties: false
+      properties:
+        refreshToken:
+          type: string
+          minLength: 32
+          writeOnly: true
+          description: Required for Flutter; forbidden when the browser refresh cookie is present.
+      description: Cookie mode omits the body or sends an empty object; never send a body credential together with either cookie. Admin and standard browser refresh cookies are mutually exclusive.
+    MobileRefreshResponseProposed:
+      type: object
+      required: [accessToken, refreshToken, tokenType, expiresAt]
+      additionalProperties: false
+      properties:
+        accessToken: { type: string, writeOnly: true }
+        refreshToken: { type: string, writeOnly: true }
+        tokenType: { type: string, const: Bearer }
+        expiresAt: { type: string, format: date-time }
+    BrowserRefreshResponseProposed:
+      type: object
+      required: [accessToken, tokenType, expiresAt]
+      additionalProperties: false
+      properties:
+        accessToken: { type: string, writeOnly: true }
+        tokenType: { type: string, const: Bearer }
+        expiresAt: { type: string, format: date-time }
+    SignOutResponseProposed:
+      type: object
+      required: [status]
+      additionalProperties: false
+      properties:
+        status: { type: string, const: LoggedOut }
+    SessionListResponseProposed:
+      type: object
+      required: [sessions]
+      additionalProperties: false
+      properties:
+        sessions:
+          type: array
+          items: { $ref: '#/components/schemas/SessionInfoProposed' }
+    SessionInfoProposed:
+      type: object
+      required: [createdAt, isCurrent]
+      additionalProperties: false
+      properties:
+        createdAt: { type: string, format: date-time }
+        lastActiveAt: { type: [string, 'null'], format: date-time }
+        expiresAt: { type: string, format: date-time }
+        isCurrent: { type: boolean }
+    RevokeOtherSessionsResponseProposed:
+      type: object
+      required: [revokedCount]
+      additionalProperties: false
+      properties:
+        revokedCount: { type: integer, minimum: 0 }
+    Problem:
+      type: object
+      required: [type, title, status]
+      properties:
+        type: { type: string, format: uri-reference }
+        title: { type: string }
+        status: { type: integer }
+        detail: { type: string }
+        instance: { type: string, format: uri-reference }
+  responses:
+    Problem400:
+      description: Malformed request or conflicting refresh credential sources.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    Problem401:
+      description: Missing, invalid, expired, revoked, or reused authentication/session credential; refresh failures use a uniform safe response.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    Problem403:
+      description: Authenticated account or operation is not eligible.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }
+    Problem429:
+      description: Session operation rate limit reached.
+      content: { application/problem+json: { schema: { $ref: '#/components/schemas/Problem' } } }

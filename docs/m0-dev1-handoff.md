@@ -1,5 +1,7 @@
 # Dev1 M0 handoff notes
 
+> 2026-11-24 reconciliation: the sections below predate the committed M1 OIDC and M0-02 environment work. Statements about missing fixtures, migration counts or pgvector are historical. Use the [current M0-17 end-to-end reference](../../buildzync-second-brain/08_team_coordination/milestones/M0-17_Shared_Contract_Freeze_End_to_End_Implementation_and_Acceptance.md) with `docs/m0-17-approval-matrix.md` for current evidence and pending decisions. No contract approval is implied; the link assumes sibling checkouts.
+
 These notes describe the current backend foundation. They do not freeze a contract and they do not complete M0-17.
 
 ## Ready for review

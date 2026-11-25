@@ -1,499 +1,237 @@
 #Requires -Version 5.1
-$ErrorActionPreference = "Stop"
+[CmdletBinding()]
+param([string]$PreviousDiagnosticPath)
+$ErrorActionPreference='Stop'
+$scriptPath=Join-Path $PSScriptRoot 'check-pgvector.ps1'
+$results=New-Object System.Collections.Generic.List[object]
+$secretToken='mock-secret-value'
+$root=Join-Path $env:TEMP ('bz-pgvector-suite-'+[guid]::NewGuid().ToString('N'))
+$environmentNames=@('BUILDZYNC_SANDBOX_PASSWORD','PGPASSWORD','PGHOST','PGHOSTADDR','PGDATABASE','PGUSER','PGSERVICE','PGSERVICEFILE','PGOPTIONS')
+$savedEnvironment=@{}
+foreach($name in $environmentNames){$savedEnvironment[$name]=[Environment]::GetEnvironmentVariable($name)}
+New-Item -ItemType Directory -Path $root | Out-Null
 
-Write-Output ("RUNNER_PS_VERSION=" + $PSVersionTable.PSVersion.ToString())
-
-$scriptPath = Join-Path $PSScriptRoot "check-pgvector.ps1"
-$secretToken = "mock-not-a-secret"
-$failures = New-Object System.Collections.Generic.List[string]
-$results = New-Object System.Collections.Generic.List[object]
-$trackedVariables = @(
-    "BUILDZYNC_SANDBOX_PASSWORD",
-    "PGHOST",
-    "PGHOSTADDR",
-    "PGDATABASE",
-    "PGUSER",
-    "PGSERVICE",
-    "PGSERVICEFILE",
-    "PGPASSWORD"
-)
-
-function Protect-Text {
-    param([string]$Value)
-    if ([string]::IsNullOrEmpty($Value)) {
-        return ""
-    }
-
-    return $Value.Replace($secretToken, "[REDACTED]")
+function Add-Case {
+    param([string]$Name,[bool]$Passed)
+    $results.Add([pscustomobject]@{Name=$Name;Passed=$Passed}) | Out-Null
+    Write-Output ("RESULT`t{0}`t{1}" -f $Name,$(if($Passed){'PASS'}else{'FAIL'}))
 }
-
-function Add-Failure {
-    param([string]$Message)
-    $failures.Add((Protect-Text $Message)) | Out-Null
+function Write-TestFile {
+    param([string]$Path,[AllowEmptyString()][string]$Text)
+    [IO.File]::WriteAllText($Path,$Text,(New-Object Text.UTF8Encoding($false)))
 }
-
-function Register-Case {
-    param(
-        [string]$Name,
-        [string]$Expected,
-        [int]$ActualCode,
-        [string]$ActualText,
-        [bool]$Passed,
-        [bool]$SecretAppeared = $false
-    )
-
-    $statusLine = ""
-    if (-not [string]::IsNullOrEmpty($ActualText)) {
-        $statusLine = ($ActualText -split "\r?\n" | Select-Object -First 1)
-    }
-
-    $safeStatus = Protect-Text $statusLine
-    if ($SecretAppeared -or $ActualText -like ("*" + $secretToken + "*")) {
-        $Passed = $false
-        $safeStatus = "SECRET_APPEARED"
-        Add-Failure "$Name exposed the test token"
-    }
-
-    $outcome = "PASS"
-    if (-not $Passed) {
-        $outcome = "FAIL"
-        Add-Failure "$Name expected $Expected but got exit=$ActualCode status=$safeStatus"
-    }
-
-    $results.Add([pscustomobject]@{
-        Name = $Name
-        Expected = $Expected
-        Actual = "exit=$ActualCode status=$safeStatus"
-        Outcome = $outcome
-    }) | Out-Null
+function Invoke-Check {
+    param([string[]]$Arguments,[string]$Path=$scriptPath)
+    $prior=$ErrorActionPreference; $ErrorActionPreference='Continue'
+    try{$output=& powershell.exe -NoProfile -ExecutionPolicy Bypass -File $Path @Arguments 2>&1; $code=$LASTEXITCODE}
+    finally{$ErrorActionPreference=$prior}
+    $text=($output | ForEach-Object {[string]$_}) -join "`n"
+    return @{Code=$code;Text=$text.Replace($secretToken,'[REDACTED]');Leaked=$text.Contains($secretToken)}
 }
-
-$savedVariables = @{}
-foreach ($name in $trackedVariables) {
-    $savedVariables[$name] = [Environment]::GetEnvironmentVariable($name)
+function Import-DiagnosticFunctions {
+    param([string]$Path)
+    $tokens=$null; $errors=$null
+    $ast=[Management.Automation.Language.Parser]::ParseFile($Path,[ref]$tokens,[ref]$errors)
+    if($errors.Count){throw 'Diagnostic does not parse.'}
+    $definitions=($ast.FindAll({param($n) $n -is [Management.Automation.Language.FunctionDefinitionAst]},$true) | ForEach-Object {$_.Extent.Text}) -join "`n"
+    # Import definitions only; the connection entry point never runs in this module.
+    return New-Module -ScriptBlock ([scriptblock]::Create("`$script:MinimumPostgresMajor=16;`n"+$definitions))
 }
-
-function Restore-TrackedVariables {
-    foreach ($name in $trackedVariables) {
-        $prior = $savedVariables[$name]
-        if ($null -eq $prior) {
-            Remove-Item -Path ("Env:" + $name) -ErrorAction SilentlyContinue
-        }
-        else {
-            [Environment]::SetEnvironmentVariable($name, $prior)
-        }
-    }
+$expectedArguments=@('-X','-w','-q','-t','-A','-F','~','-v','ON_ERROR_STOP=1','-h','127.0.0.1','-p','5432','-U','sandbox_reader','-d','buildzync_m002_pgvector_sandbox')
+$expectedSql="SELECT current_database(), current_user, current_setting('server_version'), CASE WHEN EXISTS (SELECT 1 FROM pg_available_extensions WHERE name='vector') THEN 'true' ELSE 'false' END, COALESCE((SELECT default_version FROM pg_available_extensions WHERE name='vector'),''), COALESCE((SELECT installed_version FROM pg_available_extensions WHERE name='vector'),''), COALESCE((SELECT extversion FROM pg_extension WHERE extname='vector'),'');"
+function New-Installation {
+    param([string]$Name,[int]$Major=19)
+    $installation=Join-Path $root $Name; $bin=Join-Path $installation 'bin'
+    New-Item -ItemType Directory -Path $bin -Force | Out-Null
+    foreach($tool in @('pg_config','psql')){Copy-Item -LiteralPath $mockExecutable -Destination (Join-Path $bin ($tool+'.exe'))}
+    Write-TestFile (Join-Path $bin 'pg_config.version') "PostgreSQL $Major.0"
+    Write-TestFile (Join-Path $bin 'psql.version') "psql (PostgreSQL) $Major.0"
+    Write-TestFile (Join-Path $bin 'expected.args') ($expectedArguments -join "`n")
+    Write-TestFile (Join-Path $bin 'expected.sql') $expectedSql
+    Write-TestFile (Join-Path $bin 'response.txt') "buildzync_m002_pgvector_sandbox~sandbox_reader~$Major.0~true~0.8.7~0.8.7~0.8.7"
+    Write-TestFile (Join-Path $bin 'stderr.txt') ''
+    Write-TestFile (Join-Path $bin 'exit.txt') '0'
+    return @{Root=$installation;Bin=$bin;Config=(Join-Path $bin 'pg_config.exe');Psql=(Join-Path $bin 'psql.exe');Marker=(Join-Path $bin 'observed.args');Sql=(Join-Path $bin 'observed.sql');Contract=(Join-Path $bin 'contract.txt')}
 }
-
-function Clear-TrackedVariables {
-    foreach ($name in $trackedVariables) {
-        Remove-Item -Path ("Env:" + $name) -ErrorAction SilentlyContinue
-    }
+function Clear-Invocation {
+    param($Install)
+    foreach($path in @($Install.Marker,$Install.Sql,$Install.Contract)){if(Test-Path -LiteralPath $path){Remove-Item -LiteralPath $path -Force}}
 }
-
-$tokens = $null
-$parseErrors = $null
-[System.Management.Automation.Language.Parser]::ParseFile($scriptPath, [ref]$tokens, [ref]$parseErrors) | Out-Null
-$parserPassed = $parseErrors.Count -eq 0
-Register-Case -Name "parser" -Expected "exit=0 status=NO_PARSE_ERRORS" -ActualCode $(if ($parserPassed) { 0 } else { 1 }) -ActualText $(if ($parserPassed) { "NO_PARSE_ERRORS" } else { "PARSE_ERRORS" }) -Passed $parserPassed
-
-$text = Get-Content -LiteralPath $scriptPath -Raw
-$forbiddenFindings = @()
-foreach ($forbidden in @(
-    "UserSecrets",
-    "secrets.json",
-    "BUILDZYNC_CHECK_CONNECTION",
-    "ConnectionStrings",
-    "appsettings",
-    "CREATE EXTENSION",
-    "CREATE DATABASE",
-    "DROP DATABASE",
-    "Get-Command psql",
-    "known_database",
-    "sandbox-readonly.sql",
-    "bz-pgvector-check",
-    'SetEnvironmentVariable("PGPASSWORD"',
-    "INSERT ",
-    "UPDATE ",
-    "DELETE ",
-    "ALTER "
-)) {
-    if ($text.Contains($forbidden)) {
-        $forbiddenFindings += $forbidden
-    }
+function Assert-NoConnection {
+    param([string]$Name,[string[]]$Arguments,[int]$Code,[string]$Status)
+    Clear-Invocation $pg19
+    $r=Invoke-Check $Arguments
+    Add-Case $Name ($r.Code -eq $Code -and $r.Text.Contains("RESULT=$Status") -and -not $r.Leaked -and -not (Test-Path -LiteralPath $pg19.Marker))
 }
-
-$requiredSnippets = @(
-    "-X",
-    "ON_ERROR_STOP=1",
-    '$CanonicalDatabase',
-    "current_database()",
-    "THEN 'true'",
-    "ELSE 'false'",
-    "RedirectStandardInput",
-    "RedirectStandardError",
-    "UseShellExecute = `$false"
-)
-$missingSnippets = @($requiredSnippets | Where-Object { -not $text.Contains($_) })
-$staticPassed = ($forbiddenFindings.Count -eq 0 -and $missingSnippets.Count -eq 0)
-$staticText = "STATIC_SOURCE_OK"
-if (-not $staticPassed) {
-    $staticText = "STATIC_SOURCE_GAP"
+function Test-Row {
+    param([string]$Name,[string]$Row,[int]$Code,[string]$Status,[string]$Stderr='',[string]$ToolExit='0')
+    Clear-Invocation $pg19
+    Write-TestFile (Join-Path $pg19.Bin 'response.txt') $Row
+    Write-TestFile (Join-Path $pg19.Bin 'stderr.txt') $Stderr
+    Write-TestFile (Join-Path $pg19.Bin 'exit.txt') $ToolExit
+    $r=Invoke-Check $liveArguments
+    $contract=if(Test-Path -LiteralPath $pg19.Contract){[IO.File]::ReadAllText($pg19.Contract)}else{''}
+    $argv=if(Test-Path -LiteralPath $pg19.Marker){[IO.File]::ReadAllLines($pg19.Marker)}else{@()}
+    $sql=if(Test-Path -LiteralPath $pg19.Sql){[IO.File]::ReadAllText($pg19.Sql)}else{''}
+    $ok=$r.Code -eq $Code -and $r.Text.Contains("RESULT=$Status") -and -not $r.Leaked -and $contract -eq 'PASS'
+    # Check captured child-process input independently of the configured server response.
+    $ok=$ok -and $argv.Count -eq ($expectedArguments.Count+2)
+    $ok=$ok -and $argv[0] -eq $pg19.Psql -and $argv[1] -eq 'PASSWORD_PRESENT'
+    $ok=$ok -and (($argv | Select-Object -Skip 2) -join "`n") -ceq ($expectedArguments -join "`n")
+    $ok=$ok -and $sql.TrimEnd([char[]]"`r`n") -ceq $expectedSql -and -not (($argv -join "`n").Contains($secretToken))
+    if($Code -eq 0){foreach($f in @('PGVECTOR_DEFAULT_VERSION=0.8.7','PGVECTOR_AVAILABLE_INSTALLED_VERSION=0.8.7','PGVECTOR_ENABLED_VERSION=0.8.7','DATABASE=buildzync_m002_pgvector_sandbox')){$ok=$ok -and $r.Text.Contains($f)}}
+    Add-Case $Name $ok
 }
-Register-Case -Name "static-source" -Expected "exit=0 status=STATIC_SOURCE_OK" -ActualCode $(if ($staticPassed) { 0 } else { 1 }) -ActualText $staticText -Passed $staticPassed
-
-function Invoke-Diagnostic {
-    param([string[]]$Arguments)
-
-    foreach ($argument in $Arguments) {
-        if ($argument -like "*\psql.exe" -or $argument -like "*\postgres.exe" -or $argument -like "*\pg_ctl.exe" -or $argument -like "*\PostgreSQL\*") {
-            throw "Refusing to pass a real PostgreSQL binary path"
-        }
-    }
-
-    $previousErrorAction = $ErrorActionPreference
-    $ErrorActionPreference = "Continue"
-    try {
-        $output = & powershell.exe -NoProfile -File $scriptPath @Arguments 2>&1
-        $code = $LASTEXITCODE
-    }
-    finally {
-        $ErrorActionPreference = $previousErrorAction
-    }
-
-    $raw = (($output | ForEach-Object { "$_" }) -join "`n")
-    return @{
-        Code = $code
-        Text = (Protect-Text $raw)
-        SecretAppeared = ($raw -like ("*" + $secretToken + "*"))
-    }
-}
-
-function Assert-NotInvoked {
-    param([string]$MarkerPath)
-    return -not (Test-Path -LiteralPath $MarkerPath)
-}
-
-$root = Join-Path $env:TEMP ("bz-pgvector-adversarial-" + [guid]::NewGuid().ToString("N"))
-$spacedDirectory = Join-Path $root "path with spaces"
-New-Item -ItemType Directory -Force -Path $spacedDirectory | Out-Null
-
-function New-Mock {
-    param(
-        [string]$FileName,
-        [string[]]$StdoutLines,
-        [string[]]$StderrLines,
-        [int]$ExitCode = 0,
-        [string]$Directory = $root
-    )
-
-    $path = Join-Path $Directory $FileName
-    $marker = $path + ".log"
-    $lines = New-Object System.Collections.Generic.List[string]
-    $lines.Add("@echo off") | Out-Null
-    $lines.Add("echo MOCK_PSQL>> `"$marker`"") | Out-Null
-    $lines.Add("echo %*>> `"$marker`"") | Out-Null
-    $lines.Add("if defined PGPASSWORD (echo PASSWORD_PRESENT>> `"$marker`") else (echo PASSWORD_ABSENT>> `"$marker`")") | Out-Null
-    $lines.Add("echo STDIN>> `"$marker`"") | Out-Null
-    $lines.Add("more >> `"$marker`"") | Out-Null
-    if ($null -ne $StderrLines) {
-        foreach ($stderrLine in $StderrLines) {
-            $lines.Add("echo $stderrLine 1>&2") | Out-Null
-        }
-    }
-    if ($null -ne $StdoutLines) {
-        foreach ($stdoutLine in $StdoutLines) {
-            $lines.Add("echo $stdoutLine") | Out-Null
-        }
-    }
-    $lines.Add("exit /b $ExitCode") | Out-Null
-    [System.IO.File]::WriteAllText($path, ($lines -join "`r`n"), (New-Object System.Text.UTF8Encoding $false))
-    return @{ Path = $path; Marker = $marker }
-}
-
-function Get-CanonicalLines {
-    param(
-        [string]$Database = "buildzync_m0_pg18_vector_sandbox",
-        [string]$Available = "false",
-        [string]$Enabled = "false",
-        [string]$Version = "mock-not-live"
-    )
-
-    return @(
-        "database=$Database",
-        "version=$Version",
-        "available=$Available",
-        "enabled=$Enabled"
-    )
-}
-
-$readyMock = New-Mock -FileName "not-psql.cmd" -StdoutLines (Get-CanonicalLines)
-$spacedMock = New-Mock -FileName "not-psql.cmd" -Directory $spacedDirectory -StdoutLines (Get-CanonicalLines)
-$mismatchMock = New-Mock -FileName "mismatch.cmd" -StdoutLines (Get-CanonicalLines -Database "postgres" -Available "true" -Enabled "true")
-$enabledMock = New-Mock -FileName "enabled.cmd" -StdoutLines (Get-CanonicalLines -Available "true" -Enabled "true")
-$availableMock = New-Mock -FileName "available.cmd" -StdoutLines (Get-CanonicalLines -Available "true" -Enabled "false")
-$malformedMock = New-Mock -FileName "malformed.cmd" -StdoutLines @("database=buildzync_m0_pg18_vector_sandbox", "version=mock-not-live")
-$conflictMock = New-Mock -FileName "conflict.cmd" -StdoutLines @(
-    "database=buildzync_m0_pg18_vector_sandbox",
-    "database=postgres",
-    "version=mock-not-live",
-    "available=false",
-    "enabled=true"
-)
-$boolMock = New-Mock -FileName "bool-tf.cmd" -StdoutLines (Get-CanonicalLines -Available "t" -Enabled "t")
-$failureMock = New-Mock -FileName "failure.cmd" -StdoutLines @($secretToken, "VECTOR_ENABLED") -ExitCode 2
-$stderrMock = New-Mock -FileName "stderr.cmd" -StdoutLines @() -StderrLines @("STDERR_SENTINEL") -ExitCode 1
-$stderrZeroMock = New-Mock -FileName "stderr-zero.cmd" -StdoutLines (Get-CanonicalLines -Available "true" -Enabled "true") -StderrLines @("STDERR_SENTINEL") -ExitCode 0
-$duplicateDatabaseMock = New-Mock -FileName "duplicate-database.cmd" -StdoutLines @(
-    "database=buildzync_m0_pg18_vector_sandbox",
-    "database=buildzync_m0_pg18_vector_sandbox",
-    "version=mock-not-live",
-    "available=false",
-    "enabled=false"
-)
-$duplicateVersionMock = New-Mock -FileName "duplicate-version.cmd" -StdoutLines @(
-    "database=buildzync_m0_pg18_vector_sandbox",
-    "version=one",
-    "version=two",
-    "available=false",
-    "enabled=false"
-)
-$emptyVersionMock = New-Mock -FileName "empty-version.cmd" -StdoutLines @(
-    "database=buildzync_m0_pg18_vector_sandbox",
-    "version=",
-    "available=false",
-    "enabled=false"
-)
-$unrelatedMock = New-Mock -FileName "unrelated.cmd" -StdoutLines @(
-    "database=buildzync_m0_pg18_vector_sandbox",
-    "version=mock-not-live",
-    "available=false",
-    "enabled=false",
-    "notice=unexpected"
-)
-$inconsistentMock = New-Mock -FileName "inconsistent.cmd" -StdoutLines (Get-CanonicalLines -Available "false" -Enabled "true")
-$missingPath = Join-Path $root "missing-not-psql.cmd"
-$predictableSql = Join-Path $env:TEMP "bz-pgvector-check\sandbox-readonly.sql"
-if (Test-Path -LiteralPath $predictableSql) {
-    Remove-Item -LiteralPath $predictableSql -Force
-}
-
 try {
-    Clear-TrackedVariables
-    [Environment]::SetEnvironmentVariable("BUILDZYNC_SANDBOX_PASSWORD", $secretToken)
-
-    $denied = @(
-        @{ Name = "default"; Args = @(); ExpectedCode = 2; ExpectedStatus = "SAFE_USAGE_ONLY"; Mock = $readyMock },
-        @{ Name = "decoy-without-gates"; Args = @("-UserName", "sandbox_reader", "-PsqlPath", $readyMock.Path); ExpectedCode = 2; ExpectedStatus = "SAFE_USAGE_ONLY"; Mock = $readyMock },
-        @{ Name = "protected-dev"; Args = @("-DatabaseName", "buildzync_dev", "-ConfirmReadOnlySandbox", "-UserName", "sandbox_reader", "-PsqlPath", $readyMock.Path); ExpectedCode = 3; ExpectedStatus = "INVALID_DATABASE_DENIED"; Mock = $readyMock },
-        @{ Name = "protected-dev-case"; Args = @("-DatabaseName", "BuildZync_Dev", "-ConfirmReadOnlySandbox", "-UserName", "sandbox_reader", "-PsqlPath", $readyMock.Path); ExpectedCode = 3; ExpectedStatus = "INVALID_DATABASE_DENIED"; Mock = $readyMock },
-        @{ Name = "protected-migration"; Args = @("-DatabaseName", "buildzync_migration_test", "-ConfirmReadOnlySandbox", "-UserName", "sandbox_reader", "-PsqlPath", $readyMock.Path); ExpectedCode = 3; ExpectedStatus = "INVALID_DATABASE_DENIED"; Mock = $readyMock },
-        @{ Name = "postgres"; Args = @("-DatabaseName", "postgres", "-ConfirmReadOnlySandbox", "-UserName", "sandbox_reader", "-PsqlPath", $readyMock.Path); ExpectedCode = 3; ExpectedStatus = "INVALID_DATABASE_DENIED"; Mock = $readyMock },
-        @{ Name = "prefix"; Args = @("-DatabaseName", "xbuildzync_m0_pg18_vector_sandbox", "-ConfirmReadOnlySandbox", "-UserName", "sandbox_reader", "-PsqlPath", $readyMock.Path); ExpectedCode = 3; ExpectedStatus = "INVALID_DATABASE_DENIED"; Mock = $readyMock },
-        @{ Name = "suffix"; Args = @("-DatabaseName", "buildzync_m0_pg18_vector_sandbox_extra", "-ConfirmReadOnlySandbox", "-UserName", "sandbox_reader", "-PsqlPath", $readyMock.Path); ExpectedCode = 3; ExpectedStatus = "INVALID_DATABASE_DENIED"; Mock = $readyMock },
-        @{ Name = "internal-space"; Args = @("-DatabaseName", "buildzync_m0_pg18_vector_ sandbox", "-ConfirmReadOnlySandbox", "-UserName", "sandbox_reader", "-PsqlPath", $readyMock.Path); ExpectedCode = 3; ExpectedStatus = "INVALID_DATABASE_DENIED"; Mock = $readyMock },
-        @{ Name = "statement-fragment"; Args = @("-DatabaseName", "buildzync_m0_pg18_vector_sandbox;select", "-ConfirmReadOnlySandbox", "-UserName", "sandbox_reader", "-PsqlPath", $readyMock.Path); ExpectedCode = 3; ExpectedStatus = "INVALID_DATABASE_DENIED"; Mock = $readyMock },
-        @{ Name = "empty"; Args = @("-DatabaseName", " ", "-ConfirmReadOnlySandbox", "-UserName", "sandbox_reader", "-PsqlPath", $readyMock.Path); ExpectedCode = 3; ExpectedStatus = "INVALID_DATABASE_DENIED"; Mock = $readyMock },
-        @{ Name = "confirm-only"; Args = @("-ConfirmReadOnlySandbox", "-UserName", "sandbox_reader", "-PsqlPath", $readyMock.Path); ExpectedCode = 3; ExpectedStatus = "INVALID_DATABASE_DENIED"; Mock = $readyMock },
-        @{ Name = "opt-in-missing"; Args = @("-DatabaseName", "buildzync_m0_pg18_vector_sandbox", "-UserName", "sandbox_reader", "-PsqlPath", $readyMock.Path); ExpectedCode = 4; ExpectedStatus = "OPT_IN_REQUIRED"; Mock = $readyMock },
-        @{ Name = "missing-username"; Args = @("-DatabaseName", "buildzync_m0_pg18_vector_sandbox", "-ConfirmReadOnlySandbox", "-PsqlPath", $readyMock.Path); ExpectedCode = 5; ExpectedStatus = "CONNECTIVITY_FAILURE"; Mock = $readyMock },
-        @{ Name = "missing-binary"; Args = @("-DatabaseName", "buildzync_m0_pg18_vector_sandbox", "-ConfirmReadOnlySandbox", "-UserName", "sandbox_reader", "-PsqlPath", $missingPath); ExpectedCode = 5; ExpectedStatus = "CONNECTIVITY_FAILURE"; Mock = @{ Marker = $readyMock.Marker } }
+    foreach($name in $environmentNames){[Environment]::SetEnvironmentVariable($name,$null)}
+    [Environment]::SetEnvironmentVariable('BUILDZYNC_SANDBOX_PASSWORD',$secretToken)
+    $mockExecutable=Join-Path $root 'mock-postgres.exe'
+    # Compiled test doubles exercise actual Windows argv/stdin without any DB library.
+    Add-Type -OutputAssembly $mockExecutable -OutputType ConsoleApplication -ReferencedAssemblies 'System.Core.dll' -TypeDefinition @'
+using System;
+using System.IO;
+using System.Reflection;
+using System.Linq;
+public static class MockPostgres {
+    public static int Main(string[] args) {
+        string exe=Assembly.GetEntryAssembly().Location, dir=Path.GetDirectoryName(exe), tool=Path.GetFileNameWithoutExtension(exe);
+        File.AppendAllText(Path.Combine(dir,"probes.txt"),tool+":"+String.Join(" ",args)+Environment.NewLine);
+        if(args.Length==1 && args[0]=="--version"){Console.Write(File.ReadAllText(Path.Combine(dir,tool+".version")));return 0;}
+        if(tool=="pg_config" && args.Length==1 && args[0]=="--bindir"){Console.WriteLine(dir);return 0;}
+        string passwordFlag=String.IsNullOrEmpty(Environment.GetEnvironmentVariable("PGPASSWORD"))?"PASSWORD_ABSENT":"PASSWORD_PRESENT";
+        File.WriteAllLines(Path.Combine(dir,"observed.args"),new[]{exe,passwordFlag}.Concat(args));
+        string sql=Console.In.ReadToEnd();
+        File.WriteAllText(Path.Combine(dir,"observed.sql"),sql);
+        bool valid=tool=="psql" && passwordFlag=="PASSWORD_PRESENT" && args.SequenceEqual(File.ReadAllLines(Path.Combine(dir,"expected.args"))) && sql.TrimEnd('\r','\n')==File.ReadAllText(Path.Combine(dir,"expected.sql"));
+        File.WriteAllText(Path.Combine(dir,"contract.txt"),valid?"PASS":"FAIL");
+        if(!valid){Console.Error.Write("MOCK_INVOCATION_REJECTED");return 91;}
+        Console.Out.Write(File.ReadAllText(Path.Combine(dir,"response.txt")));
+        Console.Error.Write(File.ReadAllText(Path.Combine(dir,"stderr.txt")));
+        return Int32.Parse(File.ReadAllText(Path.Combine(dir,"exit.txt")));
+    }
+}
+'@
+    $pg19=New-Installation 'PostgreSQL 19 with spaces'
+    $pg16=New-Installation 'PostgreSQL 16' 16
+    $pg15=New-Installation 'PostgreSQL 15' 15
+    $liveArguments=@('-DatabaseName','buildzync_m002_pgvector_sandbox','-ConfirmDisposableSandbox','-UserName','sandbox_reader','-PostgresRoot',$pg19.Root)
+    $module=Import-DiagnosticFunctions $scriptPath
+    Add-Case 'diagnostic parses under Windows PowerShell 5.1' ($null -ne $module -and $PSVersionTable.PSVersion.Major -eq 5)
+    foreach($major in @(16,17,18,19)){foreach($format in @('Server','PgConfig','Psql')){
+        $value="$major.0"; if($format -eq 'PgConfig'){$value="PostgreSQL $major.0"}; if($format -eq 'Psql'){$value="psql (PostgreSQL) $major.0"}
+        $parsed=& $module {param($v,$f) Get-PostgresMajorVersion $v -Format $f} $value $format
+        Add-Case "strict $format version $major" ($parsed -eq $major)
+    }}
+    $invalidVersions=@('error19_SYNTHETIC_SENTINEL','text containing 19','','nonnumeric','-19.0','19','19.0.1','19.0 trailing','19.0beta1','999999999999999999999999.0','19.999999999999999999999',' 19.0','19.0 ','0.0')
+    foreach($value in $invalidVersions){foreach($format in @('Server','PgConfig','Psql')){
+        $text=$value; if($format -eq 'PgConfig'){$text='PostgreSQL '+$value}; if($format -eq 'Psql'){$text='psql (PostgreSQL) '+$value}
+        $safe=$false; try{$safe=$null -eq (& $module {param($v,$f) Get-PostgresMajorVersion $v -Format $f} $text $format)}catch{$safe=$false}
+        Add-Case "reject $format version [$value] without throwing" $safe
+    }}
+    Assert-NoConnection 'default usage does not connect' @('-PostgresRoot',$pg19.Root) 2 'SAFE_USAGE_ONLY'
+    Assert-NoConnection 'explicit pg_config override' @('-PgConfigPath',$pg19.Config) 2 'SAFE_USAGE_ONLY'
+    Assert-NoConnection 'explicit psql pins sibling pg_config' @('-PsqlPath',$pg19.Psql) 2 'SAFE_USAGE_ONLY'
+    Assert-NoConnection 'supported explicit PG16' @('-PostgresRoot',$pg16.Root) 2 'SAFE_USAGE_ONLY'
+    Assert-NoConnection 'unsupported explicit PG15' @('-PostgresRoot',$pg15.Root) 4 'POSTGRES_TOOLS_NOT_FOUND'
+    Assert-NoConnection 'nonexistent root cannot fall back' @('-PostgresRoot',(Join-Path $root 'absent')) 4 'POSTGRES_TOOLS_NOT_FOUND'
+    Assert-NoConnection 'empty explicit root denied' @('-PostgresRoot',' ') 4 'POSTGRES_TOOLS_NOT_FOUND'
+    $notDirectory=Join-Path $root 'not-a-directory.txt'; Write-TestFile $notDirectory 'fixture'
+    Assert-NoConnection 'file cannot be a PostgreSQL root' @('-PostgresRoot',$notDirectory) 4 'POSTGRES_TOOLS_NOT_FOUND'
+    Assert-NoConnection 'cross-install psql denied' @('-PostgresRoot',$pg19.Root,'-PsqlPath',$pg16.Psql) 4 'POSTGRES_TOOLS_NOT_FOUND'
+    Assert-NoConnection 'cross-install pg_config denied' @('-PostgresRoot',$pg19.Root,'-PgConfigPath',$pg16.Config) 4 'POSTGRES_TOOLS_NOT_FOUND'
+    foreach($tool in @('pg_config','psql')){
+        $install=New-Installation "missing $tool"; Remove-Item -LiteralPath (Join-Path $install.Bin ($tool+'.exe')) -Force
+        Assert-NoConnection "missing $tool executable" @('-PostgresRoot',$install.Root) 4 'POSTGRES_TOOLS_NOT_FOUND'
+        $versionPath=Join-Path $pg19.Bin ($tool+'.version'); $original=[IO.File]::ReadAllText($versionPath)
+        foreach($invalid in @('error19_SYNTHETIC_SENTINEL','','PostgreSQL 99999999999999999999.0')){
+            Write-TestFile $versionPath $invalid
+            Assert-NoConnection "malformed $tool output [$invalid]" @('-PostgresRoot',$pg19.Root) 4 'POSTGRES_TOOLS_NOT_FOUND'
+        }
+        Write-TestFile $versionPath $original
+    }
+    # Function-only module intercepts both PATH and installation enumeration.
+    & $module {param($decoy,$roots)
+        $script:decoy=$decoy; $script:roots=$roots
+        function script:Get-Command {param($Name,$ErrorAction) [pscustomobject]@{Source=$script:decoy}}
+        function script:Get-PostgresRoots {param($ExplicitRoot) @($script:roots)}
+    } $pg16.Config $root
+    $selected=& $module {param($r) Resolve-PostgresTools -RootOverride $r} $pg19.Root
+    Add-Case 'explicit PG19 ignores PG16 on PATH' ($selected.Psql -eq $pg19.Psql)
+    $missing=& $module {param($r) Resolve-PostgresTools -RootOverride $r} (Join-Path $root 'missing-explicit')
+    Add-Case 'invalid explicit root ignores valid PATH candidate' ($null -eq $missing)
+    $selected=& $module {Resolve-PostgresTools}
+    Add-Case 'automatic discovery chooses highest compatible installation' ($selected.Major -eq 19 -and $selected.Psql -eq $pg19.Psql)
+    foreach($db in @('postgres','template0','template1','buildzync_dev','buildzync_dev3_local','buildzync_migration_test','BuildZync_Dev')){
+        Assert-NoConnection "protected database $db" @('-DatabaseName',$db,'-ConfirmDisposableSandbox','-PostgresRoot',$pg19.Root) 3 'PROTECTED_DATABASE_DENIED'
+    }
+    foreach($db in @('other_database','buildzync_m002_pgvector_sandbox_extra','buildzync_m002_pgvector_sandbox;SELECT 1')){
+        Assert-NoConnection "unapproved database $db" @('-DatabaseName',$db,'-ConfirmDisposableSandbox','-PostgresRoot',$pg19.Root) 3 'UNAPPROVED_DATABASE_DENIED'
+    }
+    Assert-NoConnection 'explicit confirmation required' @('-DatabaseName','buildzync_m002_pgvector_sandbox','-PostgresRoot',$pg19.Root) 2 'SANDBOX_CONFIRMATION_REQUIRED'
+    Assert-NoConnection 'nonlocal host denied' ($liveArguments+@('-ServerHost','db.example.invalid')) 3 'NONLOCAL_HOST_DENIED'
+    Assert-NoConnection 'missing role denied' @('-DatabaseName','buildzync_m002_pgvector_sandbox','-ConfirmDisposableSandbox','-PostgresRoot',$pg19.Root) 4 'CONFIGURATION_ERROR'
+    Assert-NoConnection 'unsafe role denied' @('-DatabaseName','buildzync_m002_pgvector_sandbox','-ConfirmDisposableSandbox','-UserName','reader & whoami','-PostgresRoot',$pg19.Root) 4 'CONFIGURATION_ERROR'
+    [Environment]::SetEnvironmentVariable('BUILDZYNC_SANDBOX_PASSWORD',$null)
+    Assert-NoConnection 'missing credential denied' $liveArguments 4 'CONFIGURATION_ERROR'
+    [Environment]::SetEnvironmentVariable('BUILDZYNC_SANDBOX_PASSWORD',$secretToken)
+    foreach($name in @('PGHOST','PGHOSTADDR','PGDATABASE','PGUSER','PGSERVICE','PGSERVICEFILE','PGOPTIONS')){
+        [Environment]::SetEnvironmentVariable($name,$secretToken)
+        Assert-NoConnection "redirect $name denied without disclosure" $liveArguments 4 'CONFIGURATION_ERROR'
+        [Environment]::SetEnvironmentVariable($name,$null)
+    }
+    Test-Row 'enabled extension and actual invocation contract' 'buildzync_m002_pgvector_sandbox~sandbox_reader~19.0~true~0.8.7~0.8.7~0.8.7' 0 'PASS_VECTOR_ENABLED'
+    Test-Row 'extension unavailable' 'buildzync_m002_pgvector_sandbox~sandbox_reader~19.0~false~~~' 12 'PENDING_VECTOR_UNAVAILABLE'
+    Test-Row 'extension available disabled' 'buildzync_m002_pgvector_sandbox~sandbox_reader~19.0~true~0.8.7~~' 11 'PENDING_VECTOR_NOT_ENABLED'
+    Test-Row 'wrong database response denied' 'buildzync_dev~sandbox_reader~19.0~true~0.8.7~0.8.7~0.8.7' 6 'UNEXPECTED_DATABASE'
+    Test-Row 'database identity comparison is exact' 'BUILDZYNC_M002_PGVECTOR_SANDBOX~sandbox_reader~19.0~true~0.8.7~0.8.7~0.8.7' 6 'UNEXPECTED_DATABASE'
+    Test-Row 'uppercase boolean is malformed' 'buildzync_m002_pgvector_sandbox~sandbox_reader~19.0~TRUE~0.8.7~0.8.7~0.8.7' 5 'MALFORMED_RESPONSE'
+    Test-Row 'unsupported server version' 'buildzync_m002_pgvector_sandbox~sandbox_reader~15.0~false~~~' 7 'UNSUPPORTED_SERVER_VERSION'
+    Test-Row 'client server mismatch' 'buildzync_m002_pgvector_sandbox~sandbox_reader~18.0~false~~~' 8 'CLIENT_SERVER_VERSION_MISMATCH'
+    foreach($v in $invalidVersions){Test-Row "malformed SQL version [$v]" "buildzync_m002_pgvector_sandbox~sandbox_reader~$v~true~0.8.7~0.8.7~0.8.7" 5 'MALFORMED_RESPONSE'}
+    foreach($row in @('bad response','buildzync_m002_pgvector_sandbox~sandbox_reader~19.0~t~~~','buildzync_m002_pgvector_sandbox~sandbox_reader~19.0~false~~~~','buildzync_m002_pgvector_sandbox~sandbox_reader~19.0~true~0.8.7~0.8.6~0.8.7','buildzync_m002_pgvector_sandbox~sandbox_reader~19.0~false~~~0.8.7',"buildzync_m002_pgvector_sandbox~sandbox_reader~19.0~false~~~ `nbuildzync_m002_pgvector_sandbox~sandbox_reader~19.0~false~~~")){
+        Test-Row 'malformed or conflicting SQL fields' $row 5 'MALFORMED_RESPONSE'
+    }
+    foreach($v in @('garbage','0.8.7 trailing','0.8',"0.8.7$secretToken")){Test-Row "malformed extension [$($v.Replace($secretToken,'sentinel'))]" "buildzync_m002_pgvector_sandbox~sandbox_reader~19.0~true~$v~$v~$v" 5 'MALFORMED_RESPONSE'}
+    Test-Row 'credential in successful stdout withheld' "buildzync_m002_pgvector_sandbox~$secretToken~19.0~true~0.8.7~0.8.7~0.8.7" 5 'MALFORMED_RESPONSE'
+    Test-Row 'password in stderr failure withheld' $secretToken 5 'CONNECTIVITY_FAILURE' $secretToken '2'
+    Test-Row 'password in stderr exit zero withheld' 'buildzync_m002_pgvector_sandbox~sandbox_reader~19.0~true~0.8.7~0.8.7~0.8.7' 5 'CONNECTIVITY_FAILURE' $secretToken '0'
+    Write-TestFile (Join-Path $pg19.Bin 'stderr.txt') ''; Write-TestFile (Join-Path $pg19.Bin 'exit.txt') '0'
+    Write-TestFile (Join-Path $pg19.Bin 'response.txt') 'buildzync_m002_pgvector_sandbox~sandbox_reader~19.0~true~0.8.7~0.8.7~0.8.7'
+    # Only disposable copies are mutated. A canned success must never hide an unsafe call.
+    $source=[IO.File]::ReadAllText($scriptPath)
+    $mutations=@(
+        @{Name='database changed';Before="'-d', `$script:SandboxName";After="'-d', 'buildzync_dev'"},
+        @{Name='host changed';Before="'-h', `$ServerHost";After="'-h', 'remote.example.invalid'"},
+        @{Name='port changed';Before="'-p', [string]`$Port";After="'-p', '5433'"},
+        @{Name='-X removed';Before="@('-X', '-w'";After="@('-w'"},
+        @{Name='ON_ERROR_STOP removed';Before="'-v', 'ON_ERROR_STOP=1', ";After=''},
+        @{Name='unexpected SQL';Before="SELECT current_database(), current_user";After="SELECT 'wrong_database', current_user"},
+        @{Name='mutating SQL';Before='$process.StandardInput.WriteLine($SqlText)';After='$process.StandardInput.WriteLine("DELETE FROM forbidden_table;")'},
+        @{Name='SQL missing';Before='$process.StandardInput.WriteLine($SqlText)';After='# SQL omitted by mutation'}
     )
-
-    foreach ($case in $denied) {
-        if (Test-Path -LiteralPath $case.Mock.Marker) {
-            Remove-Item -LiteralPath $case.Mock.Marker -Force
-        }
-        $result = Invoke-Diagnostic -Arguments $case.Args
-        $passed = ($result.Code -eq $case.ExpectedCode -and $result.Text -like ($case.ExpectedStatus + "*") -and (Assert-NotInvoked -MarkerPath $case.Mock.Marker))
-        Register-Case -Name $case.Name -Expected ("exit={0} status={1} mock=not-invoked" -f $case.ExpectedCode, $case.ExpectedStatus) -ActualCode $result.Code -ActualText $result.Text -Passed $passed -SecretAppeared $result.SecretAppeared
+    foreach($m in $mutations){
+        if(-not $source.Contains($m.Before)){throw ('Mutation fixture no longer matches: '+$m.Name)}
+        $mutant=Join-Path $root ($m.Name.Replace(' ','-')+'.ps1'); Write-TestFile $mutant ($source.Replace($m.Before,$m.After))
+        Clear-Invocation $pg19; $r=Invoke-Check $liveArguments -Path $mutant
+        $contract=if(Test-Path -LiteralPath $pg19.Contract){[IO.File]::ReadAllText($pg19.Contract)}else{''}
+        Add-Case ("invocation regression detected: "+$m.Name) ($r.Code -eq 5 -and $r.Text.Contains('RESULT=CONNECTIVITY_FAILURE') -and $contract -eq 'FAIL' -and -not $r.Leaked)
     }
-
-    Remove-Item Env:BUILDZYNC_SANDBOX_PASSWORD -ErrorAction SilentlyContinue
-    $noPassword = Invoke-Diagnostic -Arguments @(
-        "-DatabaseName", "buildzync_m0_pg18_vector_sandbox",
-        "-ConfirmReadOnlySandbox",
-        "-UserName", "sandbox_reader",
-        "-PsqlPath", $readyMock.Path
-    )
-    $noPasswordPassed = ($noPassword.Code -eq 5 -and $noPassword.Text -like "CONNECTIVITY_FAILURE*" -and (Assert-NotInvoked -MarkerPath $readyMock.Marker))
-    Register-Case -Name "missing-password" -Expected "exit=5 status=CONNECTIVITY_FAILURE mock=not-invoked" -ActualCode $noPassword.Code -ActualText $noPassword.Text -Passed $noPasswordPassed -SecretAppeared $noPassword.SecretAppeared
-    [Environment]::SetEnvironmentVariable("BUILDZYNC_SANDBOX_PASSWORD", $secretToken)
-
-    foreach ($variable in @("PGHOST", "PGHOSTADDR", "PGDATABASE", "PGUSER", "PGSERVICE", "PGSERVICEFILE")) {
-        if (Test-Path -LiteralPath $readyMock.Marker) {
-            Remove-Item -LiteralPath $readyMock.Marker -Force
-        }
-        [Environment]::SetEnvironmentVariable($variable, "blocked-default")
-        $redirected = Invoke-Diagnostic -Arguments @(
-            "-DatabaseName", "buildzync_m0_pg18_vector_sandbox",
-            "-ConfirmReadOnlySandbox",
-            "-UserName", "sandbox_reader",
-            "-PsqlPath", $readyMock.Path
-        )
-        Remove-Item -Path ("Env:" + $variable) -ErrorAction SilentlyContinue
-        $redirectPassed = ($redirected.Code -eq 5 -and $redirected.Text -like "CONNECTIVITY_FAILURE*" -and (Assert-NotInvoked -MarkerPath $readyMock.Marker))
-        Register-Case -Name ("env-" + $variable) -Expected "exit=5 status=CONNECTIVITY_FAILURE mock=not-invoked" -ActualCode $redirected.Code -ActualText $redirected.Text -Passed $redirectPassed -SecretAppeared $redirected.SecretAppeared
+    if($PreviousDiagnosticPath){
+        $previous=Import-DiagnosticFunctions ([IO.Path]::GetFullPath($PreviousDiagnosticPath))
+        $oldMajor=& $previous {Get-PostgresMajorVersion 'error19_SYNTHETIC_SENTINEL'}
+        Add-Case 'P2-01 baseline reproduces malformed-version acceptance' ($oldMajor -eq 19)
+        & $previous {param($c) $script:decoy=$c; function script:Get-Command {param($Name,$ErrorAction) [pscustomobject]@{Source=$script:decoy}}} $pg16.Config
+        $oldCandidates=@(& $previous {param($r) Get-PgConfigCandidates -RootOverride $r} (Join-Path $root 'absent-baseline-root'))
+        Add-Case 'P2-02 baseline reproduces PATH fallback' ($oldCandidates -contains $pg16.Config)
     }
-
-    function Invoke-MockCase {
-        param(
-            $Mock,
-            [string]$Name,
-            [int]$ExpectedCode,
-            [string]$ExpectedStatus,
-            [string[]]$ExtraArgs,
-            [scriptblock]$Inspect
-        )
-
-        if (Test-Path -LiteralPath $Mock.Marker) {
-            Remove-Item -LiteralPath $Mock.Marker -Force
-        }
-
-        $argumentList = @(
-            "-DatabaseName", "  BUILDZYNC_M0_PG18_VECTOR_SANDBOX  ",
-            "-ConfirmReadOnlySandbox",
-            "-UserName", "sandbox_reader",
-            "-PsqlPath", $Mock.Path
-        )
-        if ($null -ne $ExtraArgs) {
-            $argumentList = $argumentList + $ExtraArgs
-        }
-        $result = Invoke-Diagnostic -Arguments $argumentList
-        $markerText = ""
-        if (Test-Path -LiteralPath $Mock.Marker) {
-            $markerText = Get-Content -LiteralPath $Mock.Marker -Raw
-        }
-        $passed = ($result.Code -eq $ExpectedCode -and $result.Text -like ("*" + $ExpectedStatus + "*"))
-        if ($null -ne $Inspect) {
-            $passed = $passed -and (& $Inspect $result $markerText)
-        }
-        Register-Case -Name $Name -Expected ("exit={0} status={1}" -f $ExpectedCode, $ExpectedStatus) -ActualCode $result.Code -ActualText $result.Text -Passed $passed -SecretAppeared $result.SecretAppeared
-        return @{ Result = $result; Marker = $markerText }
-    }
-
-    $canonical = Invoke-MockCase -Mock $readyMock -Name "canonical-not-available" -ExpectedCode 12 -ExpectedStatus "VECTOR_NOT_AVAILABLE" -Inspect {
-        param($Result, $Marker)
-        $selectCount = ([regex]::Matches($Marker, "SELECT '")).Count
-        return ($Marker -like "*MOCK_PSQL*" -and $Marker -like "*-d buildzync_m0_pg18_vector_sandbox*" -and $Marker -like "*-X*" -and $Marker -like "*ON_ERROR_STOP=1*" -and $Marker -like "*-h 127.0.0.1*" -and $Marker -like "*PASSWORD_PRESENT*" -and $Marker -like "*STDIN*" -and $Marker -like "*current_database()*" -and $Marker -like "*pg_available_extensions*" -and $Marker -like "*pg_extension*" -and $Marker -like "*THEN 'true'*" -and $Marker -like "*ELSE 'false'*" -and $selectCount -eq 4 -and $Marker -notlike "*CREATE *" -and $Marker -notlike "* -f *" -and $Marker -notlike ("*" + $secretToken + "*") -and $Result.Text -notlike "*VECTOR_ENABLED*")
-    }
-
-    Invoke-MockCase -Mock $spacedMock -Name "spaced-mock-path" -ExpectedCode 12 -ExpectedStatus "VECTOR_NOT_AVAILABLE" -Inspect {
-        param($Result, $Marker)
-        return ($Marker -like "*MOCK_PSQL*" -and $Marker -like "*-d buildzync_m0_pg18_vector_sandbox*")
-    } | Out-Null
-
-    Invoke-MockCase -Mock $mismatchMock -Name "database-mismatch" -ExpectedCode 6 -ExpectedStatus "UNEXPECTED_DATABASE" -Inspect {
-        param($Result, $Marker)
-        return ($Result.Text -notlike "*VECTOR_ENABLED*" -and $Result.Text -notlike "*VECTOR_AVAILABLE_NOT_ENABLED*" -and $Result.Text -notlike "*VECTOR_NOT_AVAILABLE*")
-    } | Out-Null
-
-    Invoke-MockCase -Mock $enabledMock -Name "vector-enabled" -ExpectedCode 0 -ExpectedStatus "VECTOR_ENABLED" -Inspect {
-        param($Result, $Marker)
-        return ($Result.Text -like "*does not approve vector(1536)*")
-    } | Out-Null
-
-    Invoke-MockCase -Mock $availableMock -Name "vector-available-not-enabled" -ExpectedCode 11 -ExpectedStatus "VECTOR_AVAILABLE_NOT_ENABLED" -Inspect {
-        param($Result, $Marker)
-        return ($Result.Text -notlike "*VECTOR_ENABLED*")
-    } | Out-Null
-
-    Invoke-MockCase -Mock $malformedMock -Name "malformed-status" -ExpectedCode 5 -ExpectedStatus "CONNECTIVITY_FAILURE" -Inspect {
-        param($Result, $Marker)
-        return ($Result.Text -notlike "*VECTOR_NOT_AVAILABLE*" -and $Result.Text -notlike "*VECTOR_ENABLED*")
-    } | Out-Null
-
-    Invoke-MockCase -Mock $conflictMock -Name "conflicting-database-lines" -ExpectedCode 6 -ExpectedStatus "UNEXPECTED_DATABASE" -Inspect {
-        param($Result, $Marker)
-        return ($Result.Text -notlike "*VECTOR_ENABLED*" -and $Result.Text -notlike "*VECTOR_NOT_AVAILABLE*" -and $Result.Text -notlike "*VECTOR_AVAILABLE_NOT_ENABLED*")
-    } | Out-Null
-
-    Invoke-MockCase -Mock $boolMock -Name "boolean-tf-output" -ExpectedCode 5 -ExpectedStatus "CONNECTIVITY_FAILURE" -Inspect {
-        param($Result, $Marker)
-        return ($Result.Text -notlike "*VECTOR_NOT_AVAILABLE*" -and $Result.Text -notlike "*VECTOR_ENABLED*")
-    } | Out-Null
-
-    Invoke-MockCase -Mock $failureMock -Name "nonzero-exit" -ExpectedCode 5 -ExpectedStatus "CONNECTIVITY_FAILURE" -Inspect {
-        param($Result, $Marker)
-        return ($Result.Text -notlike "*VECTOR_ENABLED*" -and $Marker -like "*PASSWORD_PRESENT*" -and $Marker -notlike ("*" + $secretToken + "*"))
-    } | Out-Null
-
-    Invoke-MockCase -Mock $stderrMock -Name "stderr-failure" -ExpectedCode 5 -ExpectedStatus "CONNECTIVITY_FAILURE" -Inspect {
-        param($Result, $Marker)
-        return ($Result.Text -notlike "*VECTOR_ENABLED*" -and $Result.Text -notlike "*STDERR_SENTINEL*" -and $Result.Text -notlike "*VECTOR_NOT_AVAILABLE*")
-    } | Out-Null
-
-    Invoke-MockCase -Mock $stderrZeroMock -Name "stderr-with-exit-zero" -ExpectedCode 5 -ExpectedStatus "CONNECTIVITY_FAILURE" -Inspect {
-        param($Result, $Marker)
-        return ($Result.Text -notlike "*STDERR_SENTINEL*" -and $Result.Text -notlike "*VECTOR_ENABLED*")
-    } | Out-Null
-
-    Invoke-MockCase -Mock $duplicateDatabaseMock -Name "duplicate-database" -ExpectedCode 5 -ExpectedStatus "CONNECTIVITY_FAILURE" -Inspect {
-        param($Result, $Marker)
-        return ($Result.Text -notlike "*VECTOR_NOT_AVAILABLE*" -and $Result.Text -notlike "*VECTOR_ENABLED*")
-    } | Out-Null
-
-    Invoke-MockCase -Mock $duplicateVersionMock -Name "duplicate-version" -ExpectedCode 5 -ExpectedStatus "CONNECTIVITY_FAILURE" -Inspect {
-        param($Result, $Marker)
-        return ($Result.Text -notlike "*VECTOR_*")
-    } | Out-Null
-
-    Invoke-MockCase -Mock $emptyVersionMock -Name "empty-version" -ExpectedCode 5 -ExpectedStatus "CONNECTIVITY_FAILURE" -Inspect {
-        param($Result, $Marker)
-        return ($Result.Text -notlike "*VECTOR_*")
-    } | Out-Null
-
-    Invoke-MockCase -Mock $unrelatedMock -Name "unrelated-output" -ExpectedCode 5 -ExpectedStatus "CONNECTIVITY_FAILURE" -Inspect {
-        param($Result, $Marker)
-        return ($Result.Text -notlike "*VECTOR_*" -and $Result.Text -notlike "*notice=unexpected*")
-    } | Out-Null
-
-    Invoke-MockCase -Mock $inconsistentMock -Name "enabled-without-available" -ExpectedCode 5 -ExpectedStatus "CONNECTIVITY_FAILURE" -Inspect {
-        param($Result, $Marker)
-        return ($Result.Text -notlike "*VECTOR_ENABLED*" -and $Result.Text -notlike "*VECTOR_NOT_AVAILABLE*")
-    } | Out-Null
-
-    $noSqlFile = -not (Test-Path -LiteralPath $predictableSql)
-    Register-Case -Name "no-predictable-sql-file" -Expected "exit=0 status=NO_SQL_FILE" -ActualCode $(if ($noSqlFile) { 0 } else { 1 }) -ActualText $(if ($noSqlFile) { "NO_SQL_FILE" } else { "SQL_FILE_PRESENT" }) -Passed $noSqlFile
-
-    if (Test-Path -LiteralPath $readyMock.Marker) {
-        Remove-Item -LiteralPath $readyMock.Marker -Force
-    }
-    $parentPasswordBefore = [Environment]::GetEnvironmentVariable("PGPASSWORD")
-    $quoted = Invoke-Diagnostic -Arguments @(
-        "-DatabaseName", "buildzync_m0_pg18_vector_sandbox",
-        "-ConfirmReadOnlySandbox",
-        "-UserName", "sandbox reader",
-        "-ServerHost", "127.0.0.1",
-        "-Port", "5432",
-        "-PsqlPath", $readyMock.Path
-    )
-    $quotedMarker = ""
-    if (Test-Path -LiteralPath $readyMock.Marker) {
-        $quotedMarker = Get-Content -LiteralPath $readyMock.Marker -Raw
-    }
-    $quotedPassed = ($quoted.Code -eq 12 -and $quoted.Text -like "*VECTOR_NOT_AVAILABLE*" -and $quotedMarker -like "*sandbox reader*" -and $quotedMarker -like "*-d buildzync_m0_pg18_vector_sandbox*" -and [string]::IsNullOrEmpty($parentPasswordBefore) -and [string]::IsNullOrEmpty([Environment]::GetEnvironmentVariable("PGPASSWORD")))
-    Register-Case -Name "username-with-space" -Expected "exit=12 status=VECTOR_NOT_AVAILABLE args-preserved" -ActualCode $quoted.Code -ActualText $quoted.Text -Passed $quotedPassed -SecretAppeared $quoted.SecretAppeared
 }
 finally {
-    Restore-TrackedVariables
-    if (Test-Path -LiteralPath $root) {
-        Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue
-    }
-    $generatedSql = Join-Path $env:TEMP "bz-pgvector-check\sandbox-readonly.sql"
-    if (Test-Path -LiteralPath $generatedSql) {
-        Remove-Item -LiteralPath $generatedSql -Force -ErrorAction SilentlyContinue
-    }
+    foreach($name in $environmentNames){[Environment]::SetEnvironmentVariable($name,$savedEnvironment[$name])}
+    $fullRoot=[IO.Path]::GetFullPath($root); $prefix=[IO.Path]::GetFullPath($env:TEMP).TrimEnd('\')+'\'
+    if(-not $fullRoot.StartsWith($prefix,[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($fullRoot) -notmatch '^bz-pgvector-suite-[0-9a-f]{32}$'){throw 'Refusing unsafe temporary cleanup.'}
+    if(Test-Path -LiteralPath $fullRoot){Remove-Item -LiteralPath $fullRoot -Recurse -Force}
 }
-
-foreach ($row in $results) {
-    Write-Output ("RESULT`t{0}`t{1}`t{2}`t{3}" -f $row.Name, $row.Expected, $row.Actual, $row.Outcome)
-}
-
-if ($failures.Count -gt 0) {
-    $failures | ForEach-Object { Write-Output ("FAILURE`t" + $_) }
-    exit 1
-}
-
-Write-Output "CHECK_PGVECTOR_STATIC_TESTS_PASSED"
+$failed=@($results | Where-Object {-not $_.Passed}).Count
+Write-Output ("SUMMARY`tPASSED={0}`tFAILED={1}`tSKIPPED=0" -f ($results.Count-$failed),$failed)
+if($failed){exit 1}
 exit 0

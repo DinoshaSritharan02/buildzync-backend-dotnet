@@ -1,5 +1,7 @@
 # M0-17 shared-contract review
 
+> Historical review packet. For the 2026-11-24 implementation, current API counts/hashes, synthetic security regression evidence and unresolved D1–D13 decisions, use the [M0-17 end-to-end reference](../../buildzync-second-brain/08_team_coordination/milestones/M0-17_Shared_Contract_Freeze_End_to_End_Implementation_and_Acceptance.md). Its results do not sign this packet. Jira status and frontend parity were not reverified in the current implementation task. The relative link assumes sibling checkouts.
+
 This packet is a proposal for Jira BZSTD-26. It is not a freeze, not a Dev2 signature, and not M0 acceptance. BZSTD-26 remains To Do. The milestone owner is Dev1 and Dev2 together. One developer cannot sign it.
 
 Prepared against `dev-01` HEAD `40417a5701a0209304c263b538361eeaf4a0e798`. This revision opened the API files named below. It did not open frontend repositories, did not contact PostgreSQL, and did not read M1 implementation files.

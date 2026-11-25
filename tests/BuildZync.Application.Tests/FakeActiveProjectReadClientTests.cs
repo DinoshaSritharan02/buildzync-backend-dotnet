@@ -17,7 +17,7 @@ public class FakeActiveProjectReadClientTests
         Assert.NotNull(snapshot);
         Assert.Equal(nameof(ProjectLifecycleStatus.Active), snapshot!.LifecycleStatus);
         Assert.Equal(2, snapshot.Milestones.Count);
-        Assert.Equal("LKR", snapshot.ContractValue!.Currency);
+        Assert.Null(snapshot.ContractValue); // Supervisor projection excludes commercial amounts.
     }
 
     [Fact]

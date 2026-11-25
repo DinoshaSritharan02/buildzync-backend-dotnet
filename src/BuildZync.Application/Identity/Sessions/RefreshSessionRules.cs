@@ -9,7 +9,7 @@ public static class SessionProductionGate
     public static readonly bool IssuanceApproved = false;
 
     public static string Blocker =>
-        "Access-token lifetime, refresh lifetime, and cookie-versus-bearer transport are OPEN_POLICY. No production credential is issued.";
+        "Production session issuance remains disabled pending managed signing-key configuration, typed API publication, required session-schema review, identity/MFA integration, and production deployment approval.";
 }
 
 public enum RefreshRejection
@@ -52,6 +52,12 @@ public interface IRefreshSessionWorkspace
     void RevokeFamily(string familyId, DateTimeOffset at);
 
     void Add(AuthSession session);
+
+    /// <summary>
+    /// Atomically consumes the current active credential and stores its successor.
+    /// Implementations must make the conditional consume and successor insert one unit.
+    /// </summary>
+    bool TryRotateAtomically(AuthSession current, AuthSession replacement, DateTimeOffset at);
 }
 
 public static class RefreshSessionRules
@@ -104,8 +110,7 @@ public static class RefreshSessionRules
         }
 
         var replacement = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
-        workspace.Revoke(session, command.Now);
-        workspace.Add(new AuthSession
+        var successor = new AuthSession
         {
             Id = "ses_" + Guid.NewGuid().ToString("N"),
             UserId = session.UserId,
@@ -114,7 +119,22 @@ public static class RefreshSessionRules
             CreatedAt = command.Now,
             ExpiresAt = command.ReplacementExpiresAt,
             ClientLabel = session.ClientLabel
-        });
+        };
+        if (!workspace.TryRotateAtomically(session, successor, command.Now))
+        {
+            // Another request may have consumed this token after FindByRefreshHash.
+            // Apply the existing replay response only when the persisted row now
+            // proves that the credential was consumed.
+            var current = workspace.FindByRefreshHash(hash);
+            if (current?.RevokedAt is not null)
+            {
+                workspace.RevokeFamily(session.FamilyId, command.Now);
+                return Reject(RefreshRejection.Replayed, session.FamilyId, familyRevoked: true);
+            }
+
+            return Reject(RefreshRejection.Missing, session.FamilyId);
+        }
+
         return new RefreshRotateResult(true, replacement, session.FamilyId, RefreshRejection.None, false);
     }
 
