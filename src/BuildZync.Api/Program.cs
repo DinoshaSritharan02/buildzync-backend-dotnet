@@ -109,6 +109,12 @@ builder.Services.AddDev2SyntheticActiveFixtures(
 
 var app = builder.Build();
 
+await DevelopmentAdminSeeder.SeedIfConfiguredAsync(
+    app.Services,
+    app.Environment,
+    builder.Configuration,
+    isDirectApiHost);
+
 // OpenAPI + Swagger UI: Development only
 if (app.Environment.IsDevelopment())
 {

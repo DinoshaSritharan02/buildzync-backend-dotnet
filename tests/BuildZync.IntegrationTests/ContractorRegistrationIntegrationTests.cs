@@ -18,6 +18,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Logging;
@@ -904,5 +905,126 @@ public sealed class ContractorRegistrationIntegrationTests
         delReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", mobileSession.AccessToken);
         using var delResp = await client.SendAsync(delReq);
         Assert.Equal(HttpStatusCode.NoContent, delResp.StatusCode);
+    }
+
+    [Fact]
+    public async Task OwnerEmailRegistration_ResendOtp_VerifyReturnsMobileSession_AndRecoveryResetsPassword()
+    {
+        using var rsa = RSA.Create(3072);
+        var otpSink = new CapturingOtpSink();
+        var dbName = "OwnerReg_" + Guid.NewGuid().ToString("N");
+        await using var factory = CreateFactory(dbName, otpSink, approveSessionIssuance: true, rsa: rsa);
+        using var client = factory.CreateClient();
+
+        // 1. Register Project Owner account with email & password -> triggers 6-digit OTP
+        using var regResp = await client.PostAsJsonAsync(
+            "/v1/auth/owner/register",
+            new OwnerRegisterRequest(
+                FullName: "Nimal Jayawardena",
+                Email: "nimal.owner@buildzync.lk",
+                Password: "OwnerSecret123!",
+                Phone: "+94 77 555 8899",
+                District: "Kandy"));
+        Assert.Equal(HttpStatusCode.Created, regResp.StatusCode);
+        var regBody = await regResp.Content.ReadFromJsonAsync<ContractorRegisterResponse>();
+        Assert.NotNull(regBody);
+        Assert.True(regBody!.Ok);
+        Assert.True(regBody.RequiresOtp);
+        Assert.Equal("nimal.owner@buildzync.lk", regBody.Email);
+
+        var initialOtp = otpSink.LastCode;
+        Assert.NotNull(initialOtp);
+
+        // 2. Resend OTP issues fresh code
+        using var resendResp = await client.PostAsJsonAsync(
+            "/v1/auth/owner/resend-otp",
+            new ContractorResendOtpRequest("nimal.owner@buildzync.lk"));
+        Assert.Equal(HttpStatusCode.OK, resendResp.StatusCode);
+        var freshOtp = otpSink.LastCode;
+        Assert.NotNull(freshOtp);
+
+        // 3. Verify OTP returns MobileOwnerSessionResponse directly for FlutterOwner
+        using var verifyResp = await client.PostAsJsonAsync(
+            "/v1/auth/mfa/verify",
+            new ContractorVerifyOtpRequest(
+                Email: "nimal.owner@buildzync.lk",
+                Code: freshOtp,
+                ClientPlatform: "FlutterOwner"));
+        Assert.Equal(HttpStatusCode.OK, verifyResp.StatusCode);
+        var mobileSession = await verifyResp.Content.ReadFromJsonAsync<MobileOwnerSessionResponse>();
+        Assert.NotNull(mobileSession);
+        Assert.Equal("OWNER", mobileSession!.UserCategory);
+        Assert.Equal("nimal.owner@buildzync.lk", mobileSession.Email);
+        Assert.False(string.IsNullOrWhiteSpace(mobileSession.AccessToken));
+        Assert.False(string.IsNullOrWhiteSpace(mobileSession.RefreshToken));
+
+        // 4. Forgot Password OTP recovery resets password and allows sign-in with new password
+        using var recStartResp = await client.PostAsJsonAsync(
+            "/v1/auth/recovery/start",
+            new PasswordRecoveryStartRequest("nimal.owner@buildzync.lk"));
+        Assert.Equal(HttpStatusCode.OK, recStartResp.StatusCode);
+        var recoveryOtp = otpSink.LastCode;
+        Assert.NotNull(recoveryOtp);
+
+        using var recCompleteResp = await client.PostAsJsonAsync(
+            "/v1/auth/recovery/complete",
+            new PasswordRecoveryCompleteRequest("nimal.owner@buildzync.lk", recoveryOtp, "UpdatedOwner999!"));
+        Assert.Equal(HttpStatusCode.OK, recCompleteResp.StatusCode);
+
+        using var newSignInResp = await client.PostAsJsonAsync(
+            "/v1/auth/sign-in",
+            new ContractorSignInRequest("nimal.owner@buildzync.lk", "UpdatedOwner999!", "FlutterOwner"));
+        Assert.Equal(HttpStatusCode.OK, newSignInResp.StatusCode);
+        var newSession = await newSignInResp.Content.ReadFromJsonAsync<MobileOwnerSessionResponse>();
+        Assert.NotNull(newSession);
+        Assert.False(string.IsNullOrWhiteSpace(newSession!.AccessToken));
+    }
+
+    [Fact]
+    public async Task DevelopmentAdminSeeder_SeedsMfaEnabledPlatformAdmin_OnlyInDevelopmentDirectHost()
+    {
+        var otpSink = new CapturingOtpSink();
+        var dbName = "AdminSeed_" + Guid.NewGuid().ToString("N");
+        await using var factory = CreateFactory(dbName, otpSink, approveSessionIssuance: false);
+
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["BuildZync:LocalDev:AdminSeed:Email"] = "dev.admin@buildzync.lk",
+                ["BuildZync:LocalDev:AdminSeed:Password"] = "AdminDevPass123!"
+            })
+            .Build();
+
+        var prodEnv = new Microsoft.Extensions.Hosting.Internal.HostingEnvironment { EnvironmentName = Microsoft.Extensions.Hosting.Environments.Production };
+        await DevelopmentAdminSeeder.SeedIfConfiguredAsync(factory.Services, prodEnv, config, isDirectApiHost: true);
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+            Assert.False(await db.Users.AnyAsync(u => u.Email == "dev.admin@buildzync.lk"));
+        }
+
+        var devEnv = new Microsoft.Extensions.Hosting.Internal.HostingEnvironment { EnvironmentName = Microsoft.Extensions.Hosting.Environments.Development };
+        await DevelopmentAdminSeeder.SeedIfConfiguredAsync(factory.Services, devEnv, config, isDirectApiHost: true);
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+            var admin = await db.Users.SingleOrDefaultAsync(u => u.Email == "dev.admin@buildzync.lk");
+            Assert.NotNull(admin);
+            Assert.Equal(AccountCategories.PlatformAdmin, admin!.AccountCategory);
+            Assert.Equal(AccountStates.Active, admin.AccountState);
+            Assert.True(admin.MfaEnabled);
+        }
+
+        // Seeded admin immediately goes through mandatory MFA email OTP on sign-in
+        using var client = factory.CreateClient();
+        using var adminSignIn = await client.PostAsJsonAsync(
+            "/v1/auth/sign-in",
+            new ContractorSignInRequest("dev.admin@buildzync.lk", "AdminDevPass123!"));
+        Assert.Equal(HttpStatusCode.OK, adminSignIn.StatusCode);
+        var challenge = await adminSignIn.Content.ReadFromJsonAsync<AdminMfaChallengeResponse>();
+        Assert.NotNull(challenge);
+        Assert.NotNull(otpSink.LastCode);
     }
 }

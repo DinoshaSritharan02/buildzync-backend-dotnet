@@ -12,6 +12,14 @@ public sealed record ContractorRegisterRequest(
     string? CidaGrade = null,
     string? HeadOfficeAddress = null);
 
+public sealed record OwnerRegisterRequest(
+    string FullName,
+    string Email,
+    string Password,
+    string? Phone = null,
+    string? District = null,
+    string? PreferredLanguage = "en");
+
 public sealed record ContractorRegisterResponse(
     bool Ok,
     bool RequiresOtp,

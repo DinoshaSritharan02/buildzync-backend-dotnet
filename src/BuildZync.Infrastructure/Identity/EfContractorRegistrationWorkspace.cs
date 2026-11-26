@@ -115,6 +115,16 @@ public sealed class EfContractorRegistrationWorkspace(BuildZyncDbContext dbConte
         }
     }
 
+    public async Task PersistPendingOwnerRegistrationAsync(
+        User user,
+        AuthChallenge challenge,
+        CancellationToken cancellationToken = default)
+    {
+        dbContext.Users.Add(user);
+        dbContext.Set<AuthChallenge>().Add(challenge);
+        await dbContext.SaveChangesAsync(cancellationToken);
+    }
+
     public Task AddChallengeAsync(AuthChallenge challenge, CancellationToken cancellationToken = default)
     {
         dbContext.Set<AuthChallenge>().Add(challenge);

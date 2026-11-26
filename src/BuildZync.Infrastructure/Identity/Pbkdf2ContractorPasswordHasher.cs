@@ -77,6 +77,7 @@ public sealed class DevLoggingOtpNotificationSink(
         {
             var label = kind switch
             {
+                OtpNotificationKind.OwnerRegistration => "Project Owner verification code",
                 OtpNotificationKind.PasswordRecovery => "Password recovery code",
                 OtpNotificationKind.AdminLoginMfa => "Admin MFA verification code",
                 _ => "Contractor verification code"
@@ -131,6 +132,10 @@ public sealed class DevLoggingOtpNotificationSink(
 
         var (subject, heading, intro) = kind switch
         {
+            OtpNotificationKind.OwnerRegistration => (
+                "BuildZync Account Verification Code",
+                "Verify Your BuildZync Owner Account",
+                "Use the 6-digit verification code below to activate your BuildZync Project Owner account:"),
             OtpNotificationKind.PasswordRecovery => (
                 "BuildZync Password Recovery Code",
                 "Reset Your BuildZync Password",

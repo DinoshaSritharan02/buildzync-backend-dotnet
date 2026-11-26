@@ -18,6 +18,7 @@ public interface IContractorPasswordHasher
 public enum OtpNotificationKind
 {
     ContractorRegistration,
+    OwnerRegistration,
     PasswordRecovery,
     AdminLoginMfa
 }
@@ -82,6 +83,11 @@ public interface IContractorRegistrationWorkspace
         AuthChallenge challenge,
         CancellationToken cancellationToken = default);
 
+    Task PersistPendingOwnerRegistrationAsync(
+        User user,
+        AuthChallenge challenge,
+        CancellationToken cancellationToken = default);
+
     Task AddChallengeAsync(AuthChallenge challenge, CancellationToken cancellationToken = default);
 
     Task RevokeActiveSessionsAsync(string userId, DateTimeOffset now, CancellationToken cancellationToken = default);
@@ -115,6 +121,15 @@ public sealed record ContractorRegisterCommand(
     string? BusinessRegNo,
     string? CidaGrade,
     string? HeadOfficeAddress,
+    DateTimeOffset Now);
+
+public sealed record OwnerRegisterCommand(
+    string FullName,
+    string Email,
+    string Password,
+    string? Phone,
+    string? District,
+    string? PreferredLanguage,
     DateTimeOffset Now);
 
 public enum ContractorRegistrationRejection
@@ -272,6 +287,78 @@ public sealed class ContractorRegistrationService(
         return new ContractorRegistrationOperationResult(true, ContractorRegistrationRejection.None, user, organisation);
     }
 
+    public async Task<ContractorRegistrationOperationResult> RegisterOwnerAsync(
+        OwnerRegisterCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(command);
+
+        var email = (command.Email ?? string.Empty).Trim().ToLowerInvariant();
+        var fullName = (command.FullName ?? string.Empty).Trim();
+        var phone = string.IsNullOrWhiteSpace(command.Phone) ? "Not provided" : command.Phone.Trim();
+        var district = string.IsNullOrWhiteSpace(command.District) ? null : command.District.Trim();
+        var locale = (command.PreferredLanguage ?? "en").Trim().ToLowerInvariant();
+        if (locale is not ("en" or "si" or "ta"))
+        {
+            locale = "en";
+        }
+
+        if (fullName.Length < 3 || !IsValidEmail(email))
+        {
+            return Reject(
+                ContractorRegistrationRejection.InvalidInput,
+                "Full name (minimum 3 characters) and a valid email address are required.");
+        }
+
+        if (string.IsNullOrWhiteSpace(command.Password) || command.Password.Trim().Length < 8)
+        {
+            return Reject(
+                ContractorRegistrationRejection.InvalidInput,
+                "Password must be at least 8 characters long.");
+        }
+
+        if (await workspace.EmailExistsAsync(email, cancellationToken))
+        {
+            return Reject(
+                ContractorRegistrationRejection.DuplicateEmail,
+                "An account with this email address is already registered.");
+        }
+
+        var otpCode = GenerateOtpCode();
+        var user = new User
+        {
+            Id = "usr_" + Guid.NewGuid().ToString("N"),
+            FullName = fullName,
+            Email = email,
+            Phone = phone.Length > 32 ? phone[..32] : phone,
+            PasswordHash = passwordHasher.HashPassword(command.Password),
+            MustChangePassword = false,
+            AccountCategory = AccountCategories.ProjectOwner,
+            AccountState = AccountStates.Pending,
+            Address = district,
+            PreferredLocale = locale,
+            RegisteredAt = command.Now,
+            TokenVersion = 1,
+            FailedLoginAttempts = 0
+        };
+
+        var challenge = new AuthChallenge
+        {
+            Id = "chl_" + Guid.NewGuid().ToString("N"),
+            UserId = user.Id,
+            Purpose = RegistrationOtpPurpose,
+            SecretHash = SecretDigest.Sha256Hex(otpCode),
+            AttemptCount = 0,
+            ExpiresAt = command.Now.Add(OtpLifetime),
+            CreatedAt = command.Now
+        };
+
+        await workspace.PersistPendingOwnerRegistrationAsync(user, challenge, cancellationToken);
+        await otpSink.DeliverChallengeAsync(user.Email, user.FullName, otpCode, OtpNotificationKind.OwnerRegistration, challenge.ExpiresAt, cancellationToken);
+
+        return new ContractorRegistrationOperationResult(true, ContractorRegistrationRejection.None, user, null);
+    }
+
     public async Task<bool> ResendOtpAsync(
         string rawEmail,
         DateTimeOffset now,
@@ -285,7 +372,7 @@ public sealed class ContractorRegistrationService(
 
         var user = await workspace.FindUserByEmailAsync(email, cancellationToken);
         if (user is null
-            || user.AccountCategory != AccountCategories.ContractorPm
+            || user.AccountCategory is not (AccountCategories.ContractorPm or AccountCategories.ProjectOwner)
             || user.AccountState != AccountStates.Pending)
         {
             // Non-enumerating acceptance for unknown or non-pending emails
@@ -312,7 +399,10 @@ public sealed class ContractorRegistrationService(
 
         await workspace.AddChallengeAsync(fresh, cancellationToken);
         await workspace.SaveChangesAsync(cancellationToken);
-        await otpSink.DeliverChallengeAsync(user.Email, user.FullName, otpCode, OtpNotificationKind.ContractorRegistration, fresh.ExpiresAt, cancellationToken);
+        var kind = user.AccountCategory == AccountCategories.ProjectOwner
+            ? OtpNotificationKind.OwnerRegistration
+            : OtpNotificationKind.ContractorRegistration;
+        await otpSink.DeliverChallengeAsync(user.Email, user.FullName, otpCode, kind, fresh.ExpiresAt, cancellationToken);
         return true;
     }
 
@@ -330,7 +420,7 @@ public sealed class ContractorRegistrationService(
         }
 
         var user = await workspace.FindUserByEmailAsync(email, cancellationToken);
-        if (user is null || user.AccountCategory != AccountCategories.ContractorPm)
+        if (user is null || user.AccountCategory is not (AccountCategories.ContractorPm or AccountCategories.ProjectOwner))
         {
             return Reject(ContractorRegistrationRejection.InvalidOtp, "Invalid verification code or account.");
         }

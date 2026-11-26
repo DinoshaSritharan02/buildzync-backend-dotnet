@@ -86,6 +86,23 @@ public static class ContractorAuthEndpoints
             .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
             .RequireCors("BuildZyncSessionBrowser");
 
+        auth.MapPost("/owner/register", RegisterOwner)
+            .AllowAnonymous()
+            .WithName("RegisterOwnerAccount")
+            .WithSummary("Register a Project Owner account with 6-digit email OTP verification")
+            .Produces<ContractorRegisterResponse>(StatusCodes.Status201Created)
+            .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
+            .Produces<ApiProblem>(StatusCodes.Status409Conflict)
+            .RequireCors("BuildZyncSessionBrowser");
+
+        auth.MapPost("/owner/resend-otp", ResendContractorOtp)
+            .AllowAnonymous()
+            .WithName("ResendOwnerRegistrationOtp")
+            .WithSummary("Re-issue a 6-digit verification OTP for a pending Project Owner registration")
+            .Produces<ContractorResendOtpResponse>(StatusCodes.Status200OK)
+            .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
+            .RequireCors("BuildZyncSessionBrowser");
+
         auth.MapPost("/mfa/verify", VerifyOtpOrAdminMfa)
             .AllowAnonymous()
             .WithName("VerifyOtpOrAdminMfa")
@@ -338,6 +355,52 @@ public static class ContractorAuthEndpoints
                 VerificationRequired: true));
     }
 
+    private static async Task<IResult> RegisterOwner(
+        HttpContext context,
+        OwnerRegisterRequest? request,
+        ContractorRegistrationService service,
+        CancellationToken cancellationToken)
+    {
+        SessionEndpoints.NoStore(context.Response);
+        if (request is null)
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Invalid request", "Owner registration payload is required.");
+        }
+
+        var result = await service.RegisterOwnerAsync(
+            new OwnerRegisterCommand(
+                request.FullName,
+                request.Email,
+                request.Password,
+                request.Phone,
+                request.District,
+                request.PreferredLanguage,
+                DateTimeOffset.UtcNow),
+            cancellationToken);
+
+        if (!result.Success)
+        {
+            var status = result.Rejection == ContractorRegistrationRejection.DuplicateEmail
+                ? StatusCodes.Status409Conflict
+                : StatusCodes.Status400BadRequest;
+
+            return SessionEndpoints.Problem(
+                status,
+                "Owner registration rejected",
+                result.ErrorMessage ?? "Registration failed.");
+        }
+
+        return Results.Created(
+            $"/v1/auth/owner/{result.User!.Id}",
+            new ContractorRegisterResponse(
+                Ok: true,
+                RequiresOtp: true,
+                Email: result.User.Email,
+                UserId: result.User.Id,
+                OrganisationId: null,
+                VerificationRequired: true));
+    }
+
     private static async Task<IResult> ResendContractorOtp(
         HttpContext context,
         ContractorResendOtpRequest? request,
@@ -443,7 +506,7 @@ public static class ContractorAuthEndpoints
                 AccessToken: created.AccessToken));
         }
 
-        // Branch 2: Contractor Email OTP Verification
+        // Branch 2: Contractor or Project Owner Email OTP Verification
         var result = await service.VerifyOtpAsync(
             request.Email ?? string.Empty,
             request.Code ?? string.Empty,
@@ -452,6 +515,22 @@ public static class ContractorAuthEndpoints
         if (!result.Success || result.User is null)
         {
             return MapOperationFailure(result);
+        }
+
+        if (string.Equals(result.User.AccountCategory, AccountCategories.ProjectOwner, StringComparison.Ordinal)
+            && !string.Equals(request.ClientPlatform, "AngularContractor", StringComparison.Ordinal))
+        {
+            var mobileResult = await TryIssueMobileOwnerSessionAsync(
+                result.User,
+                request.ClientPlatform ?? "FlutterOwner",
+                "OwnerRegistrationOtp",
+                services,
+                failClosedOnDisabledGate: false,
+                cancellationToken);
+            if (mobileResult is not null)
+            {
+                return mobileResult;
+            }
         }
 
         return await IssueActivatedOrFailOpenSignInAsync(
@@ -525,45 +604,13 @@ public static class ContractorAuthEndpoints
         if (string.Equals(result.User!.AccountCategory, AccountCategories.ProjectOwner, StringComparison.Ordinal)
             && !string.Equals(request.ClientPlatform, "AngularContractor", StringComparison.Ordinal))
         {
-            var gate = services.GetService<ISessionIssuanceGate>() ?? new ProductionSessionIssuanceGate();
-            var sessionSvc = services.GetService<ITrustedSessionCreationService>();
-            var issuer = services.GetService<BuildZyncAccessTokenIssuer>();
-            if (!gate.IsIssuanceApproved || sessionSvc is null || issuer is null)
-            {
-                return SessionEndpoints.Problem(
-                    StatusCodes.Status503ServiceUnavailable,
-                    "Session issuance unavailable",
-                    "Session issuance is not enabled on this host.");
-            }
-
-            var created = await sessionSvc.CreateSessionAsync(
-                new TrustedSessionCreationCommand(
-                    result.User.Id,
-                    request.ClientPlatform ?? "FlutterOwner",
-                    DateTimeOffset.UtcNow,
-                    ServerVerifiedMfaAt: null,
-                    ClientLabel: "OwnerMobileSignIn"),
-                cancellationToken);
-
-            if (!created.Success || string.IsNullOrWhiteSpace(created.AccessToken))
-            {
-                return SessionEndpoints.Problem(
-                    StatusCodes.Status503ServiceUnavailable,
-                    "Session issuance failed",
-                    created.Reason ?? "Unable to establish authenticated session.");
-            }
-
-            return Results.Ok(new MobileOwnerSessionResponse(
-                UserId: result.User.Id,
-                Email: result.User.Email,
-                FullName: result.User.FullName,
-                PhoneNumber: result.User.Phone,
-                District: result.User.Address,
-                PreferredLanguage: result.User.PreferredLocale,
-                AccessToken: created.AccessToken,
-                RefreshToken: created.RawRefreshToken ?? string.Empty,
-                ExpiresAt: created.IdleExpiresAt ?? DateTimeOffset.UtcNow.AddMinutes(15),
-                UserCategory: "OWNER"));
+            return (await TryIssueMobileOwnerSessionAsync(
+                result.User,
+                request.ClientPlatform ?? "FlutterOwner",
+                "OwnerMobileSignIn",
+                services,
+                failClosedOnDisabledGate: true,
+                cancellationToken))!;
         }
 
         return await IssueActivatedOrFailOpenSignInAsync(
@@ -577,6 +624,57 @@ public static class ContractorAuthEndpoints
             failClosedOnDisabledGate: true,
             activated: true,
             cancellationToken);
+    }
+
+    private static async Task<IResult?> TryIssueMobileOwnerSessionAsync(
+        User user,
+        string clientPlatform,
+        string clientLabel,
+        IServiceProvider services,
+        bool failClosedOnDisabledGate,
+        CancellationToken cancellationToken)
+    {
+        var gate = services.GetService<ISessionIssuanceGate>() ?? new ProductionSessionIssuanceGate();
+        var sessionSvc = services.GetService<ITrustedSessionCreationService>();
+        var issuer = services.GetService<BuildZyncAccessTokenIssuer>();
+        if (!gate.IsIssuanceApproved || sessionSvc is null || issuer is null)
+        {
+            return failClosedOnDisabledGate
+                ? SessionEndpoints.Problem(
+                    StatusCodes.Status503ServiceUnavailable,
+                    "Session issuance unavailable",
+                    "Session issuance is not enabled on this host.")
+                : null;
+        }
+
+        var created = await sessionSvc.CreateSessionAsync(
+            new TrustedSessionCreationCommand(
+                user.Id,
+                clientPlatform,
+                DateTimeOffset.UtcNow,
+                ServerVerifiedMfaAt: null,
+                ClientLabel: clientLabel),
+            cancellationToken);
+
+        if (!created.Success || string.IsNullOrWhiteSpace(created.AccessToken))
+        {
+            return SessionEndpoints.Problem(
+                StatusCodes.Status503ServiceUnavailable,
+                "Session issuance failed",
+                created.Reason ?? "Unable to establish authenticated session.");
+        }
+
+        return Results.Ok(new MobileOwnerSessionResponse(
+            UserId: user.Id,
+            Email: user.Email,
+            FullName: user.FullName,
+            PhoneNumber: user.Phone,
+            District: user.Address,
+            PreferredLanguage: user.PreferredLocale,
+            AccessToken: created.AccessToken,
+            RefreshToken: created.RawRefreshToken ?? string.Empty,
+            ExpiresAt: created.IdleExpiresAt ?? DateTimeOffset.UtcNow.AddMinutes(15),
+            UserCategory: "OWNER"));
     }
 
     private static async Task<IResult> StartPasswordRecovery(
