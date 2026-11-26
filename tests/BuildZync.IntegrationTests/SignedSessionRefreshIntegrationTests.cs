@@ -401,22 +401,27 @@ public sealed class SignedSessionRefreshIntegrationTests
             UserTokenVersion = 1
         });
 
-        var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
-            .UseInMemoryDatabase("SignedConcurrentRefreshTest_" + Guid.NewGuid().ToString("N"))
+        // Concurrent refresh must use per-request DbContext instances (EF is not thread-safe).
+        // Share one InMemory database name so both requests see the seeded user.
+        var databaseName = "SignedConcurrentRefreshTest_" + Guid.NewGuid().ToString("N");
+        var seedOptions = new DbContextOptionsBuilder<BuildZyncDbContext>()
+            .UseInMemoryDatabase(databaseName)
             .Options;
-        await using var db = new BuildZyncDbContext(options);
-        db.Users.Add(new User
+        await using (var seedDb = new BuildZyncDbContext(seedOptions))
         {
-            Id = userId,
-            FullName = "Race Test User",
-            Email = "race@buildzync.test",
-            Phone = "+94771234569",
-            AccountCategory = AccountCategories.ProjectOwner,
-            AccountState = AccountStates.Active,
-            TokenVersion = 1,
-            RegisteredAt = now.AddDays(-10)
-        });
-        await db.SaveChangesAsync();
+            seedDb.Users.Add(new User
+            {
+                Id = userId,
+                FullName = "Race Test User",
+                Email = "race@buildzync.test",
+                Phone = "+94771234569",
+                AccountCategory = AccountCategories.ProjectOwner,
+                AccountState = AccountStates.Active,
+                TokenVersion = 1,
+                RegisteredAt = now.AddDays(-10)
+            });
+            await seedDb.SaveChangesAsync();
+        }
 
         await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
@@ -425,8 +430,25 @@ public sealed class SignedSessionRefreshIntegrationTests
             builder.ConfigureLogging(logging => logging.ClearProviders());
             builder.ConfigureTestServices(services =>
             {
-                services.RemoveAll<BuildZyncDbContext>();
-                services.AddSingleton(db);
+                // Replace the host Npgsql DbContext with scoped InMemory contexts (shared DB name).
+                foreach (var descriptor in services
+                             .Where(d =>
+                                 d.ServiceType == typeof(BuildZyncDbContext) ||
+                                 d.ServiceType == typeof(DbContextOptions<BuildZyncDbContext>) ||
+                                 (d.ServiceType.IsGenericType &&
+                                  d.ServiceType.GetGenericTypeDefinition().FullName ==
+                                  "Microsoft.EntityFrameworkCore.DbContextOptions`1" &&
+                                  d.ServiceType.GenericTypeArguments[0] == typeof(BuildZyncDbContext)) ||
+                                 d.ServiceType.FullName?.Contains("BuildZyncDbContext", StringComparison.Ordinal) == true)
+                             .ToList())
+                {
+                    services.Remove(descriptor);
+                }
+
+                services.AddDbContext<BuildZyncDbContext>(
+                    options => options.UseInMemoryDatabase(databaseName),
+                    contextLifetime: ServiceLifetime.Scoped,
+                    optionsLifetime: ServiceLifetime.Singleton);
                 services.RemoveAll<IRefreshSessionWorkspace>();
                 services.AddSingleton<IRefreshSessionWorkspace>(workspace);
                 services.RemoveAll<ISessionIssuanceGate>();

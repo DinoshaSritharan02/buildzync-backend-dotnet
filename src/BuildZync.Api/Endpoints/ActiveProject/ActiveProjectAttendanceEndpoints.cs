@@ -42,6 +42,13 @@ public static class ActiveProjectAttendanceEndpoints
             .WithTags("ActiveProject")
             .WithSummary("Supervisor morning check-in (Day shift present) for one workforce member.");
 
+        app.MapPost(
+                "/v1/contractor/projects/{projectId:guid}/attendance/muster/verify",
+                VerifyMuster)
+            .WithName("VerifyAttendanceMuster")
+            .WithTags("ActiveProject")
+            .WithSummary("PM verifies present headcount for a muster date (no photo purge invent).");
+
         return app;
     }
 
@@ -193,6 +200,44 @@ public static class ActiveProjectAttendanceEndpoints
             dtos.Add(await ToDto(workspace, row, cancellationToken));
 
         return Results.Ok(dtos);
+    }
+
+    private static async Task<IResult> VerifyMuster(
+        Guid projectId,
+        AttendanceMusterVerifyRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+            httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may verify muster present counts.");
+
+        if (request is null)
+            return BadRequest("date is required.");
+
+        var snapshot = await gate.Client!.GetSnapshotAsync(projectId, gate.Actor, cancellationToken);
+        if (snapshot is null)
+            return Results.NotFound();
+
+        var workspace = services.GetService<IAttendanceWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var rows = await workspace.ListAttendanceAsync(
+            projectId, request.Date, gate.Actor, cancellationToken);
+        var present = AttendanceService.CountPresent(projectId, request.Date, rows);
+
+        return Results.Ok(new AttendanceMusterVerifyReceiptDto(
+            projectId,
+            request.Date,
+            present,
+            rows.Count));
     }
 
     private static async Task<AttendanceRecordDto> ToDto(

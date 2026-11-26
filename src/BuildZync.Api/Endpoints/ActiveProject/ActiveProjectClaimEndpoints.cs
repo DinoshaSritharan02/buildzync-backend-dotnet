@@ -1,5 +1,6 @@
 using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.Finance;
+using BuildZync.Contracts.Common;
 using BuildZync.Contracts.Modules.Finance;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.Finance;
@@ -75,6 +76,13 @@ public static class ActiveProjectClaimEndpoints
             .WithName("BeginClaimOwnerReview")
             .WithTags("ActiveProject")
             .WithSummary("Owner marks a Submitted claim as OwnerReview (idempotent if already reviewing).");
+
+        app.MapGet(
+                "/v1/owner/projects/{projectId:guid}/finance/summary",
+                GetOwnerFinanceSummary)
+            .WithName("GetOwnerFinanceSummary")
+            .WithTags("ActiveProject")
+            .WithSummary("Owner finance totals from baseline contract + unique adjustments + claims.");
 
         return app;
     }
@@ -438,6 +446,45 @@ public static class ActiveProjectClaimEndpoints
             return (null, null, null, Results.NotFound());
 
         return (gate.Actor, claim, workspace, null);
+    }
+
+    private static async Task<IResult> GetOwnerFinanceSummary(
+        Guid projectId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+            httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ProjectOwner)
+            return Forbidden("Only the Project Owner may load finance summary.");
+
+        var snapshot = await gate.Client!.GetSnapshotAsync(projectId, gate.Actor, cancellationToken);
+        if (snapshot is null)
+            return Results.NotFound();
+
+        var claims = services.GetService<IClaimWorkspace>();
+        var variations = services.GetService<IVariationWorkspace>();
+        if (claims is null || variations is null)
+            return Unavailable();
+
+        var claimRows = await claims.ListAsync(projectId, gate.Actor, cancellationToken);
+        var ownerClaims = claimRows
+            .Where(c => c.Status is not ClaimStatus.Draft)
+            .ToList();
+        var adjustments = await variations.ListAdjustmentsAsync(projectId, cancellationToken);
+
+        return Results.Ok(new OwnerFinanceSummaryDto(
+            projectId,
+            snapshot.ContractValue ?? MoneyAmountDto.Lkr(0),
+            adjustments.Sum(a => a.AmountMinorUnits),
+            ownerClaims.Sum(c => c.TotalClaimedMinorUnits),
+            ownerClaims.Count,
+            adjustments.Count));
     }
 
     private static async Task<(ActorContext? Actor, IResult? Error)> ResolveAssigned(

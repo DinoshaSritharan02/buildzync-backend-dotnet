@@ -12,6 +12,9 @@ public static class SyntheticAdminFixture
     public static readonly Guid SeedAnnouncementId =
         Guid.Parse("b7777777-7777-4777-8777-777777777771");
 
+    public static readonly Guid SeedActiveAnnouncementId =
+        Guid.Parse("b8888888-8888-4888-8888-888888888881");
+
     public static readonly Guid SeedSettingId =
         Guid.Parse("c7777777-7777-4777-8777-777777777771");
 
@@ -124,6 +127,23 @@ public static class SyntheticAdminFixture
             ValidatedAt: null,
             PublishedByUserId: null,
             PublishedAt: null,
+            ModeratedByUserId: null,
+            ModeratedAt: null,
+            ModerationReason: null),
+        new(
+            SeedActiveAnnouncementId,
+            "Active site notice",
+            "Monsoon advisory: check scaffolding before work starts.",
+            AnnouncementAudienceScope.AllEligibleUsers,
+            AnnouncementStatus.Published,
+            PayloadVersion: 1,
+            IsPayloadImmutable: true,
+            SyntheticFixtureIds.AdminUserId,
+            SeedCreatedAt,
+            ValidatedByUserId: SyntheticFixtureIds.AdminUserId,
+            ValidatedAt: SeedCreatedAt.AddHours(1),
+            PublishedByUserId: SyntheticFixtureIds.AdminUserId,
+            PublishedAt: SeedCreatedAt.AddHours(2),
             ModeratedByUserId: null,
             ModeratedAt: null,
             ModerationReason: null)

@@ -25,6 +25,13 @@ public static class ActiveProjectDailyReportEndpoints
             .WithTags("ActiveProject")
             .WithSummary("Get daily report for a calendar date with role filtering.");
 
+        app.MapGet(
+                "/v1/projects/{projectId:guid}/daily-reports/{reportId:guid}",
+                GetDailyReportById)
+            .WithName("GetDailyReportById")
+            .WithTags("ActiveProject")
+            .WithSummary("Get one daily report by id with role filtering.");
+
         app.MapPost(
                 "/v1/supervisor/projects/{projectId:guid}/daily-reports/drafts",
                 CreateDailyReportDraft)
@@ -140,6 +147,36 @@ public static class ActiveProjectDailyReportEndpoints
             return Unavailable();
 
         var report = await workspace.GetByDateAsync(projectId, reportDate, gate.Actor!, cancellationToken);
+        if (report is null)
+            return Results.NotFound();
+
+        var projected = ProjectReports(gate.Actor!, [report], ownerPolicy);
+        return projected.Count == 0 ? Results.NotFound() : Results.Ok(projected[0]);
+    }
+
+    private static async Task<IResult> GetDailyReportById(
+        Guid projectId,
+        Guid reportId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        OwnerPublishedProjectionPolicy ownerPolicy,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+            httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        var snapshot = await gate.Client!.GetSnapshotAsync(projectId, gate.Actor!, cancellationToken);
+        if (snapshot is null)
+            return Results.NotFound();
+
+        var workspace = services.GetService<IDailyReportWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var report = await workspace.GetByIdAsync(projectId, reportId, gate.Actor!, cancellationToken);
         if (report is null)
             return Results.NotFound();
 

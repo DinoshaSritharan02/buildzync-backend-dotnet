@@ -70,6 +70,20 @@ public static class ActiveProjectVariationEndpoints
             .WithTags("ActiveProject")
             .WithSummary("PM applies an Owner-approved variation to the contract baseline once.");
 
+        app.MapGet(
+                "/v1/projects/{projectId:guid}/variations/{variationId:guid}/breakdown",
+                GetVariationBreakdown)
+            .WithName("GetVariationBreakdown")
+            .WithTags("ActiveProject")
+            .WithSummary("Itemised material and labour breakdown backing variation valuation.");
+
+        app.MapGet(
+                "/v1/contractor/projects/{projectId:guid}/contract-adjustments",
+                ListContractAdjustments)
+            .WithName("ListContractAdjustments")
+            .WithTags("ActiveProject")
+            .WithSummary("PM lists append-only contract baseline adjustments for the project.");
+
         return app;
     }
 
@@ -306,6 +320,68 @@ public static class ActiveProjectVariationEndpoints
             MoneyAmountDto.Lkr(applied.Value.PreviousContractValueMinorUnits),
             MoneyAmountDto.Lkr(applied.Value.NewContractValueMinorUnits),
             applied.Value.Variation.RowVersion));
+    }
+
+    private static async Task<IResult> GetVariationBreakdown(
+        Guid projectId,
+        Guid variationId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var ctx = await ResolveVariation(
+            httpContext, actorFactory, services, projectId, variationId, cancellationToken);
+        if (ctx.Error is not null)
+            return ctx.Error;
+
+        var variation = ctx.Variation!;
+        return Results.Ok(new VariationBreakdownDto(
+            variation.Id,
+            variation.ProjectId,
+            variation.RequestCode,
+            variation.CostImpactMinorUnits,
+            variation.TimeImpactDays,
+            variation.Lines.Select(l => new VariationBreakdownLineDto(
+                l.Id,
+                l.LineCode,
+                l.ItemDescription,
+                l.Qty,
+                l.Unit,
+                l.UnitRateMinorUnits,
+                l.AmountMinorUnits)).ToList()));
+    }
+
+    private static async Task<IResult> ListContractAdjustments(
+        Guid projectId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may list contract adjustments.");
+
+        var workspace = services.GetService<IVariationWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var items = await workspace.ListAdjustmentsAsync(projectId, cancellationToken);
+        var payload = items.Select(a => new ContractAdjustmentDto(
+            a.Id,
+            a.ProjectId,
+            a.AgreementId,
+            a.SourceType.ToString(),
+            a.SourceId,
+            a.AmountMinorUnits,
+            a.PostedByUserId,
+            a.ApprovedByOwnerUserId,
+            a.PostedAt)).ToList();
+        return Results.Ok(payload);
     }
 
     private static async Task<(

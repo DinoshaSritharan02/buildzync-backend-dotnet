@@ -30,6 +30,11 @@ public static class AdminGovernanceOperationalEndpoints
             .WithTags("AdminGovernance")
             .WithSummary("Admin user directory (account status separate from verification).");
 
+        app.MapGet("/v1/admin/users/{userId:guid}", GetUser)
+            .WithName("GetAdminUser")
+            .WithTags("AdminGovernance")
+            .WithSummary("Admin loads one user directory row (account status separate from verification).");
+
         app.MapPost("/v1/admin/users/{userId:guid}/suspend", SuspendUser)
             .WithName("SuspendAdminUser")
             .WithTags("AdminGovernance")
@@ -44,6 +49,11 @@ public static class AdminGovernanceOperationalEndpoints
             .WithName("ListAdminOrganisations")
             .WithTags("AdminGovernance")
             .WithSummary("Admin organisation directory (account status separate from verification).");
+
+        app.MapGet("/v1/admin/organisations/{organisationId:guid}", GetOrganisation)
+            .WithName("GetAdminOrganisation")
+            .WithTags("AdminGovernance")
+            .WithSummary("Admin loads one organisation directory row.");
 
         app.MapPost("/v1/admin/organisations/{organisationId:guid}/suspend", SuspendOrganisation)
             .WithName("SuspendAdminOrganisation")
@@ -138,6 +148,11 @@ public static class AdminGovernanceOperationalEndpoints
             .WithTags("AdminGovernance")
             .WithSummary("Immutable Admin audit history (append-only).");
 
+        app.MapGet("/v1/admin/audit/{eventId:guid}", GetAuditEvent)
+            .WithName("GetAdminAuditEvent")
+            .WithTags("AdminGovernance")
+            .WithSummary("Load one immutable Admin audit event by id (metadata only).");
+
         return app;
     }
 
@@ -199,6 +214,24 @@ public static class AdminGovernanceOperationalEndpoints
         var users = await gate.Workspace!.ListUsersAsync(cancellationToken);
         var payload = users.Select(u => userOrgPolicy.ProjectUser(gate.Actor!, u)).ToList();
         return Results.Ok(payload);
+    }
+
+    private static async Task<IResult> GetUser(
+        Guid userId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        AdminUserOrgProjectionPolicy userOrgPolicy,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        var user = await gate.Workspace!.GetUserAsync(userId, cancellationToken);
+        return user is null
+            ? Results.NotFound()
+            : Results.Ok(userOrgPolicy.ProjectUser(gate.Actor!, user));
     }
 
     private static async Task<IResult> SuspendUser(
@@ -287,6 +320,24 @@ public static class AdminGovernanceOperationalEndpoints
         var orgs = await gate.Workspace!.ListOrganisationsAsync(cancellationToken);
         var payload = orgs.Select(o => userOrgPolicy.ProjectOrganisation(gate.Actor!, o)).ToList();
         return Results.Ok(payload);
+    }
+
+    private static async Task<IResult> GetOrganisation(
+        Guid organisationId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        AdminUserOrgProjectionPolicy userOrgPolicy,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        var org = await gate.Workspace!.GetOrganisationAsync(organisationId, cancellationToken);
+        return org is null
+            ? Results.NotFound()
+            : Results.Ok(userOrgPolicy.ProjectOrganisation(gate.Actor!, org));
     }
 
     private static async Task<IResult> SuspendOrganisation(
@@ -864,5 +915,34 @@ public static class AdminGovernanceOperationalEndpoints
             return AdminGovernanceHttp.DomainFailure(viewed.Error!);
 
         return Results.Ok(announcementPolicy.ProjectAuditHistory(gate.Actor!, viewed.Value!));
+    }
+
+    private static async Task<IResult> GetAuditEvent(
+        Guid eventId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        AdminAnnouncementProjectionPolicy announcementPolicy,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        var stored = await gate.Workspace!.ListAuditAsync(subjectId: null, category: null, cancellationToken);
+        var match = stored.FirstOrDefault(e => e.Id == eventId);
+        if (match is null)
+            return Results.NotFound();
+
+        var viewed = AdminAuditViewService.ListImmutableHistory(
+            gate.Actor!,
+            [match],
+            subjectId: null,
+            category: null);
+        if (!viewed.IsSuccess)
+            return AdminGovernanceHttp.DomainFailure(viewed.Error!);
+
+        var projected = announcementPolicy.ProjectAuditHistory(gate.Actor!, viewed.Value!);
+        return projected.Count == 0 ? Results.NotFound() : Results.Ok(projected[0]);
     }
 }

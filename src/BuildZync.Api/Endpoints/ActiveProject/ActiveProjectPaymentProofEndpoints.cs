@@ -50,6 +50,27 @@ public static class ActiveProjectPaymentProofEndpoints
             .WithTags("ActiveProject")
             .WithSummary("PM reconciles claim after verified receipts+allocations cover total (proof alone never reconciles).");
 
+        app.MapGet(
+                "/v1/contractor/projects/{projectId:guid}/claims/{claimId:guid}/payment-allocations",
+                ListPaymentAllocations)
+            .WithName("ListClaimPaymentAllocations")
+            .WithTags("ActiveProject")
+            .WithSummary("PM lists verified remittance allocations against a claim.");
+
+        app.MapGet(
+                "/v1/contractor/projects/{projectId:guid}/payment-events",
+                ListContractorPaymentEvents)
+            .WithName("ListContractorPaymentEvents")
+            .WithTags("ActiveProject")
+            .WithSummary("PM lists project remittance proofs, allocations, and payment events.");
+
+        app.MapGet(
+                "/v1/owner/projects/{projectId:guid}/payment-events",
+                ListOwnerPaymentEvents)
+            .WithName("ListOwnerPaymentEvents")
+            .WithTags("ActiveProject")
+            .WithSummary("Owner lists external payment proofs and Contractor verification status.");
+
         return app;
     }
 
@@ -283,6 +304,123 @@ public static class ActiveProjectPaymentProofEndpoints
         proofs.SaveReconcile(result.Claim, result.Event, result.Records);
         claims.Save(result.Claim);
         return Results.Ok(claimProjection.ToSummary(result.Claim));
+    }
+
+    private static async Task<IResult> ListPaymentAllocations(
+        Guid projectId,
+        Guid claimId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may list claim payment allocations.");
+
+        var claims = services.GetService<IClaimWorkspace>();
+        var proofs = services.GetService<IPaymentProofWorkspace>();
+        if (claims is null || proofs is null)
+            return Unavailable();
+
+        var claim = await claims.GetAsync(projectId, claimId, gate.Actor, cancellationToken);
+        if (claim is null)
+            return Results.NotFound();
+
+        var allocations = await proofs.ListAllocationsForClaimAsync(claimId, cancellationToken);
+        var payload = allocations.Select(a => new PaymentAllocationDto(
+            a.Id,
+            a.PaymentEventId,
+            a.ClaimId,
+            a.AllocatedAmountMinorUnits,
+            a.AllocatedByUserId,
+            a.CreatedAt)).ToList();
+        return Results.Ok(payload);
+    }
+
+    private static async Task<IResult> ListContractorPaymentEvents(
+        Guid projectId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        PaymentProofProjectionPolicy projection,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may list project payment events.");
+
+        var claims = services.GetService<IClaimWorkspace>();
+        var proofs = services.GetService<IPaymentProofWorkspace>();
+        if (claims is null || proofs is null)
+            return Unavailable();
+
+        var claimRows = await claims.ListAsync(projectId, gate.Actor, cancellationToken);
+        var proofDtos = new List<PaymentProofSummaryDto>();
+        var allocationDtos = new List<PaymentAllocationDto>();
+        foreach (var claim in claimRows)
+        {
+            var rows = await proofs.ListForClaimAsync(projectId, claim.Id, gate.Actor, cancellationToken);
+            proofDtos.AddRange(rows.Select(projection.Project));
+
+            var allocations = await proofs.ListAllocationsForClaimAsync(claim.Id, cancellationToken);
+            allocationDtos.AddRange(allocations.Select(a => new PaymentAllocationDto(
+                a.Id,
+                a.PaymentEventId,
+                a.ClaimId,
+                a.AllocatedAmountMinorUnits,
+                a.AllocatedByUserId,
+                a.CreatedAt)));
+        }
+
+        var events = await proofs.ListEventsForProjectAsync(projectId, cancellationToken);
+        var eventDtos = events.Select(e => new ExternalPaymentEventDto(
+            e.Id,
+            e.ProjectId,
+            e.ClaimId,
+            e.PaymentRecordId,
+            e.EventType.ToString(),
+            e.AmountMinorUnits,
+            e.OccurredAt)).ToList();
+
+        return Results.Ok(new ProjectPaymentEventsDto(proofDtos, allocationDtos, eventDtos));
+    }
+
+    private static async Task<IResult> ListOwnerPaymentEvents(
+        Guid projectId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        PaymentProofProjectionPolicy projection,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ProjectOwner)
+            return Forbidden("Only the Project Owner may list Owner payment events.");
+
+        var claims = services.GetService<IClaimWorkspace>();
+        var proofs = services.GetService<IPaymentProofWorkspace>();
+        if (claims is null || proofs is null)
+            return Unavailable();
+
+        var claimRows = await claims.ListAsync(projectId, gate.Actor, cancellationToken);
+        var payload = new List<PaymentProofSummaryDto>();
+        foreach (var claim in claimRows.Where(c => c.Status is not ClaimStatus.Draft))
+        {
+            var rows = await proofs.ListForClaimAsync(projectId, claim.Id, gate.Actor, cancellationToken);
+            payload.AddRange(rows.Select(projection.Project));
+        }
+
+        return Results.Ok(payload);
     }
 
     private static async Task<(ActorContext? Actor, IResult? Error)> ResolveAssigned(

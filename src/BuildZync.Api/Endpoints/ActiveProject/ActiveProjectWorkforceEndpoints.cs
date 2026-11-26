@@ -59,6 +59,13 @@ public static class ActiveProjectWorkforceEndpoints
             .WithTags("ActiveProject")
             .WithSummary("PM lists machinery hire rows for the project (firm-private rates).");
 
+        app.MapGet(
+                "/v1/contractor/projects/{projectId:guid}/machinery-rentals/{rentalId:guid}",
+                GetMachinery)
+            .WithName("GetMachineryRental")
+            .WithTags("ActiveProject")
+            .WithSummary("PM loads one machinery hire row (firm-private rates).");
+
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/machinery-rentals/{rentalId:guid}/demobilise",
                 DemobiliseMachinery)
@@ -360,6 +367,38 @@ public static class ActiveProjectWorkforceEndpoints
 
         var rentals = await workspace.ListMachineryAsync(projectId, orgId, cancellationToken);
         return Results.Ok(rentals.Select(ToMachineryDto).ToList());
+    }
+
+    private static async Task<IResult> GetMachinery(
+        Guid projectId,
+        Guid rentalId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+            httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may load machinery rentals.");
+
+        if (gate.Actor.OrganisationId is not Guid orgId)
+            return Forbidden("PM organisation scope is required.");
+
+        var snapshot = await gate.Client!.GetSnapshotAsync(projectId, gate.Actor, cancellationToken);
+        if (snapshot is null)
+            return Results.NotFound();
+
+        var workspace = services.GetService<IAttendanceWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var rentals = await workspace.ListMachineryAsync(projectId, orgId, cancellationToken);
+        var rental = rentals.FirstOrDefault(r => r.Id == rentalId);
+        return rental is null ? Results.NotFound() : Results.Ok(ToMachineryDto(rental));
     }
 
     private static async Task<IResult> DemobiliseMachinery(
