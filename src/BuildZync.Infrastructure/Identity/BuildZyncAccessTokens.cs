@@ -65,14 +65,14 @@ public sealed record IssuedBuildZyncAccessToken(string Value, DateTimeOffset Exp
 /// contract, deployment-key, API and integration review. Its signer is still independently
 /// testable with ephemeral keys in the integration test assembly.
 /// </summary>
-public sealed class BuildZyncAccessTokenIssuer(
+public class BuildZyncAccessTokenIssuer(
     string issuer,
     IBuildZyncSigningKeyProvider signingKeyProvider,
     ISessionIssuanceGate? issuanceGate = null)
 {
     private readonly ISessionIssuanceGate _issuanceGate = issuanceGate ?? new ProductionSessionIssuanceGate();
 
-    public IssuedBuildZyncAccessToken Issue(TrustedSessionIdentity identity, DateTimeOffset now)
+    public virtual IssuedBuildZyncAccessToken Issue(TrustedSessionIdentity identity, DateTimeOffset now)
     {
         if (!_issuanceGate.IsIssuanceApproved)
         {

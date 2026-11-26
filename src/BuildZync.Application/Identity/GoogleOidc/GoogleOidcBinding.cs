@@ -57,7 +57,9 @@ public sealed record LinkedGoogleAccount(
     string Email,
     string AccountCategory,
     string AccountState,
-    string? OrganisationVerificationState);
+    string? OrganisationVerificationState,
+    string? FullName = null,
+    string? OrganisationId = null);
 
 public interface IGoogleIdentityDirectory
 {
@@ -196,7 +198,10 @@ public sealed record GoogleBindingDecision(
     bool SessionIssued,
     bool OrganisationVerificationChanged,
     bool ProjectAccessGranted,
-    bool AccountsMerged)
+    bool AccountsMerged,
+    string? Email = null,
+    string? FullName = null,
+    string? OrganisationId = null)
 {
     public string? AccessToken => null;
 
@@ -211,7 +216,10 @@ public sealed record GoogleBindingDecision(
             GoogleAuthenticationRules.GoogleLoginIssuesSession,
             GoogleAuthenticationRules.GoogleLoginChangesOrganisationVerification,
             GoogleAuthenticationRules.GoogleLoginGrantsProjectAccess,
-            false);
+            false,
+            null,
+            null,
+            null);
 }
 
 public static class OidcLoginAttemptFactory
@@ -474,6 +482,34 @@ public sealed class GoogleIdentityBindingService
             return GoogleBindingDecision.Reject(GoogleBindingRejection.SupervisorSelfRegistrationRejected);
         }
 
+        if (linked.AccountState == AccountStates.Pending)
+        {
+            var ticketExpiresAt = command.Now.Add(TimeSpan.FromMinutes(15));
+            var ticketId = "obt_" + Guid.NewGuid().ToString("N");
+            var ticket = new GoogleOnboardingTicket(
+                ticketId,
+                attempt.RequestedCategory,
+                subject.Issuer,
+                subject.Subject,
+                subject.Email,
+                ticketExpiresAt);
+
+            return new GoogleBindingDecision(
+                GoogleBindingOutcome.OnboardingRequired,
+                GoogleBindingRejection.None,
+                linked.UserId,
+                linked.AccountCategory,
+                linked.AccountState,
+                ticket,
+                false,
+                false,
+                false,
+                false,
+                linked.Email,
+                linked.FullName,
+                linked.OrganisationId);
+        }
+
         return new GoogleBindingDecision(
             GoogleBindingOutcome.ExistingAccount,
             GoogleBindingRejection.None,
@@ -484,7 +520,10 @@ public sealed class GoogleIdentityBindingService
             false,
             false,
             false,
-            false);
+            false,
+            linked.Email,
+            linked.FullName,
+            linked.OrganisationId);
     }
 
     private static GoogleBindingRejection Map(GoogleIdTokenFailure failure) => failure switch

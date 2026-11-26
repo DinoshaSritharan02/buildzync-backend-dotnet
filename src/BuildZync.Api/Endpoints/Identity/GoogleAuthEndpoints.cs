@@ -1,9 +1,15 @@
+using System.Security.Cryptography;
+using BuildZync.Api.Authentication;
 using BuildZync.Application.Identity.GoogleOidc;
+using BuildZync.Application.Identity.Sessions;
 using BuildZync.Contracts;
 using BuildZync.Contracts.Modules.Identity;
 using BuildZync.Domain.Modules.Identity;
+using BuildZync.Infrastructure.Identity;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace BuildZync.Api.Endpoints.Identity;
 
@@ -14,28 +20,34 @@ public static class GoogleAuthEndpoints
         var group = endpoints.MapGroup("/v1/auth/google");
 
         group.MapPost("/attempts", CreateAttempt)
+            .AllowAnonymous()
             .WithName("CreateGoogleAttempt")
             .WithSummary("Create short-lived one-time Google OIDC login attempt")
             .Produces<GoogleAttemptReceipt>(StatusCodes.Status201Created)
-            .Produces<ApiProblem>(StatusCodes.Status400BadRequest);
+            .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
+            .RequireCors("BuildZyncSessionBrowser");
 
         group.MapPost("/exchange", ExchangeProof)
+            .AllowAnonymous()
             .WithName("ExchangeGoogleProof")
             .WithSummary("Validate Google token against one-time attempt")
             .Produces<GoogleExchangeResult>(StatusCodes.Status200OK)
             .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
             .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
             .Produces<ApiProblem>(StatusCodes.Status403Forbidden)
-            .Produces<ApiProblem>(StatusCodes.Status503ServiceUnavailable);
+            .Produces<ApiProblem>(StatusCodes.Status503ServiceUnavailable)
+            .RequireCors("BuildZyncSessionBrowser");
 
         return endpoints;
     }
 
     private static IResult CreateAttempt(
+        HttpContext context,
         GoogleAttemptRequest request,
         GoogleOidcOptions options,
         IOidcLoginAttemptStore attemptStore)
     {
+        NoStore(context.Response);
         if (request is null)
         {
             return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Bad Request", detail: "Request body cannot be null.");
@@ -72,9 +84,14 @@ public static class GoogleAuthEndpoints
     }
 
     private static async Task<IResult> ExchangeProof(
+        HttpContext context,
         GoogleExchangeRequest request,
-        GoogleIdentityBindingService bindingService)
+        GoogleIdentityBindingService bindingService,
+        IConfiguration configuration,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
     {
+        NoStore(context.Response);
         if (request is null || string.IsNullOrWhiteSpace(request.AttemptId) || string.IsNullOrWhiteSpace(request.State))
         {
             return Results.Problem(
@@ -108,7 +125,7 @@ public static class GoogleAuthEndpoints
             proof,
             DateTimeOffset.UtcNow);
 
-        var decision = await bindingService.ExchangeAsync(command);
+        var decision = await bindingService.ExchangeAsync(command, cancellationToken);
 
         if (decision.Outcome == GoogleBindingOutcome.Rejected)
         {
@@ -119,28 +136,196 @@ public static class GoogleAuthEndpoints
                 detail: decision.Rejection.ToString());
         }
 
-        return decision.Outcome switch
+        if (decision.Outcome == GoogleBindingOutcome.OnboardingRequired)
         {
-            GoogleBindingOutcome.ExistingAccount => Results.Ok(new GoogleExchangeResult(
-                "Authenticated",
-                Session: null,
-                OnboardingTicket: null,
-                ExpiresAt: null)),
-
-            GoogleBindingOutcome.OnboardingRequired => Results.Ok(new GoogleExchangeResult(
+            return Results.Ok(new GoogleExchangeResult(
                 "OnboardingRequired",
                 Session: null,
                 OnboardingTicket: decision.OnboardingTicket?.TicketId,
-                ExpiresAt: decision.OnboardingTicket?.ExpiresAt)),
+                ExpiresAt: decision.OnboardingTicket?.ExpiresAt));
+        }
 
-            GoogleBindingOutcome.AccountLinkRequired => Results.Ok(new GoogleExchangeResult(
+        if (decision.Outcome == GoogleBindingOutcome.AccountLinkRequired)
+        {
+            return Results.Ok(new GoogleExchangeResult(
                 "AccountLinkRequired",
                 Session: null,
                 OnboardingTicket: null,
-                ExpiresAt: null)),
+                ExpiresAt: null));
+        }
 
-            _ => Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Unknown outcome")
+        if (decision.Outcome == GoogleBindingOutcome.ExistingAccount)
+        {
+            var issuanceGate = services.GetService<ISessionIssuanceGate>() ?? new ProductionSessionIssuanceGate();
+            var sessionService = services.GetService<ITrustedSessionCreationService>();
+            var tokenIssuer = services.GetService<BuildZyncAccessTokenIssuer>();
+
+            // Production security gate check: fail closed without creating orphaned session families
+            if (!issuanceGate.IsIssuanceApproved || sessionService is null || tokenIssuer is null)
+            {
+                return Results.Problem(
+                    statusCode: StatusCodes.Status503ServiceUnavailable,
+                    title: "Session issuance unavailable",
+                    detail: "Session issuance is not enabled on this host.");
+            }
+
+            var isContractorPlatform = string.Equals(request.ClientPlatform, GoogleClientPlatforms.AngularContractor, StringComparison.Ordinal);
+            var isOwnerPlatform = string.Equals(request.ClientPlatform, GoogleClientPlatforms.FlutterOwner, StringComparison.Ordinal);
+
+            if (isOwnerPlatform && !string.Equals(decision.AccountCategory, AccountCategories.ProjectOwner, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(decision.AccountCategory, GoogleWireCategories.Owner, StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.Problem(
+                    statusCode: StatusCodes.Status403Forbidden,
+                    title: "Category rejected",
+                    detail: "Account is not eligible for Owner mobile session.");
+            }
+
+            if (isContractorPlatform && !string.Equals(decision.AccountCategory, AccountCategories.ContractorPm, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(decision.AccountCategory, GoogleWireCategories.ContractorPm, StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.Problem(
+                    statusCode: StatusCodes.Status403Forbidden,
+                    title: "Category rejected",
+                    detail: "Account is not eligible for Contractor web session.");
+            }
+
+            var sessionCommand = new TrustedSessionCreationCommand(
+                decision.UserId!,
+                request.ClientPlatform,
+                DateTimeOffset.UtcNow,
+                ServerVerifiedMfaAt: null,
+                ClientLabel: request.ClientPlatform);
+
+            var sessionResult = await sessionService.CreateSessionAsync(sessionCommand, cancellationToken);
+            if (!sessionResult.Success)
+            {
+                return MapSessionFailure(sessionResult);
+            }
+
+            if (string.IsNullOrWhiteSpace(sessionResult.AccessToken))
+            {
+                return Results.Problem(
+                    statusCode: StatusCodes.Status503ServiceUnavailable,
+                    title: "Session issuance unavailable",
+                    detail: "Token issuance failed after session creation.");
+            }
+
+            GoogleAuthSessionDto sessionPayload;
+            if (isContractorPlatform)
+            {
+                var refreshCookieOptions = CreateRefreshCookieOptions(configuration);
+                context.Response.Cookies.Append(SessionEndpoints.StandardRefreshCookie, sessionResult.RawRefreshToken!, refreshCookieOptions);
+
+                if (!context.Request.Cookies.ContainsKey(SessionEndpoints.CsrfCookieName))
+                {
+                    var csrfToken = Microsoft.AspNetCore.WebUtilities.WebEncoders.Base64UrlEncode(RandomNumberGenerator.GetBytes(32));
+                    var csrfCookieOptions = CreateRefreshCookieOptions(configuration);
+                    csrfCookieOptions.Expires = DateTimeOffset.UtcNow.AddMinutes(30);
+                    context.Response.Cookies.Append(SessionEndpoints.CsrfCookieName, csrfToken, csrfCookieOptions);
+                }
+
+                sessionPayload = new GoogleAuthSessionDto(
+                    AccessToken: sessionResult.AccessToken,
+                    RefreshToken: null,
+                    TokenType: "Bearer",
+                    ExpiresAt: sessionResult.IdleExpiresAt ?? DateTimeOffset.UtcNow.AddHours(2),
+                    UserId: decision.UserId!,
+                    Email: decision.Email ?? "",
+                    FullName: decision.FullName ?? "",
+                    UserCategory: decision.AccountCategory ?? AccountCategories.ContractorPm,
+                    User: new GoogleAuthUserDto(
+                        decision.UserId!,
+                        decision.Email ?? "",
+                        decision.FullName ?? "",
+                        decision.AccountCategory ?? AccountCategories.ContractorPm,
+                        decision.OrganisationId));
+            }
+            else
+            {
+                sessionPayload = new GoogleAuthSessionDto(
+                    AccessToken: sessionResult.AccessToken,
+                    RefreshToken: sessionResult.RawRefreshToken,
+                    TokenType: "Bearer",
+                    ExpiresAt: sessionResult.IdleExpiresAt ?? DateTimeOffset.UtcNow.AddHours(2),
+                    UserId: decision.UserId!,
+                    Email: decision.Email ?? "",
+                    FullName: decision.FullName ?? "",
+                    UserCategory: decision.AccountCategory ?? AccountCategories.ProjectOwner,
+                    User: new GoogleAuthUserDto(
+                        decision.UserId!,
+                        decision.Email ?? "",
+                        decision.FullName ?? "",
+                        decision.AccountCategory ?? AccountCategories.ProjectOwner));
+            }
+
+            NoStore(context.Response);
+            return Results.Ok(new GoogleExchangeResult(
+                Outcome: "Authenticated",
+                Session: sessionPayload,
+                OnboardingTicket: null,
+                ExpiresAt: sessionPayload.ExpiresAt));
+        }
+
+        return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Unknown outcome");
+    }
+
+    private static IResult MapSessionFailure(TrustedSessionCreationResult result) => result.Rejection switch
+    {
+        SessionCreationRejection.ActiveFamilyLimitReached =>
+            Results.Problem(
+                statusCode: StatusCodes.Status403Forbidden,
+                title: "Session limit exceeded",
+                detail: result.Reason ?? "Active session family limit reached."),
+
+        SessionCreationRejection.AccountNotActive =>
+            Results.Problem(
+                statusCode: StatusCodes.Status403Forbidden,
+                title: "Account inactive",
+                detail: result.Reason ?? "Account is not active."),
+
+        SessionCreationRejection.IneligibleCategory =>
+            Results.Problem(
+                statusCode: StatusCodes.Status403Forbidden,
+                title: "Ineligible category",
+                detail: result.Reason ?? "Account category is not eligible for session creation."),
+
+        SessionCreationRejection.PersistenceFailed =>
+            Results.Problem(
+                statusCode: StatusCodes.Status500InternalServerError,
+                title: "Persistence failed",
+                detail: result.Reason ?? "Session persistence failed."),
+
+        _ =>
+            Results.Problem(
+                statusCode: StatusCodes.Status400BadRequest,
+                title: "Session creation failed",
+                detail: result.Reason ?? "Session creation failed.")
+    };
+
+    private static CookieOptions CreateRefreshCookieOptions(IConfiguration configuration)
+    {
+        var sameSite = configuration["BuildZync:Session:SameSite"]?.Trim().ToLowerInvariant() switch
+        {
+            null or "" or "lax" => SameSiteMode.Lax,
+            "strict" => SameSiteMode.Strict,
+            "none" => SameSiteMode.None,
+            _ => throw new InvalidOperationException("BuildZync:Session:SameSite must be Strict, Lax, or None.")
         };
+        return new CookieOptions
+        {
+            HttpOnly = true,
+            Secure = true,
+            SameSite = sameSite,
+            Path = "/",
+            IsEssential = true
+        };
+    }
+
+    private static void NoStore(HttpResponse response)
+    {
+        response.Headers.CacheControl = "no-store";
+        response.Headers.Pragma = "no-cache";
     }
 
     private static int MapRejectionStatus(GoogleBindingRejection rejection) => rejection switch

@@ -1,4 +1,5 @@
 using BuildZync.Application.Identity.GoogleOidc;
+using BuildZync.Domain.Modules.Identity;
 
 namespace BuildZync.Infrastructure.Identity;
 
@@ -7,6 +8,7 @@ public sealed class MemoryOidcLoginAttemptStore : IOidcLoginAttemptStore
     private readonly Lock _gate = new();
     private readonly Dictionary<string, OidcLoginAttempt> _attempts = new(StringComparer.Ordinal);
     private readonly HashSet<string> _proofs = new(StringComparer.Ordinal);
+    private readonly Dictionary<string, (string AttemptId, string Issuer, string Subject, string? Email, bool EmailVerified, DateTimeOffset ExpiresAt, DateTimeOffset? RedeemedAt)> _tickets = new(StringComparer.Ordinal);
 
     public OidcLoginAttempt? Find(string attemptId)
     {
@@ -71,6 +73,66 @@ public sealed class MemoryOidcLoginAttemptStore : IOidcLoginAttemptStore
                 return false;
             }
 
+            if (!string.IsNullOrWhiteSpace(onboardingTicketHash))
+            {
+                _tickets[onboardingTicketHash] = (
+                    attemptId,
+                    verifiedIssuer!,
+                    verifiedSubject!,
+                    verifiedEmail,
+                    emailVerifiedAtProof,
+                    ticketExpiresAt ?? now.AddMinutes(15),
+                    null);
+            }
+
+            return true;
+        }
+    }
+
+    public bool TryRedeemOnboardingTicket(
+        string onboardingTicketHash,
+        DateTimeOffset now,
+        out OidcLoginAttemptEntity? attempt)
+    {
+        attempt = null;
+        lock (_gate)
+        {
+            if (!_tickets.TryGetValue(onboardingTicketHash, out var ticket)
+                || ticket.RedeemedAt != null
+                || ticket.ExpiresAt <= now)
+            {
+                return false;
+            }
+
+            _tickets[onboardingTicketHash] = (
+                ticket.AttemptId,
+                ticket.Issuer,
+                ticket.Subject,
+                ticket.Email,
+                ticket.EmailVerified,
+                ticket.ExpiresAt,
+                now);
+
+            attempt = new OidcLoginAttemptEntity
+            {
+                Id = ticket.AttemptId,
+                StateHash = "",
+                NonceHash = "",
+                Audience = "",
+                ClientPlatform = "",
+                RequestedCategory = "",
+                ExpiresAt = ticket.ExpiresAt,
+                ConsumedAt = now,
+                ProofFingerprint = "",
+                VerifiedIssuer = ticket.Issuer,
+                VerifiedSubject = ticket.Subject,
+                VerifiedEmail = ticket.Email,
+                EmailVerifiedAtProof = ticket.EmailVerified,
+                OnboardingTicketHash = onboardingTicketHash,
+                TicketExpiresAt = ticket.ExpiresAt,
+                TicketRedeemedAt = now,
+                CreatedAt = now
+            };
             return true;
         }
     }
