@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using BuildZync.Api.Authentication;
 using BuildZync.Application.Identity.GoogleOidc;
+using BuildZync.Application.Identity.Onboarding;
 using BuildZync.Application.Identity.Sessions;
 using BuildZync.Contracts;
 using BuildZync.Contracts.Modules.Identity;
@@ -30,11 +31,22 @@ public static class GoogleAuthEndpoints
         group.MapPost("/exchange", ExchangeProof)
             .AllowAnonymous()
             .WithName("ExchangeGoogleProof")
-            .WithSummary("Validate Google token against one-time attempt")
+            .WithSummary("Validate Google token against one-time attempt and issue session when enabled")
             .Produces<GoogleExchangeResult>(StatusCodes.Status200OK)
             .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
             .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
             .Produces<ApiProblem>(StatusCodes.Status403Forbidden)
+            .Produces<ApiProblem>(StatusCodes.Status503ServiceUnavailable)
+            .RequireCors("BuildZyncSessionBrowser");
+
+        group.MapPost("/onboarding/complete", CompleteOnboarding)
+            .AllowAnonymous()
+            .WithName("CompleteGoogleOnboarding")
+            .WithSummary("Redeem a verified Google onboarding ticket to create a canonical Owner or Contractor account")
+            .Produces<ContractorAuthSessionDto>(StatusCodes.Status200OK)
+            .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
+            .Produces<ApiProblem>(StatusCodes.Status403Forbidden)
+            .Produces<ApiProblem>(StatusCodes.Status409Conflict)
             .Produces<ApiProblem>(StatusCodes.Status503ServiceUnavailable)
             .RequireCors("BuildZyncSessionBrowser");
 
@@ -268,6 +280,152 @@ public static class GoogleAuthEndpoints
         }
 
         return Results.Problem(statusCode: StatusCodes.Status400BadRequest, title: "Unknown outcome");
+    }
+
+    private static async Task<IResult> CompleteOnboarding(
+        HttpContext context,
+        GoogleCompleteOnboardingRequest? request,
+        EfGoogleOnboardingDirectory directory,
+        IConfiguration configuration,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        SessionEndpoints.NoStore(context.Response);
+        if (request is null || string.IsNullOrWhiteSpace(request.OnboardingTicket))
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Invalid request", "Onboarding ticket is required.");
+        }
+
+        var ticketLookup = await directory.FindTicketAsync(request.OnboardingTicket, cancellationToken);
+        if (ticketLookup is null)
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Invalid onboarding ticket", "Onboarding ticket is invalid, expired, or already used.");
+        }
+
+        var issuanceGate = services.GetService<ISessionIssuanceGate>() ?? new ProductionSessionIssuanceGate();
+        var sessionService = services.GetService<ITrustedSessionCreationService>();
+        var tokenIssuer = services.GetService<BuildZyncAccessTokenIssuer>();
+        if (!issuanceGate.IsIssuanceApproved || sessionService is null || tokenIssuer is null)
+        {
+            return SessionEndpoints.Problem(
+                StatusCodes.Status503ServiceUnavailable,
+                "Session issuance unavailable",
+                "Session issuance is not enabled on this host.");
+        }
+
+        var (ticket, platform) = ticketLookup.Value;
+        var resolvedFullName = request.Profile?.FullName ?? request.FullName ?? string.Empty;
+        var resolvedEmail = ticket.EmailAtProof ?? request.Email ?? string.Empty;
+        var resolvedPhone = request.Profile?.PhoneNumber ?? request.Phone;
+        resolvedPhone = string.IsNullOrWhiteSpace(resolvedPhone) ? "+94000000000" : resolvedPhone.Trim();
+        var resolvedDistrict = request.Profile?.District ?? request.District;
+        resolvedDistrict = string.IsNullOrWhiteSpace(resolvedDistrict) ? "Colombo" : resolvedDistrict.Trim();
+        var now = DateTimeOffset.UtcNow;
+
+        OnboardingResult onboardingResult;
+        if (string.Equals(ticket.RequestedCategory, GoogleWireCategories.Owner, StringComparison.Ordinal)
+            || string.Equals(request.UserCategory, GoogleWireCategories.Owner, StringComparison.OrdinalIgnoreCase))
+        {
+            onboardingResult = OnboardingService.CompleteOwner(
+                new OwnerOnboardingCommand(ticket, resolvedFullName, resolvedEmail, resolvedPhone, now),
+                directory);
+        }
+        else
+        {
+            var legalName = string.IsNullOrWhiteSpace(request.LegalCompanyName) ? resolvedFullName : request.LegalCompanyName.Trim();
+            var tradingName = string.IsNullOrWhiteSpace(request.TradingName) ? legalName : request.TradingName.Trim();
+            var brn = string.IsNullOrWhiteSpace(request.BusinessRegNo)
+                ? "BRN-" + Guid.NewGuid().ToString("N")[..10].ToUpperInvariant()
+                : request.BusinessRegNo.Trim().ToUpperInvariant();
+            var cida = string.IsNullOrWhiteSpace(request.CidaGrade) ? "Pending" : request.CidaGrade.Trim();
+            var headOffice = string.IsNullOrWhiteSpace(request.HeadOfficeAddress) ? resolvedDistrict : request.HeadOfficeAddress.Trim();
+
+            onboardingResult = OnboardingService.CompleteContractor(
+                new ContractorOnboardingCommand(
+                    ticket,
+                    resolvedFullName,
+                    resolvedEmail,
+                    resolvedPhone,
+                    legalName,
+                    tradingName,
+                    brn,
+                    cida,
+                    resolvedDistrict,
+                    headOffice,
+                    now),
+                directory);
+        }
+
+        if (!onboardingResult.Created || onboardingResult.User is null)
+        {
+            var status = onboardingResult.Rejection switch
+            {
+                OnboardingRejection.CategoryRejected or OnboardingRejection.ClientRoleRejected => StatusCodes.Status403Forbidden,
+                OnboardingRejection.DuplicateOrganisation or OnboardingRejection.DuplicateSubject or OnboardingRejection.EmailCollision =>
+                    StatusCodes.Status409Conflict,
+                _ => StatusCodes.Status400BadRequest
+            };
+            return SessionEndpoints.Problem(status, "Onboarding rejected", onboardingResult.Rejection.ToString());
+        }
+
+        await directory.ActivateOnboardedUserAsync(
+            onboardingResult.User.Id,
+            resolvedDistrict,
+            request.Profile?.PreferredLanguage,
+            DateTimeOffset.UtcNow,
+            cancellationToken);
+
+        var clientPlatform = request.ClientPlatform ?? platform;
+        var createdSession = await sessionService.CreateSessionAsync(
+            new TrustedSessionCreationCommand(
+                onboardingResult.User.Id,
+                clientPlatform,
+                DateTimeOffset.UtcNow,
+                ServerVerifiedMfaAt: null,
+                ClientLabel: "GoogleOidcOnboarding"),
+            cancellationToken);
+
+        if (!createdSession.Success || string.IsNullOrWhiteSpace(createdSession.AccessToken))
+        {
+            return SessionEndpoints.Problem(
+                StatusCodes.Status503ServiceUnavailable,
+                "Session issuance failed",
+                createdSession.Reason ?? "Unable to establish authenticated session.");
+        }
+
+        var isBrowser = string.Equals(clientPlatform, "AngularContractor", StringComparison.Ordinal);
+        if (isBrowser)
+        {
+            ContractorAuthEndpoints.AppendBrowserCookies(context, configuration, createdSession.RawRefreshToken!);
+        }
+
+        if (string.Equals(clientPlatform, "FlutterOwner", StringComparison.Ordinal)
+            && !isBrowser)
+        {
+            return Results.Ok(new MobileOwnerSessionResponse(
+                UserId: onboardingResult.User.Id,
+                Email: onboardingResult.User.Email,
+                FullName: onboardingResult.User.FullName,
+                PhoneNumber: onboardingResult.User.Phone,
+                District: resolvedDistrict,
+                PreferredLanguage: request.Profile?.PreferredLanguage ?? onboardingResult.User.PreferredLocale,
+                AccessToken: createdSession.AccessToken!,
+                RefreshToken: createdSession.RawRefreshToken ?? string.Empty,
+                ExpiresAt: createdSession.IdleExpiresAt ?? DateTimeOffset.UtcNow.AddMinutes(15),
+                UserCategory: "OWNER",
+                OrganisationId: onboardingResult.User.OrganisationId,
+                OrganisationName: onboardingResult.Organisation?.LegalName,
+                AssignedProjectIds: Array.Empty<string>()));
+        }
+
+        return Results.Ok(new ContractorAuthSessionDto(
+            AccessToken: createdSession.AccessToken!,
+            RefreshToken: isBrowser ? string.Empty : (createdSession.RawRefreshToken ?? string.Empty),
+            ExpiresAt: createdSession.IdleExpiresAt ?? DateTimeOffset.UtcNow.AddMinutes(15),
+            User: ContractorAuthEndpoints.MapAuthUserDto(
+                onboardingResult.User,
+                onboardingResult.Organisation,
+                Array.Empty<string>())));
     }
 
     private static IResult MapSessionFailure(TrustedSessionCreationResult result) => result.Rejection switch

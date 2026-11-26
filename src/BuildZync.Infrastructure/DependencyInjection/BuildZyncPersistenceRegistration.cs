@@ -5,6 +5,7 @@ using BuildZync.Application.Features.OwnerQuoteComparison;
 using BuildZync.Application.Features.PrivateInvitations;
 using BuildZync.Application.Features.Quotations;
 using BuildZync.Application.Features.TenderApi;
+using BuildZync.Application.Identity.Onboarding;
 using BuildZync.Application.Identity.Sessions;
 using BuildZync.Domain.Modules.Projects.OwnerDraft;
 using BuildZync.Domain.Modules.Tender.PrivateInvitation;
@@ -57,6 +58,12 @@ public static class BuildZyncPersistenceRegistration
         services.AddScoped<IActiveSessionStateResolver, EfActiveSessionStateResolver>();
         services.AddScoped<ISessionIssuanceGate, ProductionSessionIssuanceGate>();
         services.AddScoped<ITrustedSessionCreationService, EfTrustedSessionCreationService>();
+        services.AddSingleton<IContractorPasswordHasher, Pbkdf2ContractorPasswordHasher>();
+        services.AddScoped<IOtpNotificationSink, DevLoggingOtpNotificationSink>();
+        services.AddScoped<IContractorRegistrationWorkspace, EfContractorRegistrationWorkspace>();
+        services.AddScoped<ContractorRegistrationService>();
+        services.AddScoped<EfGoogleOnboardingDirectory>();
+        services.AddScoped<IOnboardingDirectory>(sp => sp.GetRequiredService<EfGoogleOnboardingDirectory>());
         return services;
     }
 }

@@ -73,7 +73,6 @@ public class BuildZyncAccessTokenIssuer(
     private readonly ISessionIssuanceGate _issuanceGate = issuanceGate ?? new ProductionSessionIssuanceGate();
 
     public virtual IssuedBuildZyncAccessToken Issue(TrustedSessionIdentity identity, DateTimeOffset now)
-    public IssuedBuildZyncAccessToken Issue(TrustedSessionIdentity identity, DateTimeOffset now)
     {
         if (!_issuanceGate.IsIssuanceApproved)
         {

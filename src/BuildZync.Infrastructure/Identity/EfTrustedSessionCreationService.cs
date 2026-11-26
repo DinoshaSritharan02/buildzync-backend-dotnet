@@ -18,7 +18,6 @@ public sealed class EfTrustedSessionCreationService(
     BuildZyncAccessTokenIssuer? tokenIssuer = null,
     ISessionIssuanceGate? issuanceGate = null,
     ILogger<EfTrustedSessionCreationService>? logger = null) : ITrustedSessionCreationService
-    ISessionIssuanceGate? issuanceGate = null) : ITrustedSessionCreationService
 {
     private readonly ISessionIssuanceGate _issuanceGate = issuanceGate ?? new ProductionSessionIssuanceGate();
 
@@ -161,25 +160,6 @@ public sealed class EfTrustedSessionCreationService(
             return Failed(
                 SessionCreationRejection.PersistenceFailed,
                 "Token issuance failed after session family creation.");
-        // Issue access token only if issuer is available and issuance gate is approved
-        string? accessToken = null;
-        if (tokenIssuer is not null && _issuanceGate.IsIssuanceApproved)
-        {
-            try
-            {
-                var identity = new TrustedSessionIdentity(
-                    user.Id,
-                    user.AccountCategory,
-                    user.AccountState,
-                    familyId,
-                    user.AccountCategory != AccountCategories.PlatformAdmin || mfaVerifiedAt is not null);
-                var token = tokenIssuer.Issue(identity, command.Now);
-                accessToken = token.Value;
-            }
-            catch (InvalidOperationException)
-            {
-                // Gate closed or key not ready
-            }
         }
 
         return new TrustedSessionCreationResult(
