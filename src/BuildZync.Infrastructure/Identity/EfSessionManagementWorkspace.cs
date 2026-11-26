@@ -23,6 +23,7 @@ public sealed class EfSessionManagementWorkspace(BuildZyncDbContext dbContext) :
                 && session.RevokedAt == null
                 && session.ExpiresAt > now
                 && session.FamilyExpiresAt > now)
+                && session.ExpiresAt > now)
             .ToArrayAsync(cancellationToken);
 
     public Task<int> RevokeOtherActiveFamiliesAsync(

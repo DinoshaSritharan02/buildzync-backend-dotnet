@@ -1,0 +1,304 @@
+using BuildZync.Application.Abstractions;
+using BuildZync.Application.Features.DecisionsVariations;
+using BuildZync.Contracts.Modules.DecisionsVariations;
+using BuildZync.Domain.Common;
+using BuildZync.Domain.Modules.DecisionsVariations;
+
+namespace BuildZync.Api.Endpoints.ActiveProject;
+
+/// <summary>
+/// Batch-8 variation HTTP: draft → PM propose → exact-version Owner decision.
+/// </summary>
+public static class ActiveProjectVariationEndpoints
+{
+    public static IEndpointRouteBuilder MapActiveProjectVariationEndpoints(
+        this IEndpointRouteBuilder app)
+    {
+        app.MapGet("/v1/projects/{projectId:guid}/variations", ListVariations)
+            .WithName("ListVariations")
+            .WithTags("ActiveProject")
+            .WithSummary("List project variations.");
+
+        app.MapPost(
+                "/v1/contractor/projects/{projectId:guid}/variations",
+                CreateVariation)
+            .WithName("CreateContractorVariation")
+            .WithTags("ActiveProject")
+            .WithSummary("PM creates a variation draft.");
+
+        app.MapPost(
+                "/v1/owner/projects/{projectId:guid}/variations",
+                CreateVariation)
+            .WithName("CreateOwnerVariation")
+            .WithTags("ActiveProject")
+            .WithSummary("Owner creates a variation draft.");
+
+        app.MapPost(
+                "/v1/contractor/projects/{projectId:guid}/variations/{variationId:guid}/submit",
+                ProposeVariation)
+            .WithName("SubmitVariation")
+            .WithTags("ActiveProject")
+            .WithSummary("PM proposes a Draft variation to Owner (locks proposal version).");
+
+        app.MapPost(
+                "/v1/owner/projects/{projectId:guid}/variations/{variationId:guid}/approve",
+                ApproveVariation)
+            .WithName("ApproveVariation")
+            .WithTags("ActiveProject")
+            .WithSummary("Owner approves an exact proposal version.");
+
+        app.MapPost(
+                "/v1/projects/{projectId:guid}/variations/{variationId:guid}/reject",
+                RejectVariation)
+            .WithName("RejectVariation")
+            .WithTags("ActiveProject")
+            .WithSummary("Owner rejects a PendingReview variation (reason required).");
+
+        return app;
+    }
+
+    private static async Task<IResult> ListVariations(
+        Guid projectId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        VariationProjectionPolicy projection,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        var workspace = services.GetService<IVariationWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var items = await workspace.ListAsync(projectId, gate.Actor!, cancellationToken);
+        return Results.Ok(items.Select(projection.Project).ToList());
+    }
+
+    private static async Task<IResult> CreateVariation(
+        Guid projectId,
+        VariationCreateRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        VariationProjectionPolicy projection,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (request is null)
+            return BadRequest("Request body is required.");
+
+        var workspace = services.GetService<IVariationWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var created = VariationService.CreateDraft(
+            gate.Actor!,
+            projectId,
+            request.RequestCode,
+            request.Title,
+            request.Description,
+            request.CostImpactMinorUnits,
+            request.TimeImpactDays,
+            DateTimeOffset.UtcNow);
+
+        if (!created.IsSuccess)
+            return VarFailure(created.Error!);
+
+        workspace.Save(created.Value!);
+        return Results.Ok(projection.Project(created.Value!));
+    }
+
+    private static async Task<IResult> ProposeVariation(
+        Guid projectId,
+        Guid variationId,
+        VariationVersionedRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        VariationProjectionPolicy projection,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var ctx = await ResolveVariation(
+            httpContext, actorFactory, services, projectId, variationId, cancellationToken);
+        if (ctx.Error is not null)
+            return ctx.Error;
+
+        if (ctx.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may propose variations to Owner.");
+
+        if (request is null)
+            return BadRequest("expectedRowVersion is required.");
+
+        var proposed = VariationService.ProposeToOwner(
+            ctx.Actor, ctx.Variation!, request.ExpectedRowVersion, DateTimeOffset.UtcNow);
+        if (!proposed.IsSuccess)
+            return VarFailure(proposed.Error!);
+
+        ctx.Workspace!.Save(proposed.Value!);
+        return Results.Ok(projection.Project(proposed.Value!));
+    }
+
+    private static async Task<IResult> ApproveVariation(
+        Guid projectId,
+        Guid variationId,
+        VariationVersionedRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        VariationProjectionPolicy projection,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var ctx = await ResolveVariation(
+            httpContext, actorFactory, services, projectId, variationId, cancellationToken);
+        if (ctx.Error is not null)
+            return ctx.Error;
+
+        if (ctx.Actor!.Role != ActorRole.ProjectOwner)
+            return Forbidden("Only the Project Owner may approve variations.");
+
+        if (request is null || request.ExpectedProposalVersion is null)
+            return BadRequest("expectedRowVersion and expectedProposalVersion are required.");
+
+        var approved = VariationService.OwnerApprove(
+            ctx.Actor,
+            ctx.Variation!,
+            request.ExpectedProposalVersion.Value,
+            request.ExpectedRowVersion,
+            DateTimeOffset.UtcNow);
+        if (!approved.IsSuccess)
+            return VarFailure(approved.Error!);
+
+        ctx.Workspace!.Save(approved.Value!);
+        return Results.Ok(projection.Project(approved.Value!));
+    }
+
+    private static async Task<IResult> RejectVariation(
+        Guid projectId,
+        Guid variationId,
+        VariationVersionedRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        VariationProjectionPolicy projection,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var ctx = await ResolveVariation(
+            httpContext, actorFactory, services, projectId, variationId, cancellationToken);
+        if (ctx.Error is not null)
+            return ctx.Error;
+
+        if (ctx.Actor!.Role != ActorRole.ProjectOwner)
+            return Forbidden("Only the Project Owner may reject variations.");
+
+        if (request is null || request.ExpectedProposalVersion is null)
+            return BadRequest("expectedRowVersion, expectedProposalVersion and rejectionReason are required.");
+
+        var rejected = VariationService.OwnerReject(
+            ctx.Actor,
+            ctx.Variation!,
+            request.ExpectedProposalVersion.Value,
+            request.RejectionReason ?? string.Empty,
+            request.ExpectedRowVersion,
+            DateTimeOffset.UtcNow);
+        if (!rejected.IsSuccess)
+            return VarFailure(rejected.Error!);
+
+        ctx.Workspace!.Save(rejected.Value!);
+        return Results.Ok(projection.Project(rejected.Value!));
+    }
+
+    private static async Task<(
+        ActorContext? Actor,
+        VariationRequest? Variation,
+        IVariationWorkspace? Workspace,
+        IResult? Error)> ResolveVariation(
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        Guid projectId,
+        Guid variationId,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return (null, null, null, gate.Error);
+
+        var workspace = services.GetService<IVariationWorkspace>();
+        if (workspace is null)
+            return (null, null, null, Unavailable());
+
+        var variation = await workspace.GetAsync(projectId, variationId, gate.Actor!, cancellationToken);
+        if (variation is null)
+            return (null, null, null, Results.NotFound());
+
+        return (gate.Actor, variation, workspace, null);
+    }
+
+    private static async Task<(ActorContext? Actor, IResult? Error)> ResolveAssigned(
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+            httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return (null, gate.Error);
+
+        var snapshot = await gate.Client!.GetSnapshotAsync(projectId, gate.Actor!, cancellationToken);
+        if (snapshot is null)
+            return (null, Results.NotFound());
+
+        return (gate.Actor, null);
+    }
+
+    private static IResult VarFailure(DecisionsVariationsError error)
+    {
+        var status = error.Code switch
+        {
+            DecisionsVariationsErrorCode.ActorNotInScope => StatusCodes.Status403Forbidden,
+            DecisionsVariationsErrorCode.UnauthorizedApproval => StatusCodes.Status403Forbidden,
+            DecisionsVariationsErrorCode.InvalidState => StatusCodes.Status409Conflict,
+            DecisionsVariationsErrorCode.StaleVersion => StatusCodes.Status409Conflict,
+            DecisionsVariationsErrorCode.DuplicateBaselinePost => StatusCodes.Status409Conflict,
+            _ => StatusCodes.Status400BadRequest
+        };
+
+        return Results.Json(
+            new
+            {
+                title = "Variation mutation rejected",
+                status,
+                code = error.Code,
+                detail = error.Message
+            },
+            statusCode: status);
+    }
+
+    private static IResult Forbidden(string detail) =>
+        Results.Json(
+            new { title = "Forbidden", status = StatusCodes.Status403Forbidden, detail },
+            statusCode: StatusCodes.Status403Forbidden);
+
+    private static IResult BadRequest(string detail) =>
+        Results.Json(
+            new { title = "Bad Request", status = StatusCodes.Status400BadRequest, detail },
+            statusCode: StatusCodes.Status400BadRequest);
+
+    private static IResult Unavailable() =>
+        Results.Json(
+            new
+            {
+                title = "Service Unavailable",
+                status = StatusCodes.Status503ServiceUnavailable,
+                detail = "Enable BuildZync:EnableSyntheticFixtures in Development/Testing."
+            },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+}

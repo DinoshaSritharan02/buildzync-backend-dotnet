@@ -579,6 +579,7 @@ public sealed class M102SessionPostgresAcceptanceTests
             var appliedMigrations = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
             Assert.Equal(expectedMigrations, appliedMigrations);
             Assert.Equal(expectedMigrations.Length, appliedMigrations.Length);
+            Assert.Equal(17, appliedMigrations.Length);
             Assert.Empty(await db.Database.GetPendingMigrationsAsync());
 
             var schemaReady = await db.Database.SqlQuery<bool>($"""
@@ -620,6 +621,7 @@ public sealed class M102SessionPostgresAcceptanceTests
         DateTimeOffset expiresAt,
         DateTimeOffset? revokedAt,
         DateTimeOffset? mfaVerifiedAt = null) => new()
+        DateTimeOffset? revokedAt) => new()
     {
         Id = "ses_m102_" + Guid.NewGuid().ToString("N"),
         UserId = userId,
@@ -631,6 +633,8 @@ public sealed class M102SessionPostgresAcceptanceTests
         LastUsedAt = revokedAt,
         RevokedAt = revokedAt,
         MfaVerifiedAt = mfaVerifiedAt,
+        LastUsedAt = revokedAt,
+        RevokedAt = revokedAt,
         ClientLabel = "M1-02 rollback test"
     };
 }
@@ -654,6 +658,7 @@ internal sealed class FirstFindBarrierWorkspace(
 
     public void Revoke(AuthSession session, DateTimeOffset at) => inner.Revoke(session, at);
     public void RevokeFamily(string userId, string familyId, DateTimeOffset at) => inner.RevokeFamily(userId, familyId, at);
+    public void RevokeFamily(string familyId, DateTimeOffset at) => inner.RevokeFamily(familyId, at);
     public void Add(AuthSession session) => inner.Add(session);
     public bool TryRotateAtomically(AuthSession current, AuthSession replacement, DateTimeOffset at) =>
         inner.TryRotateAtomically(current, replacement, at);

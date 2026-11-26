@@ -1,0 +1,243 @@
+using BuildZync.Application.Abstractions;
+using BuildZync.Application.Features.Finance;
+using BuildZync.Contracts.Modules.Finance;
+using BuildZync.Domain.Common;
+using BuildZync.Domain.Modules.Finance;
+
+namespace BuildZync.Api.Endpoints.ActiveProject;
+
+/// <summary>
+/// Batch-9 remittance proof HTTP: Owner bank-slip ≠ PM receipt attestation.
+/// BuildZync never transfers money in-app.
+/// </summary>
+public static class ActiveProjectPaymentProofEndpoints
+{
+    public static IEndpointRouteBuilder MapActiveProjectPaymentProofEndpoints(
+        this IEndpointRouteBuilder app)
+    {
+        app.MapPost(
+                "/v1/owner/projects/{projectId:guid}/claims/{claimId:guid}/bank-remittance",
+                SubmitBankRemittance)
+            .WithName("SubmitBankRemittance")
+            .WithTags("ActiveProject")
+            .WithSummary("Owner submits external remittance proof (proof ≠ PM receipt).");
+
+        app.MapGet(
+                "/v1/contractor/projects/{projectId:guid}/claims/{claimId:guid}/remittance",
+                ListRemittance)
+            .WithName("ListClaimRemittance")
+            .WithTags("ActiveProject")
+            .WithSummary("PM lists remittance proofs for a claim (ObjectKeys stripped).");
+
+        app.MapPost(
+                "/v1/contractor/projects/{projectId:guid}/claims/{claimId:guid}/verify-remittance",
+                VerifyRemittance)
+            .WithName("VerifyClaimRemittance")
+            .WithTags("ActiveProject")
+            .WithSummary("PM attests received funds against a PendingPm remittance proof.");
+
+        return app;
+    }
+
+    private static async Task<IResult> SubmitBankRemittance(
+        Guid projectId,
+        Guid claimId,
+        BankRemittanceRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        PaymentProofProjectionPolicy projection,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ProjectOwner)
+            return Forbidden("Only the Project Owner may submit bank remittance proofs.");
+
+        if (request is null)
+            return BadRequest("Request body is required.");
+
+        if (!Enum.TryParse<PaymentMethod>(request.PaymentMethod, ignoreCase: true, out var method))
+            return BadRequest($"Unknown payment method '{request.PaymentMethod}'.");
+
+        var claims = services.GetService<IClaimWorkspace>();
+        var proofs = services.GetService<IPaymentProofWorkspace>();
+        if (claims is null || proofs is null)
+            return Unavailable();
+
+        var claim = await claims.GetAsync(projectId, claimId, gate.Actor, cancellationToken);
+        if (claim is null)
+            return Results.NotFound();
+
+        var existing = await proofs.ListForClaimAsync(projectId, claimId, gate.Actor, cancellationToken);
+        var submitted = PaymentProofService.SubmitOwnerProof(
+            gate.Actor,
+            claim,
+            request.PaymentRef,
+            method,
+            request.BankName,
+            request.AmountPaidMinorUnits,
+            request.PaymentDate,
+            request.SlipObjectKey,
+            existing,
+            DateTimeOffset.UtcNow);
+
+        if (!submitted.IsSuccess)
+            return FinFailure(submitted.Error!);
+
+        var result = submitted.Value!;
+        // Guard: proof alone is never receipt.
+        var notReceipt = PaymentProofService.RejectTreatingProofAsReceipt(result.Record);
+        if (!notReceipt.IsSuccess && result.Record.PmVerificationStatus == PmVerificationStatus.PendingPm)
+        {
+            // Expected — PendingPm proofs must remain non-receipt. Continue save.
+        }
+
+        proofs.Save(result.Record, result.Event);
+        claims.Save(result.Claim);
+        return Results.Ok(projection.Project(result.Record));
+    }
+
+    private static async Task<IResult> ListRemittance(
+        Guid projectId,
+        Guid claimId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        PaymentProofProjectionPolicy projection,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may list claim remittance proofs.");
+
+        var proofs = services.GetService<IPaymentProofWorkspace>();
+        if (proofs is null)
+            return Unavailable();
+
+        var items = await proofs.ListForClaimAsync(projectId, claimId, gate.Actor, cancellationToken);
+        var payload = items.Select(projection.Project).ToList();
+        // Strip privacy: projection already omits ObjectKey / FileAsset.
+        return Results.Ok(payload);
+    }
+
+    private static async Task<IResult> VerifyRemittance(
+        Guid projectId,
+        Guid claimId,
+        VerifyRemittanceRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        PaymentProofProjectionPolicy projection,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may attest remittance receipt.");
+
+        if (request is null)
+            return BadRequest("paymentRecordId and receivedAmountMinorUnits are required.");
+
+        var claims = services.GetService<IClaimWorkspace>();
+        var proofs = services.GetService<IPaymentProofWorkspace>();
+        if (claims is null || proofs is null)
+            return Unavailable();
+
+        var claim = await claims.GetAsync(projectId, claimId, gate.Actor, cancellationToken);
+        if (claim is null)
+            return Results.NotFound();
+
+        var proof = await proofs.GetAsync(projectId, request.PaymentRecordId, gate.Actor, cancellationToken);
+        if (proof is null || proof.ClaimId != claimId)
+            return Results.NotFound();
+
+        var others = await proofs.ListForClaimAsync(projectId, claimId, gate.Actor, cancellationToken);
+        var attested = PaymentProofService.AttestPmReceived(
+            gate.Actor,
+            claim,
+            proof,
+            request.ReceivedAmountMinorUnits,
+            others,
+            DateTimeOffset.UtcNow,
+            request.Notes);
+
+        if (!attested.IsSuccess)
+            return FinFailure(attested.Error!);
+
+        var result = attested.Value!;
+        proofs.Save(result.Record, result.Event);
+        claims.Save(result.Claim);
+        return Results.Ok(projection.Project(result.Record));
+    }
+
+    private static async Task<(ActorContext? Actor, IResult? Error)> ResolveAssigned(
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        Guid projectId,
+        CancellationToken cancellationToken)
+    {
+        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+            httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return (null, gate.Error);
+
+        var snapshot = await gate.Client!.GetSnapshotAsync(projectId, gate.Actor!, cancellationToken);
+        if (snapshot is null)
+            return (null, Results.NotFound());
+
+        return (gate.Actor, null);
+    }
+
+    private static IResult FinFailure(FinanceError error)
+    {
+        var status = error.Code switch
+        {
+            FinanceErrorCode.ActorNotInScope => StatusCodes.Status403Forbidden,
+            FinanceErrorCode.MoneyTransferDenied => StatusCodes.Status403Forbidden,
+            FinanceErrorCode.ProofNotReceipt => StatusCodes.Status409Conflict,
+            FinanceErrorCode.InvalidState => StatusCodes.Status409Conflict,
+            FinanceErrorCode.DuplicatePaymentRef => StatusCodes.Status409Conflict,
+            FinanceErrorCode.OverClaimAllocation => StatusCodes.Status409Conflict,
+            _ => StatusCodes.Status400BadRequest
+        };
+
+        return Results.Json(
+            new
+            {
+                title = "Payment proof mutation rejected",
+                status,
+                code = error.Code,
+                detail = error.Message
+            },
+            statusCode: status);
+    }
+
+    private static IResult Forbidden(string detail) =>
+        Results.Json(
+            new { title = "Forbidden", status = StatusCodes.Status403Forbidden, detail },
+            statusCode: StatusCodes.Status403Forbidden);
+
+    private static IResult BadRequest(string detail) =>
+        Results.Json(
+            new { title = "Bad Request", status = StatusCodes.Status400BadRequest, detail },
+            statusCode: StatusCodes.Status400BadRequest);
+
+    private static IResult Unavailable() =>
+        Results.Json(
+            new
+            {
+                title = "Service Unavailable",
+                status = StatusCodes.Status503ServiceUnavailable,
+                detail = "Enable BuildZync:EnableSyntheticFixtures in Development/Testing."
+            },
+            statusCode: StatusCodes.Status503ServiceUnavailable);
+}

@@ -8,6 +8,7 @@ public sealed record SessionFamilySummary(
     DateTimeOffset? LastActiveAt,
     DateTimeOffset IdleExpiresAt,
     DateTimeOffset FamilyExpiresAt,
+    DateTimeOffset ExpiresAt,
     bool IsCurrent);
 
 /// <summary>
@@ -48,6 +49,7 @@ public static class SessionManagementRules
         var activeRows = await workspace.GetActiveSessionsForUserAsync(canonicalUserId, now, cancellationToken);
         return activeRows
             .Where(session => session.RevokedAt is null && session.ExpiresAt > now && session.FamilyExpiresAt > now)
+            .Where(session => session.RevokedAt is null && session.ExpiresAt > now)
             .GroupBy(session => session.FamilyId, StringComparer.Ordinal)
             .Select(family =>
             {

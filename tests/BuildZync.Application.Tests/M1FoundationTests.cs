@@ -149,6 +149,7 @@ public class M1FoundationTests
         Assert.Equal(2, sessions.Count);
         Assert.True(sessions[0].IsCurrent);
         Assert.Equal(Now.AddHours(2), sessions[0].IdleExpiresAt);
+        Assert.Equal(Now.AddHours(2), sessions[0].ExpiresAt);
         Assert.Equal(Now.AddMinutes(1), sessions[0].LastActiveAt);
         Assert.False(sessions[1].IsCurrent);
         var wire = System.Text.Json.JsonSerializer.Serialize(sessions);
