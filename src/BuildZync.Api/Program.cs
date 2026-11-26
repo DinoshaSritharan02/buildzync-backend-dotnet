@@ -159,7 +159,10 @@ app.MapActiveProjectForecastEndpoints();
 app.MapAdminGovernanceSkeletonEndpoints();
 app.MapAdminGovernanceOperationalEndpoints();
 
-app.UseHttpsRedirection();
+if (!app.Environment.IsDevelopment())
+{
+    app.UseHttpsRedirection();
+}
 app.UseCors();
 app.UseAuthentication();
 app.UseAuthorization();

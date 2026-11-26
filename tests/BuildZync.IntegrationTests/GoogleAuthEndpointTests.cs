@@ -458,6 +458,66 @@ public class GoogleAuthEndpointTests : IDisposable
         Assert.Equal(HttpStatusCode.BadRequest, secondResponse.StatusCode);
     }
 
+    [Fact]
+    public async Task GetClientConfig_WhenLocalDevLiveGoogleEnabled_ReturnsClientIds()
+    {
+        await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.UseSetting($"ConnectionStrings:{BuildZyncConnection.Name}", ModelOnlyConnectionString);
+            builder.UseSetting("BuildZync:GoogleOidc:Issuer", TestIssuer);
+            builder.UseSetting("BuildZync:GoogleOidc:OwnerFlutterAudience", OwnerAudience);
+            builder.UseSetting("BuildZync:GoogleOidc:ContractorAngularAudience", ContractorAudience);
+            builder.UseSetting("BuildZync:LocalDev:EnableLiveGoogleOidc", "true");
+        });
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync("/v1/auth/google/config");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var config = await response.Content.ReadFromJsonAsync<GoogleClientConfigResponse>();
+        Assert.NotNull(config);
+        Assert.True(config.Enabled);
+        Assert.Equal(ContractorAudience, config.ContractorClientId);
+        Assert.Equal(OwnerAudience, config.OwnerClientId);
+    }
+
+    [Fact]
+    public async Task Exchange_ValidTokenForUnlinkedUser_IncludesEmailInOnboardingResult()
+    {
+        await using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+
+        var createResponse = await client.PostAsJsonAsync("/v1/auth/google/attempts",
+            new GoogleAttemptRequest("AngularContractor", "CONTRACTOR_PM"));
+        var receipt = await createResponse.Content.ReadFromJsonAsync<GoogleAttemptReceipt>();
+        Assert.NotNull(receipt);
+
+        var now = DateTimeOffset.UtcNow;
+        var token = GoogleIdTokenFixtureSigner.CreateToken(
+            _rsa,
+            issuer: TestIssuer,
+            audience: ContractorAudience,
+            subject: "new-google-contractor-sub",
+            nonce: receipt.Nonce,
+            email: "new.contractor@lankabuild.lk",
+            issuedAt: now.AddSeconds(-5),
+            expires: now.AddMinutes(10));
+
+        var response = await client.PostAsJsonAsync("/v1/auth/google/exchange", new GoogleExchangeRequest(
+            AttemptId: receipt.AttemptId,
+            State: receipt.State,
+            ClientPlatform: "AngularContractor",
+            Proof: new GoogleProofDto(IdToken: token)));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var result = await response.Content.ReadFromJsonAsync<GoogleExchangeResult>();
+        Assert.NotNull(result);
+        Assert.Equal("OnboardingRequired", result.Outcome);
+        Assert.False(string.IsNullOrWhiteSpace(result.OnboardingTicket));
+        Assert.Equal("new.contractor@lankabuild.lk", result.Email);
+    }
+
     private sealed class TestGoogleIdentityDirectory : IGoogleIdentityDirectory
     {
         public readonly Dictionary<(string Issuer, string Subject), LinkedGoogleAccount> LinkedAccounts = new();

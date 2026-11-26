@@ -90,6 +90,18 @@ public static class GoogleOidcServiceRegistration
                 return new IdentityModelGoogleIdTokenAuthenticator(opt.AllowedIssuers, opt.SigningKeys);
             }
 
+            if (environment.IsDevelopment() &&
+                string.Equals(
+                    configuration["BuildZync:LocalDev:EnableLiveGoogleOidc"],
+                    "true",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return new IdentityModelGoogleIdTokenAuthenticator(
+                    opt.AllowedIssuers,
+                    sp.GetRequiredService<IGoogleJwksSigningKeyProvider>(),
+                    opt.AllowedAudiences);
+            }
+
             if (environment.IsDevelopment() && opt.EnableTestSigningKeys)
             {
                 var rsa = RSA.Create(2048);
@@ -104,7 +116,8 @@ public static class GoogleOidcServiceRegistration
             {
                 return new IdentityModelGoogleIdTokenAuthenticator(
                     opt.AllowedIssuers,
-                    sp.GetRequiredService<IGoogleJwksSigningKeyProvider>());
+                    sp.GetRequiredService<IGoogleJwksSigningKeyProvider>(),
+                    opt.AllowedAudiences);
             }
 
             return new ClosedGoogleIdTokenAuthenticator();

@@ -20,6 +20,13 @@ public static class GoogleAuthEndpoints
     {
         var group = endpoints.MapGroup("/v1/auth/google");
 
+        group.MapGet("/config", GetClientConfig)
+            .AllowAnonymous()
+            .WithName("GetGoogleClientConfig")
+            .WithSummary("Expose configured public Google OAuth Client IDs and availability for web and mobile clients")
+            .Produces<GoogleClientConfigResponse>(StatusCodes.Status200OK)
+            .RequireCors("BuildZyncSessionBrowser");
+
         group.MapPost("/attempts", CreateAttempt)
             .AllowAnonymous()
             .WithName("CreateGoogleAttempt")
@@ -52,6 +59,33 @@ public static class GoogleAuthEndpoints
 
         return endpoints;
     }
+
+    private static IResult GetClientConfig(
+        HttpContext context,
+        GoogleOidcOptions options,
+        IConfiguration configuration,
+        IHostEnvironment environment)
+    {
+        NoStore(context.Response);
+        var liveDevEnabled = environment.IsDevelopment()
+            && configuration.GetValue<bool>("BuildZync:LocalDev:EnableLiveGoogleOidc");
+        var enabled = liveDevEnabled || GoogleOidcProductionGate.LiveProviderDecisionsApproved;
+        var contractorClientId = IsRealGoogleClientId(options.ContractorAngularAudience)
+            ? options.ContractorAngularAudience!.Trim()
+            : null;
+        var ownerClientId = IsRealGoogleClientId(options.OwnerFlutterAudience)
+            ? options.OwnerFlutterAudience!.Trim()
+            : null;
+
+        return Results.Ok(new GoogleClientConfigResponse(
+            Enabled: enabled && (!string.IsNullOrWhiteSpace(contractorClientId) || !string.IsNullOrWhiteSpace(ownerClientId)),
+            ContractorClientId: contractorClientId,
+            OwnerClientId: ownerClientId));
+    }
+
+    private static bool IsRealGoogleClientId(string? value) =>
+        !string.IsNullOrWhiteSpace(value)
+        && value.Trim().EndsWith(".apps.googleusercontent.com", StringComparison.OrdinalIgnoreCase);
 
     private static IResult CreateAttempt(
         HttpContext context,
@@ -154,7 +188,9 @@ public static class GoogleAuthEndpoints
                 "OnboardingRequired",
                 Session: null,
                 OnboardingTicket: decision.OnboardingTicket?.TicketId,
-                ExpiresAt: decision.OnboardingTicket?.ExpiresAt));
+                ExpiresAt: decision.OnboardingTicket?.ExpiresAt,
+                Email: decision.OnboardingTicket?.EmailAtProof,
+                FullName: decision.FullName));
         }
 
         if (decision.Outcome == GoogleBindingOutcome.AccountLinkRequired)
