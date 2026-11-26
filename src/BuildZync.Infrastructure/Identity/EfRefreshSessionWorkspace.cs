@@ -8,7 +8,6 @@ namespace BuildZync.Infrastructure.Identity;
 /// <summary>
 /// EF persistence adapter for refresh-session operations. This adapter is not a
 /// session issuer and does not activate the approval-gated production session issuer.
-/// session issuer and does not activate the OPEN_POLICY production session gate.
 /// </summary>
 public sealed class EfRefreshSessionWorkspace(BuildZyncDbContext dbContext) : IRefreshSessionWorkspace
 {
@@ -23,10 +22,10 @@ public sealed class EfRefreshSessionWorkspace(BuildZyncDbContext dbContext) : IR
             .ExecuteUpdate(update => update.SetProperty(candidate => candidate.RevokedAt, at));
     }
 
-    public void RevokeFamily(string familyId, DateTimeOffset at)
+    public void RevokeFamily(string userId, string familyId, DateTimeOffset at)
     {
         dbContext.Set<AuthSession>()
-            .Where(session => session.FamilyId == familyId && session.RevokedAt == null)
+            .Where(session => session.UserId == userId && session.FamilyId == familyId && session.RevokedAt == null)
             .ExecuteUpdate(update => update.SetProperty(session => session.RevokedAt, at));
     }
 
@@ -40,7 +39,10 @@ public sealed class EfRefreshSessionWorkspace(BuildZyncDbContext dbContext) : IR
     {
         if (!string.Equals(current.UserId, replacement.UserId, StringComparison.Ordinal)
             || !string.Equals(current.FamilyId, replacement.FamilyId, StringComparison.Ordinal)
-            || replacement.ExpiresAt <= at)
+            || replacement.ExpiresAt <= at
+            || replacement.FamilyExpiresAt != current.FamilyExpiresAt
+            || replacement.ExpiresAt > replacement.FamilyExpiresAt
+            || replacement.UserTokenVersion != current.UserTokenVersion)
         {
             return false;
         }
@@ -53,6 +55,7 @@ public sealed class EfRefreshSessionWorkspace(BuildZyncDbContext dbContext) : IR
             WHERE id = {current.Id}
               AND user_id = {current.UserId}
               AND family_id = {current.FamilyId}
+              AND family_expires_at > {at}
               AND refresh_token_hash = {current.RefreshTokenHash}
               AND revoked_at IS NULL
               AND expires_at > {at}

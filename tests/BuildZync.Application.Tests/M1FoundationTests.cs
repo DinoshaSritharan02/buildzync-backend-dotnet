@@ -27,6 +27,26 @@ public class M1FoundationTests
     }
 
     [Fact]
+    public void Session_family_policy_enforces_approved_lifetimes_and_limits_without_sliding_absolute_expiry()
+    {
+        var standard = SessionFamilyPolicy.For(AccountCategories.ProjectOwner);
+        Assert.Equal(TimeSpan.FromDays(7), standard.IdleLifetime);
+        Assert.Equal(TimeSpan.FromDays(30), standard.AbsoluteLifetime);
+        Assert.Equal(5, standard.MaximumActiveFamilies);
+        var admin = SessionFamilyPolicy.For(AccountCategories.PlatformAdmin);
+        Assert.Equal(TimeSpan.FromMinutes(15), admin.IdleLifetime);
+        Assert.Equal(TimeSpan.FromHours(8), admin.AbsoluteLifetime);
+        Assert.Equal(2, admin.MaximumActiveFamilies);
+
+        var absolute = SessionFamilyPolicy.AbsoluteExpiry(AccountCategories.ProjectOwner, Now);
+        Assert.Equal(Now.AddDays(30), absolute);
+        Assert.Equal(absolute, SessionFamilyPolicy.IdleExpiry(AccountCategories.ProjectOwner, Now.AddDays(29), absolute));
+        Assert.True(SessionFamilyPolicy.CanAddFamily(AccountCategories.PlatformAdmin, 1));
+        Assert.False(SessionFamilyPolicy.CanAddFamily(AccountCategories.PlatformAdmin, 2));
+        Assert.False(SessionFamilyPolicy.CanAddFamily(AccountCategories.ProjectOwner, 5));
+    }
+
+    [Fact]
     public void Refresh_rotation_rejects_expiry_revocation_version_replay_race_and_cross_user()
     {
         var store = new LockedRefreshStore();
@@ -84,7 +104,7 @@ public class M1FoundationTests
     {
         var store = new LockedRefreshStore();
         Seed(store, "fam_out", "refresh-out", Now.AddMinutes(5));
-        RefreshSessionRules.Logout("fam_out", Now, store);
+        RefreshSessionRules.Logout("usr_1", "fam_out", Now, store);
         var afterLogout = RefreshSessionRules.Rotate(Command("refresh-out", AccountStates.Active, 1, 1, Now, Now.AddMinutes(5)), store);
         Assert.Equal(RefreshRejection.Replayed, afterLogout.Rejection);
 
@@ -128,7 +148,7 @@ public class M1FoundationTests
 
         Assert.Equal(2, sessions.Count);
         Assert.True(sessions[0].IsCurrent);
-        Assert.Equal(Now.AddHours(2), sessions[0].ExpiresAt);
+        Assert.Equal(Now.AddHours(2), sessions[0].IdleExpiresAt);
         Assert.Equal(Now.AddMinutes(1), sessions[0].LastActiveAt);
         Assert.False(sessions[1].IsCurrent);
         var wire = System.Text.Json.JsonSerializer.Serialize(sessions);
@@ -297,7 +317,8 @@ public class M1FoundationTests
             RefreshTokenHash = SecretDigest.Sha256Hex(token),
             FamilyId = family,
             CreatedAt = Now,
-            ExpiresAt = expires
+            ExpiresAt = expires,
+            FamilyExpiresAt = expires.AddDays(1)
         };
         store.Add(session);
         return session;
@@ -311,6 +332,7 @@ public class M1FoundationTests
         FamilyId = family,
         CreatedAt = Now,
         ExpiresAt = expires,
+        FamilyExpiresAt = expires.AddDays(1),
         ClientLabel = clientLabel
     };
 
@@ -352,11 +374,11 @@ public class M1FoundationTests
             }
         }
 
-        public void RevokeFamily(string familyId, DateTimeOffset at)
+        public void RevokeFamily(string userId, string familyId, DateTimeOffset at)
         {
             lock (_gate)
             {
-                foreach (var session in _sessions.Where(session => session.FamilyId == familyId))
+                foreach (var session in _sessions.Where(session => session.UserId == userId && session.FamilyId == familyId))
                 {
                     session.RevokedAt = at;
                 }

@@ -20,13 +20,14 @@ public class M0SchemaGovernanceTests
     }
 
     [Fact]
-    public void M1_extension_has_seventeen_ordered_migrations_and_ninety_eight_tables()
+    public void M1_extension_has_eighteen_ordered_migrations_and_ninety_eight_tables()
     {
         var inventory = SchemaChangeGovernance.InspectRepository(FindRepositoryRoot(), expectedTableCount: 98);
 
         Assert.True(inventory.Accepted, inventory.Reason);
-        Assert.Equal(17, inventory.MigrationIds.Count);
+        Assert.Equal(18, inventory.MigrationIds.Count);
         Assert.EndsWith("_AddOidcLoginAttempts", inventory.MigrationIds[16], StringComparison.Ordinal);
+        Assert.EndsWith("_AddM102SessionFamilySecurityState", inventory.MigrationIds[17], StringComparison.Ordinal);
     }
 
     [Fact]

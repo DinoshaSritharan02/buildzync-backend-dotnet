@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
+using System.Runtime.Versioning;
 using BuildZync.Api.Authentication;
 using BuildZync.Application.Identity.Sessions;
 using BuildZync.Domain.Modules.Identity;
@@ -21,6 +22,25 @@ public sealed class BuildZyncAccessTokenTests
     private const string Issuer = "https://issuer.example.test/buildzync";
     private const string KeyId = "test-rsa-3072-v1";
     private static DateTimeOffset Now => DateTimeOffset.UtcNow;
+
+    [Fact]
+    public void Managed_certificate_provider_rejects_exportable_or_unsupported_private_keys()
+    {
+        if (!OperatingSystem.IsWindows())
+        {
+            return;
+        }
+
+        using var nonExportableKey = CreateCngRsa(CngExportPolicies.None);
+        using var exportableKey = CreateCngRsa(CngExportPolicies.AllowExport);
+        using var archivableKey = CreateCngRsa(CngExportPolicies.AllowArchiving);
+        using var unsupportedKey = RSA.Create(3072);
+
+        Assert.True(CertificateStoreBuildZyncSigningKeyProvider.HasNonExportablePrivateKey(nonExportableKey));
+        Assert.False(CertificateStoreBuildZyncSigningKeyProvider.HasNonExportablePrivateKey(exportableKey));
+        Assert.False(CertificateStoreBuildZyncSigningKeyProvider.HasNonExportablePrivateKey(archivableKey));
+        Assert.False(CertificateStoreBuildZyncSigningKeyProvider.HasNonExportablePrivateKey(unsupportedKey));
+    }
 
     [Fact]
     public async Task Owner_access_token_has_approved_claims_type_key_and_lifetime()
@@ -269,6 +289,16 @@ public sealed class BuildZyncAccessTokenTests
             KeyId,
             new SigningCredentials(key, SecurityAlgorithms.RsaSha256),
             rsa.KeySize);
+    }
+
+    [SupportedOSPlatform("windows")]
+    private static RSACng CreateCngRsa(CngExportPolicies exportPolicy)
+    {
+        var key = CngKey.Create(CngAlgorithm.Rsa, null, new CngKeyCreationParameters
+        {
+            ExportPolicy = exportPolicy
+        });
+        return new RSACng(key);
     }
 
     private sealed class CountingSigningKeyProvider : IBuildZyncSigningKeyProvider

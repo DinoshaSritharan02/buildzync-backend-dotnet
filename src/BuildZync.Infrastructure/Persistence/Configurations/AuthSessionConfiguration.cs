@@ -37,6 +37,9 @@ public class AuthSessionConfiguration : IEntityTypeConfiguration<AuthSession>
         builder.HasIndex(session => session.RefreshTokenHash)
             .IsUnique();
 
+        builder.HasIndex(session => new { session.UserId, session.FamilyId, session.FamilyExpiresAt })
+            .HasDatabaseName("ix_auth_sessions_user_family_absolute_expiry");
+
         builder.Property(session => session.FamilyId)
             .HasColumnName("family_id")
             .HasMaxLength(64)
@@ -51,6 +54,22 @@ public class AuthSessionConfiguration : IEntityTypeConfiguration<AuthSession>
             .HasColumnName("expires_at")
             .HasColumnType("timestamptz")
             .IsRequired();
+
+        builder.Property(session => session.FamilyExpiresAt)
+            .HasColumnName("family_expires_at")
+            .HasColumnType("timestamptz")
+            .IsRequired();
+
+        builder.Property(session => session.UserTokenVersion)
+            .HasColumnName("user_token_version")
+            .IsRequired();
+
+        builder.Property(session => session.MfaVerifiedAt)
+            .HasColumnName("mfa_verified_at")
+            .HasColumnType("timestamptz");
+
+        builder.ToTable("auth_sessions", table => table.HasCheckConstraint(
+            "ck_auth_sessions_idle_expiry_within_family", "expires_at <= family_expires_at"));
 
         builder.Property(session => session.LastUsedAt)
             .HasColumnName("last_used_at")

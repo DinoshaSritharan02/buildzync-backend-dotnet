@@ -15,7 +15,7 @@ public sealed class EfActiveSessionStateResolver(BuildZyncDbContext dbContext) :
         var user = await dbContext.Users
             .AsNoTracking()
             .Where(candidate => candidate.Id == canonicalUserId && candidate.AccountState == AccountStates.Active)
-            .Select(candidate => new { candidate.Id, candidate.AccountCategory })
+            .Select(candidate => new { candidate.Id, candidate.AccountCategory, candidate.MfaEnabled, candidate.TokenVersion })
             .SingleOrDefaultAsync(cancellationToken);
 
         if (user is null)
@@ -30,7 +30,14 @@ public sealed class EfActiveSessionStateResolver(BuildZyncDbContext dbContext) :
                 session.UserId == user.Id
                 && session.FamilyId == sessionFamilyId
                 && session.RevokedAt == null
-                && session.ExpiresAt > now,
+                && session.UserTokenVersion == user.TokenVersion
+                && session.ExpiresAt > now
+                && session.FamilyExpiresAt > now
+                && (user.AccountCategory != AccountCategories.PlatformAdmin
+                    || (user.MfaEnabled
+                        && session.MfaVerifiedAt != null
+                        && session.MfaVerifiedAt <= session.CreatedAt
+                        && session.CreatedAt - session.MfaVerifiedAt <= TimeSpan.FromMinutes(5))),
                 cancellationToken);
 
         return familyIsActive ? new ActiveSessionState(user.AccountCategory) : null;

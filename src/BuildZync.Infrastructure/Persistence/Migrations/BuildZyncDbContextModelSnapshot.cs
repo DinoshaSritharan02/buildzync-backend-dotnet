@@ -4411,6 +4411,10 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamptz")
                         .HasColumnName("expires_at");
 
+                    b.Property<DateTimeOffset>("FamilyExpiresAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("family_expires_at");
+
                     b.Property<string>("FamilyId")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -4420,6 +4424,10 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                     b.Property<DateTimeOffset?>("LastUsedAt")
                         .HasColumnType("timestamptz")
                         .HasColumnName("last_used_at");
+
+                    b.Property<DateTimeOffset?>("MfaVerifiedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("mfa_verified_at");
 
                     b.Property<string>("RefreshTokenHash")
                         .IsRequired()
@@ -4438,14 +4446,22 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("user_id");
 
+                    b.Property<int>("UserTokenVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("user_token_version");
+
                     b.HasKey("Id");
 
                     b.HasIndex("RefreshTokenHash")
                         .IsUnique();
 
-                    b.HasIndex("UserId");
+                    b.HasIndex("UserId", "FamilyId", "FamilyExpiresAt")
+                        .HasDatabaseName("ix_auth_sessions_user_family_absolute_expiry");
 
-                    b.ToTable("auth_sessions", (string)null);
+                    b.ToTable("auth_sessions", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_auth_sessions_idle_expiry_within_family", "expires_at <= family_expires_at");
+                        });
                 });
 
             modelBuilder.Entity("BuildZync.Domain.Modules.Identity.OidcLoginAttemptEntity", b =>

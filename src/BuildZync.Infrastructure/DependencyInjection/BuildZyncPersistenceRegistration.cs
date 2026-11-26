@@ -18,7 +18,10 @@ public static class BuildZyncPersistenceRegistration
         services.AddDbContext<BuildZyncDbContext>(options => options.UseNpgsql(connectionString));
         services.AddScoped<IRefreshSessionWorkspace, EfRefreshSessionWorkspace>();
         services.AddScoped<ISessionManagementWorkspace, EfSessionManagementWorkspace>();
+        services.AddScoped<ISessionFamilyWorkspace, EfSessionFamilyWorkspace>();
         services.AddScoped<IActiveSessionStateResolver, EfActiveSessionStateResolver>();
+        services.AddScoped<ISessionIssuanceGate, ProductionSessionIssuanceGate>();
+        services.AddScoped<ITrustedSessionCreationService, EfTrustedSessionCreationService>();
         return services;
     }
 }
