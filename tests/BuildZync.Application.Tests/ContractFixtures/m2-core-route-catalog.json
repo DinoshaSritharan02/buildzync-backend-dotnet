@@ -1,0 +1,23 @@
+{
+  "maturity": "APPROVED_UNPUBLISHED",
+  "operations": [
+    { "method": "POST", "path": "/v1/owner/projects", "published": false, "approval": "APPROVED_UNPUBLISHED", "registerStatus": "approved_limited_2026-11-26" },
+    { "method": "GET", "path": "/v1/owner/projects/{projectId}", "published": false, "approval": "APPROVED_UNPUBLISHED", "registerStatus": "approved_limited_2026-11-26" },
+    { "method": "PATCH", "path": "/v1/owner/projects/{projectId}", "published": false, "approval": "APPROVED_UNPUBLISHED", "registerStatus": "approved_limited_2026-11-26" },
+    { "method": "GET", "path": "/v1/public/contractors", "published": false, "approval": "APPROVED_UNPUBLISHED", "registerStatus": "approved_limited_2026-11-26" },
+    { "method": "POST", "path": "/v1/owner/projects/{projectId}/tenders", "published": false, "approval": "PENDING", "registerStatus": "documented_untyped_detail_review" },
+    { "method": "GET", "path": "/v1/owner/projects/{projectId}/tenders", "published": false, "approval": "PENDING", "registerStatus": "documented_untyped_detail_review" },
+    { "method": "GET", "path": "/v1/owner/projects/{projectId}/tenders/{tenderId}/quotes", "published": false, "approval": "PENDING", "registerStatus": "documented_untyped_detail_review" },
+    { "method": "GET", "path": "/v1/owner/projects/{projectId}/tenders/{tenderId}/bids-comparison", "published": false, "approval": "APPROVED_UNPUBLISHED", "registerStatus": "approved_limited_2026-11-26" },
+    { "method": "GET", "path": "/v1/owner/quotations/{quotationId}", "published": false, "approval": "PENDING", "registerStatus": "documented_untyped_detail_review" },
+    { "method": "GET", "path": "/v1/contractor/tenders", "published": false, "approval": "PENDING", "registerStatus": "documented_untyped_detail_review" },
+    { "method": "GET", "path": "/v1/contractor/tenders/{tenderId}", "published": false, "approval": "PENDING", "registerStatus": "documented_untyped_detail_review" },
+    { "method": "POST", "path": "/v1/contractor/tenders/{tenderId}/decline", "published": false, "approval": "APPROVED_UNPUBLISHED", "registerStatus": "approved_limited_2026-11-26" },
+    { "method": "POST", "path": "/v1/contractor/tenders/{tenderId}/quotes", "published": false, "approval": "PENDING", "registerStatus": "documented_untyped_detail_review" },
+    { "method": "PATCH", "path": "/v1/contractor/quotations/{quotationId}", "published": false, "approval": "PENDING", "registerStatus": "documented_untyped_detail_review" },
+    { "method": "POST", "path": "/v1/contractor/quotations/{quotationId}/submit", "published": false, "approval": "PENDING", "registerStatus": "documented_untyped_detail_review" },
+    { "method": "POST", "path": "/v1/contractor/quotations/{quotationId}/revisions", "published": false, "approval": "PENDING", "registerStatus": "documented_untyped_detail_review" },
+    { "method": "GET", "path": "/v1/quotations/{quotationId}/boq-lines", "published": false, "approval": "PENDING", "registerStatus": "documented_untyped_detail_review" },
+    { "method": "POST", "path": "/v1/contractor/tenders/{tenderId}/accept", "published": false, "approval": "APPROVED_UNPUBLISHED", "registerStatus": "approved_limited_2026-11-26" }
+  ]
+}
