@@ -153,7 +153,11 @@ public sealed class M2CoreContractTests
             Explanation = "Capacity is full",
             ReasonCode = "BUSY"
         }).Failure);
-        Assert.Equal(InvitationDecisions.Accept, M2RequestMaps.Accept("tin_1", new TenderAcceptRequest()).Value!.Decision);
+        var accepted = M2RequestMaps.Accept("tin_1", null);
+        Assert.Equal(InvitationDecisions.Accept, accepted.Value!.Decision);
+        Assert.Null(accepted.Value.ClientSuppliedOrganisationId);
+        Assert.Equal("invalid-metadata", M2RequestMaps.Accept("tin_1", new TenderAcceptRequest()).Failure);
+        Assert.Equal("invalid-metadata", M2RequestMaps.Accept("tin_1", new TenderAcceptRequest { OrganisationId = "org_forged" }).Failure);
 
         Assert.Equal("duration-unit-unsupported", M2RequestMaps.Quotation("tin_1", new QuotationWriteRequest
         {

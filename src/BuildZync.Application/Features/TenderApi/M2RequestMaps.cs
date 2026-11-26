@@ -138,9 +138,9 @@ public static class M2RequestMaps
 
     public static M2Mapped<InvitationResponseInput> Accept(string invitationId, TenderAcceptRequest? request)
     {
-        if (!string.IsNullOrWhiteSpace(request?.OrganisationId))
+        if (request is not null)
         {
-            return M2Mapped<InvitationResponseInput>.Reject("client-organisation-rejected");
+            return M2Mapped<InvitationResponseInput>.Reject("invalid-metadata");
         }
 
         return M2Mapped<InvitationResponseInput>.Accept(new InvitationResponseInput(

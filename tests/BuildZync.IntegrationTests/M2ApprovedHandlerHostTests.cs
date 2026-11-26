@@ -1,13 +1,21 @@
 using System.Security.Claims;
+using System.Text;
 using System.Text.Json;
 using BuildZync.Api.Endpoints.Tender;
+using BuildZync.Application.Features.OwnerDrafts;
+using BuildZync.Application.Features.OwnerQuoteComparison;
+using BuildZync.Application.Features.PrivateInvitations;
 using BuildZync.Application.Features.TenderApi;
 using BuildZync.Application.Identity;
 using BuildZync.Application.Identity.Sessions;
+using BuildZync.Contracts;
 using BuildZync.Contracts.Modules.Tender.Proposed;
 using BuildZync.Domain.Modules.Identity;
+using BuildZync.Domain.Modules.Organisations;
+using BuildZync.Domain.Modules.Projects.OwnerDraft;
+using BuildZync.Domain.Modules.Tender;
+using BuildZync.Domain.Modules.Tender.PrivateInvitation;
 using BuildZync.Infrastructure.Identity;
-using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
@@ -26,22 +34,16 @@ public sealed class M2ApprovedHandlerHostTests
     }
 
     [Fact]
-    public void Prepared_route_table_authorizes_protected_operations_and_leaves_the_directory_public()
+    public void Direct_registration_is_refused_while_publication_is_disabled()
     {
-        var builder = WebApplication.CreateBuilder();
-        builder.WebHost.UseSetting("urls", "http://127.0.0.1:0");
-        var app = builder.Build();
-        M2ApprovedEndpointMap.Register(app);
-
-        var routes = ((IEndpointRouteBuilder)app).DataSources
-            .SelectMany(source => source.Endpoints)
-            .Select(endpoint => endpoint as RouteEndpoint)
-            .Where(endpoint => endpoint is not null)
-            .ToArray();
-        Assert.Equal(7, routes.Length);
-        Assert.Contains(routes, route => route!.RoutePattern.RawText == "/v1/public/contractors" && !route.Metadata.OfType<IAuthorizeData>().Any());
-        Assert.Equal(6, routes.Count(route => route!.Metadata.OfType<IAuthorizeData>().Any()));
-        Assert.Contains(routes, route => route!.RoutePattern.RawText == "POST /v1/owner/projects" || route.RoutePattern.RawText == "/v1/owner/projects");
+        var endpoints = new StubEndpoints();
+        var registered = Assert.Throws<InvalidOperationException>(() => M2ApprovedEndpointMap.Register(endpoints));
+        var mapped = Assert.Throws<InvalidOperationException>(() => endpoints.MapApprovedM2Handlers());
+        Assert.Empty(endpoints.DataSources);
+        Assert.Contains("unmounted", registered.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.Contains("unmounted", mapped.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.False(M2ApprovedEndpointMap.MountedOnHost);
+        Assert.False(M2CoreEndpoints.RoutesPublished);
     }
 
     [Fact]
@@ -116,11 +118,115 @@ public sealed class M2ApprovedHandlerHostTests
         Assert.Null(missing.Actor);
     }
 
-    [Fact(Skip = "The M1 session bearer is not mounted. Execute this after AddBuildZyncJwtBearerAuthentication, UseAuthentication, and a managed signing-key provider are registered, then mount M2ApprovedEndpointMap.Register. This skip is not a pass.")]
+    [Fact]
+    public async Task Accept_with_no_body_succeeds_for_the_member_and_denies_a_non_member()
+    {
+        var invitations = new AcceptMemory();
+        var member = ContractorContext("usr_pm");
+        member.Request.ContentLength = 0;
+        var accepted = await M2ApprovedHandlers.AcceptInvitation(member, "tin_1", AcceptOperations(invitations), CancellationToken.None);
+        await accepted.ExecuteAsync(member);
+        Assert.Equal(StatusCodes.Status200OK, member.Response.StatusCode);
+        Assert.Equal("Accepted", invitations.Invitation.Status);
+        member.Response.Body.Position = 0;
+        var receipt = await JsonSerializer.DeserializeAsync<JsonElement>(member.Response.Body);
+        Assert.Equal("tin_1", receipt.GetProperty("invitationId").GetString());
+        Assert.False(receipt.TryGetProperty("errorCode", out _));
+
+        invitations.Invitation.Status = InvitationStatuses.Invited;
+        invitations.Invitation.AcceptedAt = null;
+        var stranger = ContractorContext("usr_stranger");
+        var denied = await M2ApprovedHandlers.AcceptInvitation(stranger, "tin_1", AcceptOperations(invitations), CancellationToken.None);
+        await denied.ExecuteAsync(stranger);
+        Assert.Equal(StatusCodes.Status404NotFound, stranger.Response.StatusCode);
+        Assert.Equal(InvitationStatuses.Invited, invitations.Invitation.Status);
+        stranger.Response.Body.Position = 0;
+        var problem = await JsonSerializer.DeserializeAsync<JsonElement>(stranger.Response.Body);
+        Assert.Equal("not-found", problem.GetProperty("code").GetString());
+
+        var anonymous = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
+        anonymous.Request.ContentType = "application/json";
+        anonymous.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes("{\"organisationId\":\"org_forged\"}"));
+        anonymous.Request.ContentLength = anonymous.Request.Body.Length;
+        var unauthenticated = await M2ApprovedHandlers.AcceptInvitation(anonymous, "tin_1", AcceptOperations(invitations), CancellationToken.None);
+        await unauthenticated.ExecuteAsync(anonymous);
+        Assert.Equal(StatusCodes.Status401Unauthorized, anonymous.Response.StatusCode);
+        Assert.Equal(InvitationStatuses.Invited, invitations.Invitation.Status);
+    }
+
+    [Theory]
+    [InlineData("application/json", "{}")]
+    [InlineData("application/json", "{\"extra\":1}")]
+    [InlineData("application/json", "{\"organisationId\":\"org_forged\"}")]
+    [InlineData("application/json", "")]
+    [InlineData(null, "body")]
+    public async Task Accept_rejects_a_present_body_or_content_type(string? contentType, string body)
+    {
+        var invitations = new AcceptMemory();
+        var http = ContractorContext("usr_pm");
+        var bytes = Encoding.UTF8.GetBytes(body);
+        http.Request.Body = new MemoryStream(bytes);
+        http.Request.ContentLength = bytes.Length;
+        if (contentType is not null)
+        {
+            http.Request.ContentType = contentType;
+        }
+
+        var result = await M2ApprovedHandlers.AcceptInvitation(http, "tin_1", AcceptOperations(invitations), CancellationToken.None);
+        await result.ExecuteAsync(http);
+        Assert.Equal(StatusCodes.Status400BadRequest, http.Response.StatusCode);
+        Assert.Equal(InvitationStatuses.Invited, invitations.Invitation.Status);
+        http.Response.Body.Position = 0;
+        var problem = await JsonSerializer.DeserializeAsync<JsonElement>(http.Response.Body);
+        Assert.Equal("invalid-metadata", problem.GetProperty("code").GetString());
+        Assert.False(problem.TryGetProperty("errorCode", out _));
+    }
+
+    [Fact]
+    public async Task Accept_rejects_a_chunked_body_when_content_length_is_unknown()
+    {
+        var invitations = new AcceptMemory();
+        var http = ContractorContext("usr_pm");
+        http.Request.Body = new OneShotBodyStream(Encoding.UTF8.GetBytes("{\"organisationId\":\"org_forged\"}"));
+        http.Request.ContentLength = null;
+        http.Request.Headers.TransferEncoding = "chunked";
+
+        var result = await M2ApprovedHandlers.AcceptInvitation(http, "tin_1", AcceptOperations(invitations), CancellationToken.None);
+        await result.ExecuteAsync(http);
+        Assert.Equal(StatusCodes.Status400BadRequest, http.Response.StatusCode);
+        Assert.Equal(InvitationStatuses.Invited, invitations.Invitation.Status);
+        http.Response.Body.Position = 0;
+        var problem = await JsonSerializer.DeserializeAsync<JsonElement>(http.Response.Body);
+        Assert.Equal("invalid-metadata", problem.GetProperty("code").GetString());
+    }
+
+    [Fact(Skip = M2LiveBearerReadiness.SkipReason)]
     public void Live_bearer_denies_a_foreign_owner_and_a_non_member_contractor()
     {
-        Assert.False(SessionProductionGate.IssuanceApproved);
-        Assert.False(M2CoreEndpoints.RoutesPublished);
+        throw new InvalidOperationException(M2LiveBearerReadiness.SkipReason);
+    }
+
+    private static M2ApprovedOperations AcceptOperations(AcceptMemory invitations) =>
+        new(
+            new OwnerDraftApplicationService(new EmptyDraftStore(), new GuidDraftIdGenerator()),
+            new PrivateInvitationApplicationService(
+                invitations,
+                new GuidPrivateInvitationIdGenerator(),
+                new FixedClock()),
+            new OwnerQuoteComparisonService(new EmptyComparisonStore()));
+
+    private static DefaultHttpContext ContractorContext(string userId)
+    {
+        var http = new DefaultHttpContext();
+        http.Response.Body = new MemoryStream();
+        http.User = new ClaimsPrincipal(new ClaimsIdentity(
+        [
+            new Claim("sub", userId),
+            new Claim("sid", "family_1"),
+            new Claim("org", "org_forged")
+        ], authenticationType: "Bearer"));
+        http.RequestServices = new ResolverServices(new CategoryResolver(AccountCategories.ContractorPm));
+        return http;
     }
 
     private static M2ApprovedOperations HandlerOperations() =>
@@ -233,5 +339,130 @@ public sealed class M2ApprovedHandlerHostTests
 
         public Task<IReadOnlyList<BuildZync.Domain.Modules.Organisations.Organisation>> ListOrganisationsAsync(IReadOnlyCollection<string> organisationIds, CancellationToken cancellationToken) =>
             Task.FromResult<IReadOnlyList<BuildZync.Domain.Modules.Organisations.Organisation>>([]);
+    }
+
+    private sealed class FixedClock : IInvitationClock
+    {
+        public DateTimeOffset UtcNow => DateTimeOffset.Parse("2026-11-26T08:00:00Z");
+    }
+
+    private sealed class AcceptMemory : IPrivateInvitationStore
+    {
+        private static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-11-26T08:00:00Z");
+
+        public TenderInvitation Invitation { get; } = new()
+        {
+            Id = "tin_1",
+            ProjectId = "prj_1",
+            OrgId = "org_a",
+            InvitedByUserId = "usr_owner",
+            TenderTitle = "House",
+            TenderRefNo = "tnd_1",
+            Status = InvitationStatuses.Invited,
+            SubmissionDeadline = new DateOnly(2026, 12, 15),
+            CreatedAt = Now,
+            UpdatedAt = Now,
+            TenderRoundId = "rnd_1"
+        };
+
+        public Task<BuildZync.Domain.Modules.Projects.Project?> FindProjectAsync(string projectId, CancellationToken cancellationToken) =>
+            Task.FromResult<BuildZync.Domain.Modules.Projects.Project?>(null);
+
+        public Task<IReadOnlyList<Organisation>> ListVerifiedOrganisationsAsync(CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<Organisation>>([]);
+
+        public Task<IReadOnlyList<Organisation>> FindOrganisationsAsync(IReadOnlyCollection<string> organisationIds, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<Organisation>>([]);
+
+        public Task<IReadOnlyList<TenderInvitation>> ListProjectInvitationsAsync(string projectId, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<TenderInvitation>>([]);
+
+        public Task<TenderInvitation?> FindInvitationAsync(string invitationId, CancellationToken cancellationToken) =>
+            Task.FromResult(string.Equals(invitationId, Invitation.Id, StringComparison.Ordinal) ? Invitation : null);
+
+        public Task<IReadOnlyList<TenderInvitation>> ListInvitationsForOrganisationsAsync(IReadOnlyCollection<string> organisationIds, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<TenderInvitation>>([]);
+
+        public Task<IReadOnlyList<OrganisationMembership>> ListMembershipsAsync(string userId, CancellationToken cancellationToken)
+        {
+            IReadOnlyList<OrganisationMembership> memberships = string.Equals(userId, "usr_pm", StringComparison.Ordinal)
+                ?
+                [
+                    new OrganisationMembership
+                    {
+                        Id = "mem_1",
+                        OrgId = "org_a",
+                        UserId = userId,
+                        MembershipRole = AccountCategories.ContractorPm,
+                        Status = "Active",
+                        CreatedAt = Now
+                    }
+                ]
+                : [];
+            return Task.FromResult(memberships);
+        }
+
+        public Task<InvitationPersistenceResult> InsertRoundAsync(TenderRound round, IReadOnlyList<TenderInvitation> invitations, CancellationToken cancellationToken) =>
+            Task.FromResult(InvitationPersistenceResult.NotStored);
+
+        public Task<TenderInvitationDocument?> FindDocumentAsync(string documentId, CancellationToken cancellationToken) =>
+            Task.FromResult<TenderInvitationDocument?>(null);
+
+        public Task<bool> CommitResponseAsync(TenderInvitation updated, string expectedStatus, CancellationToken cancellationToken)
+        {
+            if (!string.Equals(Invitation.Status, expectedStatus, StringComparison.Ordinal))
+            {
+                return Task.FromResult(false);
+            }
+
+            Invitation.Status = updated.Status;
+            Invitation.AcceptedAt = updated.AcceptedAt;
+            Invitation.DeclinedReason = updated.DeclinedReason;
+            Invitation.UpdatedAt = updated.UpdatedAt;
+            return Task.FromResult(true);
+        }
+    }
+
+    private sealed class OneShotBodyStream(byte[] payload) : Stream
+    {
+        private bool sent;
+
+        public override bool CanRead => true;
+
+        public override bool CanSeek => false;
+
+        public override bool CanWrite => false;
+
+        public override long Length => throw new NotSupportedException();
+
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override void Flush()
+        {
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) => Read(buffer.AsSpan(offset, count));
+
+        public override int Read(Span<byte> buffer)
+        {
+            if (sent || payload.Length == 0 || buffer.Length == 0)
+            {
+                return 0;
+            }
+
+            sent = true;
+            buffer[0] = payload[0];
+            return 1;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+
+        public override void SetLength(long value) => throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
     }
 }

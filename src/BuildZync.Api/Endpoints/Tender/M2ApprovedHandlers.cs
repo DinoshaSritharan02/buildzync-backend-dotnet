@@ -2,6 +2,7 @@ using System.Text.Json;
 using BuildZync.Application.Features.TenderApi;
 using BuildZync.Contracts;
 using BuildZync.Contracts.Modules.Tender.Proposed;
+using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 
 namespace BuildZync.Api.Endpoints.Tender;
@@ -141,25 +142,57 @@ public static class M2ApprovedHandlers
             return Problem(M2HandlerResult.Problem("unauthenticated", http.TraceIdentifier));
         }
 
-        TenderAcceptRequest? request = null;
-        if (http.Request.ContentLength is > 0 || http.Request.Headers.ContentType.Count > 0)
+        if (await AcceptBodyIsPresentAsync(http.Request, cancellationToken))
         {
-            try
-            {
-                request = await http.Request.ReadFromJsonAsync<TenderAcceptRequest>(Json, cancellationToken);
-            }
-            catch (JsonException)
-            {
-                return Problem(M2HandlerResult.Problem("invalid-metadata", http.TraceIdentifier));
-            }
+            return Problem(M2HandlerResult.Problem("invalid-metadata", http.TraceIdentifier));
         }
 
         return ToResult(await operations.AcceptInvitationAsync(
             actor.Actor,
             tenderId,
-            request,
+            null,
             http.TraceIdentifier,
             cancellationToken));
+    }
+
+    /// <summary>
+    /// The approved accept call has no body. Any content type, declared length,
+    /// transfer encoding with bytes, or readable payload is invalid metadata.
+    /// TenderAcceptRequest is not bound from HTTP.
+    /// </summary>
+    private static async ValueTask<bool> AcceptBodyIsPresentAsync(HttpRequest request, CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrEmpty(request.ContentType) || request.Headers.ContentType.Count > 0)
+        {
+            return true;
+        }
+
+        if (request.ContentLength is > 0)
+        {
+            return true;
+        }
+
+        if (request.Body.CanSeek && request.Body.Length > request.Body.Position)
+        {
+            return true;
+        }
+
+        var lengthUnknown = request.ContentLength is null;
+        var framed = request.Headers.TransferEncoding.Count > 0;
+        if (!lengthUnknown && !framed)
+        {
+            return false;
+        }
+
+        request.EnableBuffering();
+        var buffer = new byte[1];
+        var read = await request.Body.ReadAsync(buffer.AsMemory(0, 1), cancellationToken);
+        if (request.Body.CanSeek)
+        {
+            request.Body.Position = 0;
+        }
+
+        return read > 0;
     }
 
     private static IResult ToResult(M2HandlerResult result) =>

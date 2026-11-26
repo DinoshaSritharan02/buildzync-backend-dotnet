@@ -166,6 +166,21 @@ public sealed class M2ApprovedOperationTests
         Assert.Equal("not-found", Assert.IsType<ApiProblem>(denied.Body).Code);
 
         var member = Contractor("usr_pm");
+        var bodied = await operations.AcceptInvitationAsync(member, "tin_1", new TenderAcceptRequest(), "trace", CancellationToken.None);
+        Assert.Equal(400, bodied.StatusCode);
+        Assert.Equal("invalid-metadata", Assert.IsType<ApiProblem>(bodied.Body).Code);
+        Assert.Equal(InvitationStatuses.Invited, invitations.Invitation.Status);
+
+        var forgedOrganisation = await operations.AcceptInvitationAsync(
+            member,
+            "tin_1",
+            new TenderAcceptRequest { OrganisationId = "org_forged" },
+            "trace",
+            CancellationToken.None);
+        Assert.Equal(400, forgedOrganisation.StatusCode);
+        Assert.Equal("invalid-metadata", Assert.IsType<ApiProblem>(forgedOrganisation.Body).Code);
+        Assert.Equal(InvitationStatuses.Invited, invitations.Invitation.Status);
+
         var accepted = await operations.AcceptInvitationAsync(member, "tin_1", null, "trace", CancellationToken.None);
         var receipt = Assert.IsType<TenderInvitationItem>(accepted.Body);
         Assert.Equal(M2HandlerResult.Ok, accepted.StatusCode);

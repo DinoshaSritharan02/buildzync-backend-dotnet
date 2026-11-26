@@ -9,8 +9,13 @@ public sealed class M2CoreRoutePublicationTests
     [Fact]
     public void Core_tender_routes_are_not_published()
     {
+        var endpoints = new StubEndpoints();
         Assert.False(M2CoreEndpoints.RoutesPublished);
-        Assert.Throws<InvalidOperationException>(() => M2CoreEndpoints.MapM2CoreEndpoints(new StubEndpoints()));
+        Assert.False(M2ApprovedEndpointMap.MountedOnHost);
+        Assert.Throws<InvalidOperationException>(() => M2CoreEndpoints.MapM2CoreEndpoints(endpoints));
+        Assert.Throws<InvalidOperationException>(() => M2ApprovedEndpointMap.MapApprovedM2Handlers(endpoints));
+        Assert.Throws<InvalidOperationException>(() => M2ApprovedEndpointMap.Register(endpoints));
+        Assert.Empty(endpoints.DataSources);
     }
 
     private sealed class StubEndpoints : IEndpointRouteBuilder
