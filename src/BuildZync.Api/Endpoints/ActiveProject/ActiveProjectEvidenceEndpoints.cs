@@ -4,6 +4,7 @@ using BuildZync.Contracts.Modules.PlanningQuality;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.FieldOperations.Media;
 using BuildZync.Domain.Modules.PlanningQuality.Execution;
+using BuildZync.Domain.Modules.PlanningQuality.Quality;
 
 namespace BuildZync.Api.Endpoints.ActiveProject;
 
@@ -25,6 +26,11 @@ public static class ActiveProjectEvidenceEndpoints
             .WithName("CompleteEvidenceUpload")
             .WithTags("ActiveProject")
             .WithSummary("Complete a Pending upload intent; assetId is placeholder until complete returns the real id.");
+
+        app.MapPost("/v1/files/upload-sessions/{intentId:guid}/retry", RetryUploadSession)
+            .WithName("RetryEvidenceUploadSession")
+            .WithTags("ActiveProject")
+            .WithSummary("Retry a Pending/Failed upload intent (never creates task evidence).");
 
         app.MapPost(
                 "/v1/supervisor/projects/{projectId:guid}/tasks/{taskId:guid}/complete",
@@ -104,6 +110,39 @@ public static class ActiveProjectEvidenceEndpoints
 
         workspace.SaveIntent(created.Value!);
         return Results.Ok(ToIntentDto(created.Value!));
+    }
+
+    private static async Task<IResult> RetryUploadSession(
+        Guid intentId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var actorGate = SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
+        if (actorGate.Error is not null)
+            return actorGate.Error;
+
+        var workspace = services.GetService<IEvidenceMediaWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var intent = await workspace.GetIntentAsync(intentId, cancellationToken);
+        if (intent is null)
+            return Results.NotFound();
+
+        if (intent.UploadedByUserId != actorGate.Actor!.UserId &&
+            actorGate.Actor.Role != ActorRole.ContractorPm)
+        {
+            return Forbidden("Only the intent owner (or PM) may retry this upload.");
+        }
+
+        var retried = EvidenceMediaService.RetryUploadIntent(intent);
+        if (!retried.IsSuccess)
+            return MediaFailure(retried.Error!);
+
+        workspace.SaveIntent(retried.Value!);
+        return Results.Ok(ToIntentDto(retried.Value!));
     }
 
     private static async Task<IResult> CompleteUpload(
@@ -275,6 +314,24 @@ public static class ActiveProjectEvidenceEndpoints
         var current = await workspace.GetAsync(projectId, milestoneId, cancellationToken);
         if (current is null)
             return Results.NotFound();
+
+        // Open task-linked quality issues cannot be closed by milestone sign-off (M5-05 / M6-15).
+        var quality = services.GetService<ITaskQualityIssueWorkspace>();
+        var planning = services.GetService<ITaskPlanningReadClient>();
+        if (quality is not null && planning is not null)
+        {
+            var tasks = await planning.ListTasksAsync(projectId, milestoneId, gate.Actor, cancellationToken);
+            foreach (var task in tasks)
+            {
+                var state = quality.GetOrCreate(
+                    task.TaskId, task.ProjectId, task.MilestoneId, task.PublishedToOwner);
+                if (state.IsOpen)
+                {
+                    var denied = TaskQualityIssueService.RejectCloseViaMilestoneSignOff(state);
+                    return QualityIssueHttp.ToFailureResult(denied.Error!);
+                }
+            }
+        }
 
         var accepted = MilestoneLifecycleService.Transition(
             current,

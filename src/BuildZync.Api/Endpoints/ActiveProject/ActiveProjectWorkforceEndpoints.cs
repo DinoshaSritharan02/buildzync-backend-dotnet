@@ -19,6 +19,13 @@ public static class ActiveProjectWorkforceEndpoints
             .WithTags("ActiveProject")
             .WithSummary("List organisation workforce members (records only — no login).");
 
+        app.MapGet(
+                "/v1/contractor/workforce/{memberId:guid}",
+                GetWorkforceMember)
+            .WithName("GetContractorWorkforceMember")
+            .WithTags("ActiveProject")
+            .WithSummary("Get one workforce member (no wage leak on this projection).");
+
         app.MapPost("/v1/contractor/workforce", RegisterWorkforce)
             .WithName("RegisterContractorWorkforce")
             .WithTags("ActiveProject")
@@ -51,6 +58,13 @@ public static class ActiveProjectWorkforceEndpoints
             .WithName("ListMachineryRentals")
             .WithTags("ActiveProject")
             .WithSummary("PM lists machinery hire rows for the project (firm-private rates).");
+
+        app.MapGet(
+                "/v1/contractor/projects/{projectId:guid}/machinery-rentals/{rentalId:guid}",
+                GetMachinery)
+            .WithName("GetMachineryRental")
+            .WithTags("ActiveProject")
+            .WithSummary("PM loads one machinery hire row (firm-private rates).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/machinery-rentals/{rentalId:guid}/demobilise",
@@ -103,6 +117,36 @@ public static class ActiveProjectWorkforceEndpoints
         var payload = members.Select(m => new WorkforceMemberDto(
             m.Id, m.OrganisationId, m.FullName, m.TradeType, m.IsActive)).ToList();
         return Results.Ok(payload);
+    }
+
+    private static async Task<IResult> GetWorkforceMember(
+        Guid memberId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var actorGate = SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
+        if (actorGate.Error is not null)
+            return actorGate.Error;
+
+        if (actorGate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may load organisation workforce.");
+
+        if (actorGate.Actor.OrganisationId is not Guid orgId)
+            return Forbidden("PM organisation scope is required.");
+
+        var workspace = services.GetService<IAttendanceWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var member = await workspace.GetWorkforceMemberAsync(memberId, cancellationToken);
+        if (member is null || member.OrganisationId != orgId)
+            return Results.NotFound();
+
+        // Wage/rate never appear on this member projection.
+        return Results.Ok(new WorkforceMemberDto(
+            member.Id, member.OrganisationId, member.FullName, member.TradeType, member.IsActive));
     }
 
     private static async Task<IResult> RegisterWorkforce(
@@ -323,6 +367,38 @@ public static class ActiveProjectWorkforceEndpoints
 
         var rentals = await workspace.ListMachineryAsync(projectId, orgId, cancellationToken);
         return Results.Ok(rentals.Select(ToMachineryDto).ToList());
+    }
+
+    private static async Task<IResult> GetMachinery(
+        Guid projectId,
+        Guid rentalId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+            httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may load machinery rentals.");
+
+        if (gate.Actor.OrganisationId is not Guid orgId)
+            return Forbidden("PM organisation scope is required.");
+
+        var snapshot = await gate.Client!.GetSnapshotAsync(projectId, gate.Actor, cancellationToken);
+        if (snapshot is null)
+            return Results.NotFound();
+
+        var workspace = services.GetService<IAttendanceWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var rentals = await workspace.ListMachineryAsync(projectId, orgId, cancellationToken);
+        var rental = rentals.FirstOrDefault(r => r.Id == rentalId);
+        return rental is null ? Results.NotFound() : Results.Ok(ToMachineryDto(rental));
     }
 
     private static async Task<IResult> DemobiliseMachinery(

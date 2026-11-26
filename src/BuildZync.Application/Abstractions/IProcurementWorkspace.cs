@@ -27,6 +27,8 @@ public interface IProcurementWorkspace
         Guid vendorId,
         CancellationToken cancellationToken = default);
 
+    void SaveVendor(ExternalVendorBehavior vendor);
+
     Task<IReadOnlyList<ExternalPurchaseOrderBehavior>> ListPurchaseOrdersAsync(
         Guid projectId,
         ActorContext actor,

@@ -41,7 +41,78 @@ public static class ActiveProjectTaskExecutionEndpoints
             .WithTags("ActiveProject")
             .WithSummary("Supervisor updates completion_pct (no identical double-count).");
 
+        app.MapGet(
+                "/v1/projects/{projectId:guid}/milestones/{milestoneId:guid}/execution",
+                GetMilestoneExecution)
+            .WithName("GetMilestoneExecution")
+            .WithTags("ActiveProject")
+            .WithSummary("Read-only milestone execution state.");
+
+        app.MapGet(
+                "/v1/projects/{projectId:guid}/tasks/{taskId:guid}/execution",
+                GetTaskExecution)
+            .WithName("GetTaskExecution")
+            .WithTags("ActiveProject")
+            .WithSummary("Read-only task execution progress vs lifecycle state.");
+
         return app;
+    }
+
+    private static async Task<IResult> GetTaskExecution(
+        Guid projectId,
+        Guid taskId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+            httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        var snapshot = await gate.Client!.GetSnapshotAsync(projectId, gate.Actor!, cancellationToken);
+        if (snapshot is null)
+            return Results.NotFound();
+
+        var workspace = services.GetService<ITaskExecutionWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var state = await workspace.GetAsync(projectId, taskId, cancellationToken);
+        return state is null ? Results.NotFound() : Results.Ok(ToReceipt(state));
+    }
+
+    private static async Task<IResult> GetMilestoneExecution(
+        Guid projectId,
+        Guid milestoneId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+            httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        var snapshot = await gate.Client!.GetSnapshotAsync(projectId, gate.Actor!, cancellationToken);
+        if (snapshot is null)
+            return Results.NotFound();
+
+        var workspace = services.GetService<IMilestoneExecutionWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var state = await workspace.GetAsync(projectId, milestoneId, cancellationToken);
+        return state is null
+            ? Results.NotFound()
+            : Results.Ok(new MilestoneExecutionDto(
+                state.MilestoneId,
+                state.ProjectId,
+                state.Status.ToString(),
+                state.IsLocked,
+                state.RowVersion));
     }
 
     private static async Task<IResult> AssignTask(

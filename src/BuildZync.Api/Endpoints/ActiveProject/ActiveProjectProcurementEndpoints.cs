@@ -19,6 +19,13 @@ public static class ActiveProjectProcurementEndpoints
             .WithTags("ActiveProject")
             .WithSummary("List material requests for a project (assigned actors only).");
 
+        app.MapGet(
+                "/v1/projects/{projectId:guid}/materials/requests/{materialRequestId:guid}",
+                GetMaterialRequest)
+            .WithName("GetMaterialRequest")
+            .WithTags("ActiveProject")
+            .WithSummary("Get one material request.");
+
         app.MapPost(
                 "/v1/supervisor/projects/{projectId:guid}/materials/requests",
                 CreateMaterialRequest)
@@ -39,11 +46,30 @@ public static class ActiveProjectProcurementEndpoints
             .WithSummary("List external vendor directory for the PM organisation (no login surface).");
 
         app.MapGet(
+                "/v1/contractor/vendors/{vendorId:guid}",
+                GetVendor)
+            .WithName("GetExternalVendor")
+            .WithTags("ActiveProject")
+            .WithSummary("Get one external vendor directory row (no login / contact leak as UserId).");
+
+        app.MapPost("/v1/contractor/vendors", CreateVendor)
+            .WithName("CreateExternalVendor")
+            .WithTags("ActiveProject")
+            .WithSummary("PM registers an external vendor directory record (no supplier portal).");
+
+        app.MapGet(
                 "/v1/contractor/projects/{projectId:guid}/purchase-orders",
                 ListPurchaseOrders)
             .WithName("ListPurchaseOrders")
             .WithTags("ActiveProject")
             .WithSummary("List external purchase orders for a project.");
+
+        app.MapGet(
+                "/v1/contractor/projects/{projectId:guid}/purchase-orders/{purchaseOrderId:guid}",
+                GetContractorPurchaseOrder)
+            .WithName("GetContractorPurchaseOrder")
+            .WithTags("ActiveProject")
+            .WithSummary("PM reads one external purchase order summary.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/purchase-orders",
@@ -52,12 +78,40 @@ public static class ActiveProjectProcurementEndpoints
             .WithTags("ActiveProject")
             .WithSummary("PM issues an external PO for an ApprovedForQuote material request.");
 
+        app.MapPost(
+                "/v1/contractor/projects/{projectId:guid}/purchase-orders/{purchaseOrderId:guid}/transition",
+                TransitionPurchaseOrder)
+            .WithName("TransitionPurchaseOrder")
+            .WithTags("ActiveProject")
+            .WithSummary("PM transitions PO status (e.g. IssuedExternal → Delivered).");
+
+        app.MapPost(
+                "/v1/contractor/projects/{projectId:guid}/purchase-orders/{purchaseOrderId:guid}/close",
+                ClosePurchaseOrder)
+            .WithName("ClosePurchaseOrder")
+            .WithTags("ActiveProject")
+            .WithSummary("PM closes a delivered/partial PO and marks the linked material request Fulfilled.");
+
+        app.MapGet(
+                "/v1/supervisor/projects/{projectId:guid}/purchase-orders",
+                ListSupervisorPurchaseOrders)
+            .WithName("ListSupervisorPurchaseOrders")
+            .WithTags("ActiveProject")
+            .WithSummary("Supervisor lists project POs (amounts redacted — physical GRN prep).");
+
         app.MapGet(
                 "/v1/supervisor/projects/{projectId:guid}/purchase-orders/{purchaseOrderId:guid}",
                 GetPurchaseOrderDetail)
             .WithName("GetSupervisorPurchaseOrder")
             .WithTags("ActiveProject")
             .WithSummary("Supervisor reads PO + lines for physical GRN attestation.");
+
+        app.MapGet(
+                "/v1/contractor/projects/{projectId:guid}/purchase-orders/{purchaseOrderId:guid}/receipts",
+                ListPurchaseOrderReceipts)
+            .WithName("ListPurchaseOrderReceipts")
+            .WithTags("ActiveProject")
+            .WithSummary("List GRN receipts linked to one purchase order.");
 
         app.MapPost(
                 "/v1/supervisor/projects/{projectId:guid}/purchase-orders/{purchaseOrderId:guid}/receive-grn",
@@ -70,6 +124,13 @@ public static class ActiveProjectProcurementEndpoints
             .WithName("ListMaterialReceipts")
             .WithTags("ActiveProject")
             .WithSummary("List GRN receipts for a project.");
+
+        app.MapGet(
+                "/v1/projects/{projectId:guid}/materials/receipts/{receiptId:guid}",
+                GetMaterialReceipt)
+            .WithName("GetMaterialReceipt")
+            .WithTags("ActiveProject")
+            .WithSummary("Get one GRN receipt.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/materials/receipts/{receiptId:guid}/review-exception",
@@ -98,6 +159,27 @@ public static class ActiveProjectProcurementEndpoints
 
         var items = await workspace.ListRequestsAsync(projectId, gate.Actor!, cancellationToken);
         return Results.Ok(items.Select(ToRequestSummary).ToList());
+    }
+
+    private static async Task<IResult> GetMaterialRequest(
+        Guid projectId,
+        Guid materialRequestId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        var workspace = services.GetService<IProcurementWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var item = await workspace.GetRequestAsync(
+            projectId, materialRequestId, gate.Actor!, cancellationToken);
+        return item is null ? Results.NotFound() : Results.Ok(ToRequestSummary(item));
     }
 
     private static async Task<IResult> CreateMaterialRequest(
@@ -212,11 +294,163 @@ public static class ActiveProjectProcurementEndpoints
             return Unavailable();
 
         var vendors = await workspace.ListVendorsAsync(orgId, cancellationToken);
-        var payload = vendors.Select(v => new ExternalVendorSummaryDto(
-            v.Id, v.OrganisationId, v.VendorName, v.Category, v.IsActive)).ToList();
+        var payload = vendors.Select(ToVendorSummary).ToList();
 
         // Explicit privacy: never leak phone/email/contact as UserId or login fields.
         return Results.Ok(payload);
+    }
+
+    private static async Task<IResult> GetVendor(
+        Guid vendorId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var actorGate = SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
+        if (actorGate.Error is not null)
+            return actorGate.Error;
+
+        if (actorGate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may load organisation vendors.");
+
+        if (actorGate.Actor.OrganisationId is not Guid orgId)
+            return Forbidden("PM organisation scope is required for vendor directory.");
+
+        var workspace = services.GetService<IProcurementWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var vendor = await workspace.GetVendorAsync(vendorId, cancellationToken);
+        if (vendor is null || vendor.OrganisationId != orgId)
+            return Results.NotFound();
+
+        return Results.Ok(ToVendorSummary(vendor));
+    }
+
+    private static async Task<IResult> CreateVendor(
+        ExternalVendorCreateRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var actorGate = SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
+        if (actorGate.Error is not null)
+            return actorGate.Error;
+
+        if (actorGate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may register organisation vendors.");
+
+        if (actorGate.Actor.OrganisationId is not Guid orgId)
+            return Forbidden("PM organisation scope is required for vendor directory.");
+
+        if (request is null ||
+            string.IsNullOrWhiteSpace(request.VendorName) ||
+            string.IsNullOrWhiteSpace(request.Category) ||
+            string.IsNullOrWhiteSpace(request.ContactPerson) ||
+            string.IsNullOrWhiteSpace(request.Phone))
+        {
+            return BadRequest("vendorName, category, contactPerson, and phone are required.");
+        }
+
+        var workspace = services.GetService<IProcurementWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        await Task.CompletedTask;
+        var vendor = new ExternalVendorBehavior(
+            Guid.NewGuid(),
+            orgId,
+            request.VendorName.Trim(),
+            request.ContactPerson.Trim(),
+            request.Phone.Trim(),
+            request.Category.Trim(),
+            IsActive: true,
+            Email: string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim());
+
+        workspace.SaveVendor(vendor);
+        return Results.Ok(ToVendorSummary(vendor));
+    }
+
+    private static async Task<IResult> ListSupervisorPurchaseOrders(
+        Guid projectId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.SiteSupervisor)
+            return Forbidden("Only the Site Supervisor may list supervisor PO views.");
+
+        var workspace = services.GetService<IProcurementWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var items = await workspace.ListPurchaseOrdersAsync(projectId, gate.Actor, cancellationToken);
+        // Amounts redacted for physical GRN prep (Supervisor must not use PM commercial totals).
+        var payload = items.Select(po => ToPoSummary(po) with { TotalAmountMinorUnits = 0 }).ToList();
+        return Results.Ok(payload);
+    }
+
+    private static async Task<IResult> ListPurchaseOrderReceipts(
+        Guid projectId,
+        Guid purchaseOrderId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        var workspace = services.GetService<IProcurementWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var po = await workspace.GetPurchaseOrderAsync(
+            projectId, purchaseOrderId, gate.Actor!, cancellationToken);
+        if (po is null)
+            return Results.NotFound();
+
+        var items = await workspace.ListReceiptsAsync(projectId, gate.Actor!, cancellationToken);
+        var linked = items
+            .Where(r => r.PurchaseOrderId == purchaseOrderId)
+            .Select(ToReceiptSummaryPlaceholder)
+            .ToList();
+        return Results.Ok(linked);
+    }
+
+    private static ExternalVendorSummaryDto ToVendorSummary(ExternalVendorBehavior v) =>
+        new(v.Id, v.OrganisationId, v.VendorName, v.Category, v.IsActive);
+
+    private static async Task<IResult> GetContractorPurchaseOrder(
+        Guid projectId,
+        Guid purchaseOrderId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may load contractor PO summary.");
+
+        var workspace = services.GetService<IProcurementWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var po = await workspace.GetPurchaseOrderAsync(
+            projectId, purchaseOrderId, gate.Actor, cancellationToken);
+        return po is null ? Results.NotFound() : Results.Ok(ToPoSummary(po));
     }
 
     private static async Task<IResult> ListPurchaseOrders(
@@ -299,6 +533,95 @@ public static class ActiveProjectProcurementEndpoints
 
         workspace.SavePurchaseOrder(result.PurchaseOrder, [line], result.MaterialRequest);
         return Results.Ok(ToPoSummary(result.PurchaseOrder));
+    }
+
+    private static async Task<IResult> TransitionPurchaseOrder(
+        Guid projectId,
+        Guid purchaseOrderId,
+        PurchaseOrderTransitionRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may transition purchase orders.");
+
+        if (request is null || string.IsNullOrWhiteSpace(request.TargetStatus))
+            return BadRequest("targetStatus and expectedRowVersion are required.");
+
+        if (!Enum.TryParse<PurchaseOrderStatus>(request.TargetStatus, ignoreCase: true, out var target))
+            return BadRequest($"Unknown PO status '{request.TargetStatus}'.");
+
+        var workspace = services.GetService<IProcurementWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var po = await workspace.GetPurchaseOrderAsync(
+            projectId, purchaseOrderId, gate.Actor, cancellationToken);
+        if (po is null)
+            return Results.NotFound();
+
+        var linked = await workspace.GetRequestAsync(
+            projectId, po.MaterialRequestId, gate.Actor, cancellationToken);
+        if (linked is null)
+            return Results.NotFound();
+
+        var transitioned = PurchaseOrderService.Transition(
+            gate.Actor, po, target, request.ExpectedRowVersion);
+        if (!transitioned.IsSuccess)
+            return ProcFailure(transitioned.Error!);
+
+        var lines = await workspace.ListPoLinesAsync(purchaseOrderId, cancellationToken);
+        workspace.SavePurchaseOrder(transitioned.Value!, lines, linked);
+        return Results.Ok(ToPoSummary(transitioned.Value!));
+    }
+
+    private static async Task<IResult> ClosePurchaseOrder(
+        Guid projectId,
+        Guid purchaseOrderId,
+        PurchaseOrderCloseRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may close purchase orders.");
+
+        if (request is null)
+            return BadRequest("expectedRowVersion is required.");
+
+        var workspace = services.GetService<IProcurementWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var po = await workspace.GetPurchaseOrderAsync(
+            projectId, purchaseOrderId, gate.Actor, cancellationToken);
+        if (po is null)
+            return Results.NotFound();
+
+        var linked = await workspace.GetRequestAsync(
+            projectId, po.MaterialRequestId, gate.Actor, cancellationToken);
+        if (linked is null)
+            return Results.NotFound();
+
+        var closed = PurchaseOrderService.CloseAndFulfill(
+            gate.Actor, po, linked, request.ExpectedRowVersion);
+        if (!closed.IsSuccess)
+            return ProcFailure(closed.Error!);
+
+        var lines = await workspace.ListPoLinesAsync(purchaseOrderId, cancellationToken);
+        workspace.SavePurchaseOrder(closed.Value!.Po, lines, closed.Value.Request);
+        return Results.Ok(ToPoSummary(closed.Value.Po));
     }
 
     private static async Task<IResult> GetPurchaseOrderDetail(
@@ -421,10 +744,34 @@ public static class ActiveProjectProcurementEndpoints
             return Unavailable();
 
         var items = await workspace.ListReceiptsAsync(projectId, gate.Actor!, cancellationToken);
-        return Results.Ok(items.Select(r => ToReceiptSummary(
-            r,
-            r.ReviewStatus == GrnReviewStatus.ExceptionPending)).ToList());
+        return Results.Ok(items.Select(r => ToReceiptSummaryPlaceholder(r)));
     }
+
+    private static async Task<IResult> GetMaterialReceipt(
+        Guid projectId,
+        Guid receiptId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        var workspace = services.GetService<IProcurementWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var receipt = await workspace.GetReceiptAsync(
+            projectId, receiptId, gate.Actor!, cancellationToken);
+        return receipt is null
+            ? Results.NotFound()
+            : Results.Ok(ToReceiptSummaryPlaceholder(receipt));
+    }
+
+    private static MaterialReceiptSummaryDto ToReceiptSummaryPlaceholder(MaterialReceiptBehavior r) =>
+        ToReceiptSummary(r, HasQuantityException: r.ReviewStatus == GrnReviewStatus.ExceptionPending);
 
     private static async Task<IResult> ReviewGrnException(
         Guid projectId,

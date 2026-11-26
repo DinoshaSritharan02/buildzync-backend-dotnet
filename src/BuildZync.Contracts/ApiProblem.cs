@@ -17,5 +17,7 @@ public sealed record ApiProblem
 
     public required string Code { get; init; }
 
+    public string? Detail { get; init; }
+
     public required string TraceId { get; init; }
 }

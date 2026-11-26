@@ -1,5 +1,7 @@
+using System.Globalization;
 using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.DecisionsVariations;
+using BuildZync.Contracts.Common;
 using BuildZync.Contracts.Modules.DecisionsVariations;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.DecisionsVariations;
@@ -18,6 +20,13 @@ public static class ActiveProjectVariationEndpoints
             .WithName("ListVariations")
             .WithTags("ActiveProject")
             .WithSummary("List project variations.");
+
+        app.MapGet(
+                "/v1/projects/{projectId:guid}/variations/{variationId:guid}",
+                GetVariation)
+            .WithName("GetVariation")
+            .WithTags("ActiveProject")
+            .WithSummary("Get one project variation.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/variations",
@@ -54,6 +63,27 @@ public static class ActiveProjectVariationEndpoints
             .WithTags("ActiveProject")
             .WithSummary("Owner rejects a PendingReview variation (reason required).");
 
+        app.MapPost(
+                "/v1/contractor/projects/{projectId:guid}/variations/{variationId:guid}/apply-baseline",
+                ApplyVariationBaseline)
+            .WithName("ApplyVariationBaseline")
+            .WithTags("ActiveProject")
+            .WithSummary("PM applies an Owner-approved variation to the contract baseline once.");
+
+        app.MapGet(
+                "/v1/projects/{projectId:guid}/variations/{variationId:guid}/breakdown",
+                GetVariationBreakdown)
+            .WithName("GetVariationBreakdown")
+            .WithTags("ActiveProject")
+            .WithSummary("Itemised material and labour breakdown backing variation valuation.");
+
+        app.MapGet(
+                "/v1/contractor/projects/{projectId:guid}/contract-adjustments",
+                ListContractAdjustments)
+            .WithName("ListContractAdjustments")
+            .WithTags("ActiveProject")
+            .WithSummary("PM lists append-only contract baseline adjustments for the project.");
+
         return app;
     }
 
@@ -75,6 +105,23 @@ public static class ActiveProjectVariationEndpoints
 
         var items = await workspace.ListAsync(projectId, gate.Actor!, cancellationToken);
         return Results.Ok(items.Select(projection.Project).ToList());
+    }
+
+    private static async Task<IResult> GetVariation(
+        Guid projectId,
+        Guid variationId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        VariationProjectionPolicy projection,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var ctx = await ResolveVariation(
+            httpContext, actorFactory, services, projectId, variationId, cancellationToken);
+        if (ctx.Error is not null)
+            return ctx.Error;
+
+        return Results.Ok(projection.Project(ctx.Variation!));
     }
 
     private static async Task<IResult> CreateVariation(
@@ -211,6 +258,130 @@ public static class ActiveProjectVariationEndpoints
 
         ctx.Workspace!.Save(rejected.Value!);
         return Results.Ok(projection.Project(rejected.Value!));
+    }
+
+    private static async Task<IResult> ApplyVariationBaseline(
+        Guid projectId,
+        Guid variationId,
+        VariationBaselineApplyRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var ctx = await ResolveVariation(
+            httpContext, actorFactory, services, projectId, variationId, cancellationToken);
+        if (ctx.Error is not null)
+            return ctx.Error;
+
+        if (ctx.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may apply an approved variation to baseline.");
+
+        if (request is null || request.AgreementId == Guid.Empty)
+            return BadRequest("agreementId and expectedRowVersion are required.");
+
+        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+            httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        var snapshot = await gate.Client!.GetSnapshotAsync(projectId, ctx.Actor, cancellationToken);
+        if (snapshot is null)
+            return Results.NotFound();
+
+        var currentValue = 0L;
+        if (snapshot.ContractValue?.AmountMinorUnits is { Length: > 0 } raw &&
+            long.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
+        {
+            currentValue = parsed;
+        }
+
+        var existing = await ctx.Workspace!.ListAdjustmentsAsync(projectId, cancellationToken);
+        var applied = VariationService.ApplyToBaseline(
+            ctx.Actor,
+            ctx.Variation!,
+            request.AgreementId,
+            currentValue,
+            existing,
+            request.ExpectedRowVersion,
+            DateTimeOffset.UtcNow);
+
+        if (!applied.IsSuccess)
+            return VarFailure(applied.Error!);
+
+        ctx.Workspace.Save(applied.Value!.Variation);
+        ctx.Workspace.SaveAdjustment(applied.Value.Adjustment);
+
+        return Results.Ok(new VariationBaselineApplyReceiptDto(
+            applied.Value.Variation.Id,
+            applied.Value.Variation.ProjectId,
+            applied.Value.Adjustment.Id,
+            "AppliedToBaseline",
+            MoneyAmountDto.Lkr(applied.Value.PreviousContractValueMinorUnits),
+            MoneyAmountDto.Lkr(applied.Value.NewContractValueMinorUnits),
+            applied.Value.Variation.RowVersion));
+    }
+
+    private static async Task<IResult> GetVariationBreakdown(
+        Guid projectId,
+        Guid variationId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var ctx = await ResolveVariation(
+            httpContext, actorFactory, services, projectId, variationId, cancellationToken);
+        if (ctx.Error is not null)
+            return ctx.Error;
+
+        var variation = ctx.Variation!;
+        return Results.Ok(new VariationBreakdownDto(
+            variation.Id,
+            variation.ProjectId,
+            variation.RequestCode,
+            variation.CostImpactMinorUnits,
+            variation.TimeImpactDays,
+            variation.Lines.Select(l => new VariationBreakdownLineDto(
+                l.Id,
+                l.LineCode,
+                l.ItemDescription,
+                l.Qty,
+                l.Unit,
+                l.UnitRateMinorUnits,
+                l.AmountMinorUnits)).ToList()));
+    }
+
+    private static async Task<IResult> ListContractAdjustments(
+        Guid projectId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may list contract adjustments.");
+
+        var workspace = services.GetService<IVariationWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var items = await workspace.ListAdjustmentsAsync(projectId, cancellationToken);
+        var payload = items.Select(a => new ContractAdjustmentDto(
+            a.Id,
+            a.ProjectId,
+            a.AgreementId,
+            a.SourceType.ToString(),
+            a.SourceId,
+            a.AmountMinorUnits,
+            a.PostedByUserId,
+            a.ApprovedByOwnerUserId,
+            a.PostedAt)).ToList();
+        return Results.Ok(payload);
     }
 
     private static async Task<(

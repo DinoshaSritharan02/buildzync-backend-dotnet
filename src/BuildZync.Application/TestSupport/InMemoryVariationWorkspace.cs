@@ -9,6 +9,7 @@ namespace BuildZync.Application.TestSupport;
 public sealed class InMemoryVariationWorkspace : IVariationWorkspace
 {
     private readonly ConcurrentDictionary<Guid, VariationRequest> _items;
+    private readonly ConcurrentDictionary<Guid, ContractAdjustmentEntry> _adjustments = new();
 
     public InMemoryVariationWorkspace()
         : this(SyntheticVariationFixture.SeedVariations)
@@ -57,5 +58,23 @@ public sealed class InMemoryVariationWorkspace : IVariationWorkspace
     {
         ArgumentNullException.ThrowIfNull(variation);
         _items[variation.Id] = variation;
+    }
+
+    public Task<IReadOnlyList<ContractAdjustmentEntry>> ListAdjustmentsAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        IReadOnlyList<ContractAdjustmentEntry> list = _adjustments.Values
+            .Where(a => a.ProjectId == projectId)
+            .OrderBy(a => a.PostedAt)
+            .ToList();
+        return Task.FromResult(list);
+    }
+
+    public void SaveAdjustment(ContractAdjustmentEntry adjustment)
+    {
+        ArgumentNullException.ThrowIfNull(adjustment);
+        _adjustments[adjustment.Id] = adjustment;
     }
 }

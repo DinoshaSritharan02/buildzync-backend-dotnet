@@ -1,0 +1,65 @@
+using BuildZync.Application.Features.OwnerDrafts;
+using BuildZync.Domain.Modules.Projects;
+using Microsoft.EntityFrameworkCore;
+
+namespace BuildZync.Infrastructure.Persistence.OwnerDrafts;
+
+public sealed class EfOwnerDraftStore(BuildZyncDbContext context) : IOwnerDraftStore
+{
+    public Task<Project?> FindAsync(string projectId, CancellationToken cancellationToken) =>
+        context.Projects.AsNoTracking().FirstOrDefaultAsync(project => project.Id == projectId, cancellationToken);
+
+    public async Task<bool> InsertIfAbsentAsync(Project project, CancellationToken cancellationToken)
+    {
+        if (context.Projects.Local.Any(existing => existing.Id == project.Id)
+            || await context.Projects.AsNoTracking().AnyAsync(existing => existing.Id == project.Id, cancellationToken))
+        {
+            return false;
+        }
+
+        context.Projects.Add(project);
+        try
+        {
+            await context.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+        catch (DbUpdateException)
+        {
+            context.Entry(project).State = EntityState.Detached;
+            var stored = await context.Projects.AsNoTracking()
+                .AnyAsync(existing => existing.Id == project.Id, cancellationToken);
+            if (stored)
+            {
+                return false;
+            }
+
+            throw;
+        }
+    }
+
+    public async Task UpdateAsync(Project project, long originalRowVersion, CancellationToken cancellationToken)
+    {
+        var existing = await context.Projects.FirstOrDefaultAsync(row => row.Id == project.Id, cancellationToken);
+        if (existing is null || existing.RowVersion != originalRowVersion)
+        {
+            throw new OwnerDraftConcurrencyConflictException();
+        }
+
+        existing.Title = project.Title;
+        existing.District = project.District;
+        existing.Location = project.Location;
+        existing.ProjectType = project.ProjectType;
+        existing.UpdatedAt = project.UpdatedAt;
+        context.Entry(existing).Property(row => row.RowVersion).OriginalValue = originalRowVersion;
+        existing.RowVersion = project.RowVersion;
+
+        try
+        {
+            await context.SaveChangesAsync(cancellationToken);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw new OwnerDraftConcurrencyConflictException();
+        }
+    }
+}

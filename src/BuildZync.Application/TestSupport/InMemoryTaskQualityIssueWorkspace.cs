@@ -20,6 +20,12 @@ public sealed class InMemoryTaskQualityIssueWorkspace : ITaskQualityIssueWorkspa
             _ => TaskQualityIssueState.Healthy(taskId, projectId, milestoneId, publishedToOwner));
     }
 
+    public TaskQualityIssueState? Get(Guid taskId) =>
+        _states.TryGetValue(taskId, out var state) ? state : null;
+
+    public IReadOnlyList<TaskQualityIssueState> ListForProject(Guid projectId) =>
+        _states.Values.Where(s => s.ProjectId == projectId).ToList();
+
     public void Save(TaskQualityIssueState state)
     {
         ArgumentNullException.ThrowIfNull(state);

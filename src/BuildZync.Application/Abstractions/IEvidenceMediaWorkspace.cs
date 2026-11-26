@@ -13,6 +13,10 @@ public interface IEvidenceMediaWorkspace
         Guid intentId,
         CancellationToken cancellationToken = default);
 
+    Task<TaskEvidence?> GetEvidenceAsync(
+        Guid evidenceId,
+        CancellationToken cancellationToken = default);
+
     void SaveIntent(MediaUploadIntent intent);
 
     void SaveAsset(FileAsset asset);

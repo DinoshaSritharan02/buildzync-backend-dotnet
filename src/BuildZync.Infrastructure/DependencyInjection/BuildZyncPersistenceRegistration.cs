@@ -1,6 +1,22 @@
-using BuildZync.Infrastructure.Persistence;
+using BuildZync.Application.Features.CompanyVault;
+using BuildZync.Application.Features.OwnerAdvisory;
+using BuildZync.Application.Features.OwnerDrafts;
+using BuildZync.Application.Features.OwnerQuoteComparison;
+using BuildZync.Application.Features.PrivateInvitations;
+using BuildZync.Application.Features.Quotations;
+using BuildZync.Application.Features.TenderApi;
 using BuildZync.Application.Identity.Sessions;
+using BuildZync.Domain.Modules.Projects.OwnerDraft;
+using BuildZync.Domain.Modules.Tender.PrivateInvitation;
+using BuildZync.Domain.Modules.Tender.Quotations;
 using BuildZync.Infrastructure.Identity;
+using BuildZync.Infrastructure.Persistence;
+using BuildZync.Infrastructure.Persistence.CompanyVault;
+using BuildZync.Infrastructure.Persistence.OwnerAdvisory;
+using BuildZync.Infrastructure.Persistence.OwnerQuoteComparison;
+using BuildZync.Infrastructure.Persistence.OwnerDrafts;
+using BuildZync.Infrastructure.Persistence.PrivateInvitations;
+using BuildZync.Infrastructure.Persistence.Quotations;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -16,6 +32,25 @@ public static class BuildZyncPersistenceRegistration
         }
 
         services.AddDbContext<BuildZyncDbContext>(options => options.UseNpgsql(connectionString));
+        services.AddScoped<IDraftIdGenerator, GuidDraftIdGenerator>();
+        services.AddScoped<IOwnerDraftStore, EfOwnerDraftStore>();
+        services.AddScoped<OwnerDraftApplicationService>();
+        services.AddScoped<IPrivateInvitationIdGenerator, GuidPrivateInvitationIdGenerator>();
+        services.AddScoped<IPrivateInvitationStore, EfPrivateInvitationStore>();
+        services.AddSingleton<IInvitationClock, SystemInvitationClock>();
+        services.AddScoped<PrivateInvitationApplicationService>();
+        services.AddScoped<IQuotationIdGenerator, GuidQuotationIdGenerator>();
+        services.AddScoped<IQuotationStore, EfQuotationStore>();
+        services.AddScoped<QuotationApplicationService>();
+        services.AddScoped<IOwnerQuoteComparisonStore, EfOwnerQuoteComparisonStore>();
+        services.AddScoped<OwnerQuoteComparisonService>();
+        services.AddScoped<M2ApprovedOperations>();
+        services.AddScoped<IOwnerAdvisoryStore, EfOwnerAdvisoryStore>();
+        services.AddSingleton<IAdvisoryModelProvider, UnconfiguredAdvisoryModelProvider>();
+        services.AddScoped<OwnerAdvisoryService>();
+        services.AddScoped<ICompanyVaultStore, EfCompanyVaultStore>();
+        services.AddSingleton<IVaultChunkRetriever, UnconfiguredEmbeddingRetriever>();
+        services.AddScoped<CompanyVaultService>();
         services.AddScoped<IRefreshSessionWorkspace, EfRefreshSessionWorkspace>();
         services.AddScoped<ISessionManagementWorkspace, EfSessionManagementWorkspace>();
         services.AddScoped<ISessionFamilyWorkspace, EfSessionFamilyWorkspace>();

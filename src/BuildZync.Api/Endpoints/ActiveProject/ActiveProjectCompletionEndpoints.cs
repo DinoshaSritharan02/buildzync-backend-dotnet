@@ -1,5 +1,6 @@
 using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.HandoverReviews;
+using BuildZync.Application.TestSupport;
 using BuildZync.Contracts.Modules.HandoverReviews;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.Finance;
@@ -17,6 +18,13 @@ public static class ActiveProjectCompletionEndpoints
     public static IEndpointRouteBuilder MapActiveProjectCompletionEndpoints(
         this IEndpointRouteBuilder app)
     {
+        app.MapGet(
+                "/v1/projects/{projectId:guid}/complete-readiness",
+                GetCompleteReadiness)
+            .WithName("GetProjectCompleteReadiness")
+            .WithTags("ActiveProject")
+            .WithSummary("Evaluate COMPLETE gates without mutating (milestone/issue/finance codes).");
+
         app.MapPost(
                 "/v1/projects/{projectId:guid}/complete",
                 CompleteProject)
@@ -25,6 +33,104 @@ public static class ActiveProjectCompletionEndpoints
             .WithSummary("PM/Owner COMPLETE after Owner-accepted handover; no premature COMPLETE.");
 
         return app;
+    }
+
+    private static async Task<IResult> GetCompleteReadiness(
+        Guid projectId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+            httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role is not (ActorRole.ContractorPm or ActorRole.ProjectOwner))
+            return Forbidden("Only the Contractor PM or Project Owner may inspect COMPLETE readiness.");
+
+        var snapshot = await gate.Client!.GetSnapshotAsync(projectId, gate.Actor, cancellationToken);
+        if (snapshot is null)
+            return Results.NotFound();
+
+        var milestoneWorkspace = services.GetService<IMilestoneExecutionWorkspace>();
+        var qualityWorkspace = services.GetService<ITaskQualityIssueWorkspace>();
+        var claimWorkspace = services.GetService<IClaimWorkspace>();
+        var handoverWorkspace = services.GetService<IHandoverWorkspace>();
+        if (milestoneWorkspace is null || qualityWorkspace is null || claimWorkspace is null)
+            return Unavailable();
+
+        var milestoneStatuses = new List<MilestoneStatus>();
+        foreach (var milestoneId in new[]
+                 {
+                     SyntheticFixtureIds.FoundationMilestoneId,
+                     SyntheticFixtureIds.SuperstructureMilestoneId
+                 })
+        {
+            var state = await milestoneWorkspace.GetAsync(projectId, milestoneId, cancellationToken);
+            if (state is not null)
+                milestoneStatuses.Add(state.Status);
+        }
+
+        if (milestoneStatuses.Count == 0)
+            milestoneStatuses.Add(MilestoneStatus.InProgress);
+
+        var issueStatuses = qualityWorkspace.ListForProject(projectId)
+            .Select(s => s.IssueStatus)
+            .DefaultIfEmpty(OwnerIssueStatus.None)
+            .ToList();
+
+        var claims = await claimWorkspace.ListAsync(projectId, gate.Actor, cancellationToken);
+        var claimStatuses = claims.Select(c => c.Status).ToList();
+        if (claimStatuses.Count == 0)
+            claimStatuses.Add(ClaimStatus.Reconciled);
+
+        var finalPaymentCleared = false;
+        if (handoverWorkspace is not null)
+        {
+            var packages = await handoverWorkspace.ListAsync(projectId, gate.Actor, cancellationToken);
+            finalPaymentCleared = packages.Any(p =>
+                p.Status == HandoverStatus.AcceptedCompleted && p.FinalPaymentCleared);
+        }
+
+        var policy = new ProjectCompletionPolicySnapshot(
+            projectId,
+            ProjectLifecycleStatus.Handover,
+            milestoneStatuses,
+            issueStatuses,
+            claimStatuses,
+            finalPaymentCleared);
+
+        var milestones = ProjectCompletionService.EnsureMilestonesAccepted(policy.MilestoneStatuses);
+        var issues = ProjectCompletionService.EnsureNoOpenIssues(policy.IssueStatuses);
+        var finance = ProjectCompletionService.EnsureFinanceCleared(policy);
+
+        var blocking = new List<string>();
+        if (!milestones.IsSuccess)
+            blocking.Add(milestones.Error!.Code);
+        if (!issues.IsSuccess)
+            blocking.Add(issues.Error!.Code);
+        if (!finance.IsSuccess)
+            blocking.Add(finance.Error!.Code);
+
+        var detail = blocking.Count == 0
+            ? "COMPLETE gates cleared."
+            : string.Join("; ", new[]
+            {
+                milestones.IsSuccess ? null : milestones.Error!.Message,
+                issues.IsSuccess ? null : issues.Error!.Message,
+                finance.IsSuccess ? null : finance.Error!.Message
+            }.Where(m => m is not null));
+
+        return Results.Ok(new ProjectCompleteReadinessDto(
+            projectId,
+            Ready: blocking.Count == 0,
+            MilestonesAccepted: milestones.IsSuccess,
+            NoOpenIssues: issues.IsSuccess,
+            FinanceCleared: finance.IsSuccess,
+            blocking,
+            detail));
     }
 
     private static async Task<IResult> CompleteProject(

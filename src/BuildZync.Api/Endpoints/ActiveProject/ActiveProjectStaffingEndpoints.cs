@@ -20,6 +20,13 @@ public static class ActiveProjectStaffingEndpoints
             .WithTags("ActiveProject")
             .WithSummary("List SiteSupervisor project grants for the PM organisation.");
 
+        app.MapGet(
+                "/v1/contractor/projects/{projectId:guid}/staff-assignments/{assignmentId:guid}",
+                GetAssignment)
+            .WithName("GetStaffAssignment")
+            .WithTags("ActiveProject")
+            .WithSummary("Get one staff assignment (active vs revoked).");
+
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/staff-assignments",
                 AssignStaff)
@@ -54,6 +61,11 @@ public static class ActiveProjectStaffingEndpoints
             .WithTags("ActiveProject")
             .WithSummary("PM revokes a pending invitation (accepted invites cannot be revoked).");
 
+        app.MapPost("/v1/contractor/staff-invites/{invitationId:guid}/expire", ExpireInvite)
+            .WithName("ExpireStaffInvite")
+            .WithTags("ActiveProject")
+            .WithSummary("Mark a pending invitation Expired when past ExpiresAt (cron-shaped).");
+
         return app;
     }
 
@@ -72,6 +84,29 @@ public static class ActiveProjectStaffingEndpoints
         var rows = await resolved.Workspace!.ListAssignmentsAsync(
             resolved.OrgId, projectId, cancellationToken);
         return Results.Ok(rows.Select(ToDto).ToList());
+    }
+
+    private static async Task<IResult> GetAssignment(
+        Guid projectId,
+        Guid assignmentId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await ResolvePmProject(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (resolved.Error is not null)
+            return resolved.Error;
+
+        var assignment = await resolved.Workspace!.GetAssignmentAsync(assignmentId, cancellationToken);
+        if (assignment is null ||
+            assignment.ProjectId != projectId ||
+            assignment.OrganisationId != resolved.OrgId)
+        {
+            return Results.NotFound();
+        }
+
+        return Results.Ok(ToDto(assignment));
     }
 
     private static async Task<IResult> AssignStaff(
@@ -278,6 +313,41 @@ public static class ActiveProjectStaffingEndpoints
 
         workspace.SaveInvitation(revoked.Value!);
         return Results.Ok(ToInviteDto(revoked.Value!));
+    }
+
+    private static async Task<IResult> ExpireInvite(
+        Guid invitationId,
+        StaffInviteExpireRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var actorGate = SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
+        if (actorGate.Error is not null)
+            return actorGate.Error;
+
+        if (actorGate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may expire staff invites.");
+
+        if (actorGate.Actor.OrganisationId is not Guid orgId)
+            return Forbidden("PM organisation scope is required.");
+
+        var workspace = services.GetService<IStaffingWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var invite = await workspace.GetInvitationAsync(invitationId, cancellationToken);
+        if (invite is null || invite.OrganisationId != orgId)
+            return Results.NotFound();
+
+        var asOf = request?.AsOfUtc ?? DateTimeOffset.UtcNow;
+        var expired = StaffInviteService.MarkExpiredIfNeeded(invite, asOf);
+        if (!expired.IsSuccess)
+            return StaffFailure(expired.Error!);
+
+        workspace.SaveInvitation(expired.Value!);
+        return Results.Ok(ToInviteDto(expired.Value!));
     }
 
     private static async Task<(

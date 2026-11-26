@@ -21,6 +21,20 @@ public static class ActiveProjectNotificationEndpoints
             .WithSummary("PM lists project notification outbox entries (idempotent delivery keys).");
 
         app.MapPost(
+                "/v1/contractor/projects/{projectId:guid}/notification-outbox",
+                EnqueueOutbox)
+            .WithName("EnqueueNotificationOutbox")
+            .WithTags("ActiveProject")
+            .WithSummary("PM enqueues a notification outbox entry; duplicate idempotency key → 409.");
+
+        app.MapGet(
+                "/v1/contractor/projects/{projectId:guid}/notification-outbox/{entryId:guid}",
+                GetOutbox)
+            .WithName("GetNotificationOutboxEntry")
+            .WithTags("ActiveProject")
+            .WithSummary("PM reads one notification outbox entry.");
+
+        app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/notification-outbox/{entryId:guid}/retry",
                 RetryOutbox)
             .WithName("RetryNotificationOutbox")
@@ -28,6 +42,90 @@ public static class ActiveProjectNotificationEndpoints
             .WithSummary("Retry or acknowledge an outbox entry; Sent/Delivered retries are no-ops.");
 
         return app;
+    }
+
+    private static async Task<IResult> EnqueueOutbox(
+        Guid projectId,
+        NotificationOutboxEnqueueRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+            httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may enqueue notification outbox.");
+
+        if (request is null ||
+            request.ThreadId == Guid.Empty ||
+            request.MessageId == Guid.Empty ||
+            request.RecipientUserId == Guid.Empty ||
+            string.IsNullOrWhiteSpace(request.Channel))
+        {
+            return BadRequest("threadId, messageId, recipientUserId, and channel are required.");
+        }
+
+        if (!Enum.TryParse<NotificationChannel>(request.Channel, ignoreCase: true, out var channel))
+            return BadRequest($"Unknown channel '{request.Channel}'.");
+
+        var snapshot = await gate.Client!.GetSnapshotAsync(projectId, gate.Actor, cancellationToken);
+        if (snapshot is null)
+            return Results.NotFound();
+
+        var workspace = services.GetService<IChatWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var existing = await workspace.ListOutboxAsync(projectId, cancellationToken);
+        var enqueued = NotificationOutboxService.Enqueue(
+            projectId,
+            request.ThreadId,
+            request.MessageId,
+            request.RecipientUserId,
+            channel,
+            DateTimeOffset.UtcNow,
+            existing);
+
+        if (!enqueued.IsSuccess)
+            return OutboxFailure(enqueued.Error!);
+
+        workspace.SaveOutboxEntry(enqueued.Value!);
+        return Results.Ok(ToDto(enqueued.Value!));
+    }
+
+    private static async Task<IResult> GetOutbox(
+        Guid projectId,
+        Guid entryId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+            httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may load notification outbox entries.");
+
+        var snapshot = await gate.Client!.GetSnapshotAsync(projectId, gate.Actor, cancellationToken);
+        if (snapshot is null)
+            return Results.NotFound();
+
+        var workspace = services.GetService<IChatWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var entry = await workspace.GetOutboxEntryAsync(entryId, cancellationToken);
+        if (entry is null || entry.ProjectId != projectId)
+            return Results.NotFound();
+
+        return Results.Ok(ToDto(entry));
     }
 
     private static async Task<IResult> ListOutbox(

@@ -9,6 +9,7 @@ namespace BuildZync.Application.TestSupport;
 public sealed class InMemoryPaymentProofWorkspace : IPaymentProofWorkspace
 {
     private readonly ConcurrentDictionary<Guid, ExternalPaymentRecord> _records = new();
+    private readonly ConcurrentDictionary<Guid, PaymentAllocation> _allocations = new();
     private readonly ConcurrentBag<ExternalPaymentEvent> _events = [];
 
     public Task<IReadOnlyList<ExternalPaymentRecord>> ListForClaimAsync(
@@ -44,11 +45,53 @@ public sealed class InMemoryPaymentProofWorkspace : IPaymentProofWorkspace
         return Task.FromResult<ExternalPaymentRecord?>(record);
     }
 
-    public void Save(ExternalPaymentRecord record, ExternalPaymentEvent paymentEvent)
+    public Task<IReadOnlyList<PaymentAllocation>> ListAllocationsForClaimAsync(
+        Guid claimId,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        IReadOnlyList<PaymentAllocation> list = _allocations.Values
+            .Where(a => a.ClaimId == claimId)
+            .OrderBy(a => a.CreatedAt)
+            .ToList();
+        return Task.FromResult(list);
+    }
+
+    public Task<IReadOnlyList<ExternalPaymentEvent>> ListEventsForProjectAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        IReadOnlyList<ExternalPaymentEvent> list = _events
+            .Where(e => e.ProjectId == projectId)
+            .OrderBy(e => e.OccurredAt)
+            .ToList();
+        return Task.FromResult(list);
+    }
+
+    public void Save(
+        ExternalPaymentRecord record,
+        ExternalPaymentEvent paymentEvent,
+        PaymentAllocation? allocation = null)
     {
         ArgumentNullException.ThrowIfNull(record);
         ArgumentNullException.ThrowIfNull(paymentEvent);
         _records[record.Id] = record;
         _events.Add(paymentEvent);
+        if (allocation is not null)
+            _allocations[allocation.Id] = allocation;
+    }
+
+    public void SaveReconcile(
+        MilestoneClaim claim,
+        ExternalPaymentEvent reconcileEvent,
+        IReadOnlyList<ExternalPaymentRecord> stampedProofs)
+    {
+        ArgumentNullException.ThrowIfNull(claim);
+        ArgumentNullException.ThrowIfNull(reconcileEvent);
+        ArgumentNullException.ThrowIfNull(stampedProofs);
+        foreach (var proof in stampedProofs)
+            _records[proof.Id] = proof;
+        _events.Add(reconcileEvent);
     }
 }

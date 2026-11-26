@@ -1,5 +1,6 @@
 using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.Finance;
+using BuildZync.Contracts.Common;
 using BuildZync.Contracts.Modules.Finance;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.Finance;
@@ -47,6 +48,41 @@ public static class ActiveProjectClaimEndpoints
             .WithName("GetOwnerClaim")
             .WithTags("ActiveProject")
             .WithSummary("Owner reads a submitted/decided claim projection.");
+
+        app.MapGet(
+                "/v1/contractor/projects/{projectId:guid}/claims/{claimId:guid}",
+                GetContractorClaim)
+            .WithName("GetContractorClaim")
+            .WithTags("ActiveProject")
+            .WithSummary("PM reads a claim summary including Draft lines totals.");
+
+        app.MapPost(
+                "/v1/contractor/projects/{projectId:guid}/claims/{claimId:guid}/open-revision",
+                OpenClaimRevision)
+            .WithName("OpenClaimRevisionAfterRejection")
+            .WithTags("ActiveProject")
+            .WithSummary("PM opens a new Draft claim version after Owner rejection (prior claim immutable).");
+
+        app.MapPost(
+                "/v1/contractor/projects/{projectId:guid}/claims/{claimId:guid}/lines",
+                AddClaimLine)
+            .WithName("AddClaimEligibleLine")
+            .WithTags("ActiveProject")
+            .WithSummary("PM adds an eligible line to a Draft claim (no duplicate sources).");
+
+        app.MapPost(
+                "/v1/owner/projects/{projectId:guid}/claims/{claimId:guid}/begin-review",
+                BeginClaimReview)
+            .WithName("BeginClaimOwnerReview")
+            .WithTags("ActiveProject")
+            .WithSummary("Owner marks a Submitted claim as OwnerReview (idempotent if already reviewing).");
+
+        app.MapGet(
+                "/v1/owner/projects/{projectId:guid}/finance/summary",
+                GetOwnerFinanceSummary)
+            .WithName("GetOwnerFinanceSummary")
+            .WithTags("ActiveProject")
+            .WithSummary("Owner finance totals from baseline contract + unique adjustments + claims.");
 
         return app;
     }
@@ -237,6 +273,124 @@ public static class ActiveProjectClaimEndpoints
         return dto is null ? Results.NotFound() : Results.Ok(dto);
     }
 
+    private static async Task<IResult> GetContractorClaim(
+        Guid projectId,
+        Guid claimId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        OwnerClaimProjectionPolicy projection,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var ctx = await ResolveClaim(
+            httpContext, actorFactory, services, projectId, claimId, cancellationToken);
+        if (ctx.Error is not null)
+            return ctx.Error;
+
+        if (ctx.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may use contractor claim projections.");
+
+        return Results.Ok(projection.ToSummary(ctx.Claim!));
+    }
+
+    private static async Task<IResult> OpenClaimRevision(
+        Guid projectId,
+        Guid claimId,
+        ClaimOpenRevisionRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        OwnerClaimProjectionPolicy projection,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var ctx = await ResolveClaim(
+            httpContext, actorFactory, services, projectId, claimId, cancellationToken);
+        if (ctx.Error is not null)
+            return ctx.Error;
+
+        if (ctx.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may open a claim revision.");
+
+        if (request is null || string.IsNullOrWhiteSpace(request.NewClaimNumber))
+            return BadRequest("newClaimNumber is required.");
+
+        var revised = ClaimService.OpenRevisionAfterRejection(
+            ctx.Actor,
+            ctx.Claim!,
+            request.NewClaimNumber,
+            DateTimeOffset.UtcNow);
+
+        if (!revised.IsSuccess)
+            return FinFailure(revised.Error!);
+
+        ctx.Workspace!.Save(revised.Value!);
+        return Results.Ok(projection.ToSummary(revised.Value!));
+    }
+
+    private static async Task<IResult> AddClaimLine(
+        Guid projectId,
+        Guid claimId,
+        ClaimEligibleLineRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        OwnerClaimProjectionPolicy projection,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var ctx = await ResolveClaim(
+            httpContext, actorFactory, services, projectId, claimId, cancellationToken);
+        if (ctx.Error is not null)
+            return ctx.Error;
+
+        if (ctx.Actor!.Role != ActorRole.ContractorPm)
+            return Forbidden("Only the Contractor PM may add claim lines.");
+
+        if (request is null)
+            return BadRequest("Eligible line body is required.");
+
+        if (!TryParseEligibleLine(request, out var source, out var parseError))
+            return BadRequest(parseError!);
+
+        var existing = await ctx.Workspace!.ListAsync(projectId, ctx.Actor, cancellationToken);
+        var withLine = ClaimService.AddEligibleLine(
+            ctx.Actor, ctx.Claim!, source!, existing, DateTimeOffset.UtcNow);
+        if (!withLine.IsSuccess)
+            return FinFailure(withLine.Error!);
+
+        ctx.Workspace.Save(withLine.Value!);
+        return Results.Ok(projection.ToSummary(withLine.Value!));
+    }
+
+    private static async Task<IResult> BeginClaimReview(
+        Guid projectId,
+        Guid claimId,
+        ClaimVersionedRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        OwnerClaimProjectionPolicy projection,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var ctx = await ResolveClaim(
+            httpContext, actorFactory, services, projectId, claimId, cancellationToken);
+        if (ctx.Error is not null)
+            return ctx.Error;
+
+        if (ctx.Actor!.Role != ActorRole.ProjectOwner)
+            return Forbidden("Only the Project Owner may begin claim review.");
+
+        if (request is null)
+            return BadRequest("expectedRowVersion is required.");
+
+        var reviewing = ClaimService.BeginOwnerReview(
+            ctx.Actor, ctx.Claim!, request.ExpectedRowVersion);
+        if (!reviewing.IsSuccess)
+            return FinFailure(reviewing.Error!);
+
+        ctx.Workspace!.Save(reviewing.Value!);
+        return Results.Ok(projection.Project(ctx.Actor, reviewing.Value!));
+    }
+
     private static bool TryParseEligibleLine(
         ClaimEligibleLineRequest line,
         out ClaimEligibilitySource? source,
@@ -292,6 +446,45 @@ public static class ActiveProjectClaimEndpoints
             return (null, null, null, Results.NotFound());
 
         return (gate.Actor, claim, workspace, null);
+    }
+
+    private static async Task<IResult> GetOwnerFinanceSummary(
+        Guid projectId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+            httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ProjectOwner)
+            return Forbidden("Only the Project Owner may load finance summary.");
+
+        var snapshot = await gate.Client!.GetSnapshotAsync(projectId, gate.Actor, cancellationToken);
+        if (snapshot is null)
+            return Results.NotFound();
+
+        var claims = services.GetService<IClaimWorkspace>();
+        var variations = services.GetService<IVariationWorkspace>();
+        if (claims is null || variations is null)
+            return Unavailable();
+
+        var claimRows = await claims.ListAsync(projectId, gate.Actor, cancellationToken);
+        var ownerClaims = claimRows
+            .Where(c => c.Status is not ClaimStatus.Draft)
+            .ToList();
+        var adjustments = await variations.ListAdjustmentsAsync(projectId, cancellationToken);
+
+        return Results.Ok(new OwnerFinanceSummaryDto(
+            projectId,
+            snapshot.ContractValue ?? MoneyAmountDto.Lkr(0),
+            adjustments.Sum(a => a.AmountMinorUnits),
+            ownerClaims.Sum(c => c.TotalClaimedMinorUnits),
+            ownerClaims.Count,
+            adjustments.Count));
     }
 
     private static async Task<(ActorContext? Actor, IResult? Error)> ResolveAssigned(

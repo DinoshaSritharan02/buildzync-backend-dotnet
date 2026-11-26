@@ -19,6 +19,13 @@ public static class ActiveProjectChatEndpoints
             .WithTags("ActiveProject")
             .WithSummary("List chat threads visible to the calling role (membership required).");
 
+        app.MapGet(
+                "/v1/projects/{projectId:guid}/chat/threads/{threadId:guid}",
+                GetThread)
+            .WithName("GetChatThread")
+            .WithTags("ActiveProject")
+            .WithSummary("Get one chat thread when the actor is a member.");
+
         app.MapPost("/v1/projects/{projectId:guid}/chat/threads", OpenThread)
             .WithName("OpenChatThread")
             .WithTags("ActiveProject")
@@ -73,6 +80,22 @@ public static class ActiveProjectChatEndpoints
         var threads = await workspace.ListThreadsAsync(projectId, gate.Actor!, cancellationToken);
         var payload = threads.Select(ToThreadDto).ToList();
         return Results.Ok(payload);
+    }
+
+    private static async Task<IResult> GetThread(
+        Guid projectId,
+        Guid threadId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var ctx = await ResolveThreadMember(
+            httpContext, actorFactory, services, projectId, threadId, cancellationToken);
+        if (ctx.Error is not null)
+            return ctx.Error;
+
+        return Results.Ok(ToThreadDto(ctx.Thread!));
     }
 
     private static async Task<IResult> OpenThread(

@@ -22,6 +22,13 @@ public static class ActiveProjectForecastEndpoints
             .WithTags("ActiveProject")
             .WithSummary("List forecast-ready snapshots (no AI prediction payloads).");
 
+        app.MapGet(
+                "/v1/contractor/projects/{projectId:guid}/forecast-snapshots/{snapshotId:guid}",
+                GetSnapshot)
+            .WithName("GetForecastSnapshot")
+            .WithTags("ActiveProject")
+            .WithSummary("Get one forecast snapshot summary (no AI prediction payloads).");
+
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/forecast-snapshots/baseline",
                 CreateBaseline)
@@ -52,6 +59,25 @@ public static class ActiveProjectForecastEndpoints
 
         var snapshots = await gate.Workspace!.ListAsync(projectId, cancellationToken);
         return Results.Ok(snapshots.Select(ToDto).ToList());
+    }
+
+    private static async Task<IResult> GetSnapshot(
+        Guid projectId,
+        Guid snapshotId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolvePm(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        var snapshot = await gate.Workspace!.GetAsync(snapshotId, cancellationToken);
+        if (snapshot is null || snapshot.ProjectId != projectId)
+            return Results.NotFound();
+
+        return Results.Ok(ToDto(snapshot));
     }
 
     private static async Task<IResult> CreateBaseline(
@@ -113,7 +139,7 @@ public static class ActiveProjectForecastEndpoints
 
         var created = TaskForecastSnapshotService.CreateRevision(
             baseline,
-            gate.Actor.UserId,
+            gate.Actor!.UserId,
             DateTimeOffset.UtcNow,
             inputs.Tasks!,
             request.ExpectedNextRevisionNumber,

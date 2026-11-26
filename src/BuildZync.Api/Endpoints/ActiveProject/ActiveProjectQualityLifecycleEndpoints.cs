@@ -1,4 +1,5 @@
 using BuildZync.Application.Abstractions;
+using BuildZync.Contracts.Modules.ActiveProject;
 using BuildZync.Contracts.Modules.PlanningQuality;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.PlanningQuality.Quality;
@@ -108,7 +109,7 @@ public static class ActiveProjectQualityLifecycleEndpoints
             request.RectificationTaskId,
             DateTimeOffset.UtcNow);
 
-        return PersistOrFail(ctx.Workspace!, result);
+        return await PersistOrFail(ctx.Workspace!, result, services, ctx.Snapshot!, cancellationToken);
     }
 
     private static async Task<IResult> RectifyTask(
@@ -133,7 +134,7 @@ public static class ActiveProjectQualityLifecycleEndpoints
             request?.EvidenceFileId,
             DateTimeOffset.UtcNow);
 
-        return PersistOrFail(ctx.Workspace!, result);
+        return await PersistOrFail(ctx.Workspace!, result, services, ctx.Snapshot!, cancellationToken);
     }
 
     private static async Task<IResult> PublishTask(
@@ -185,7 +186,7 @@ public static class ActiveProjectQualityLifecycleEndpoints
                 DateTimeOffset.UtcNow,
                 expectedRoundNo: state.RoundNo);
 
-            return PersistOrFail(workspace, republished);
+            return await PersistOrFail(workspace, republished, services, snapshot, cancellationToken);
         }
 
         // No open rectification cycle — record published healthy/accepted-pending state.
@@ -252,7 +253,7 @@ public static class ActiveProjectQualityLifecycleEndpoints
                 DateTimeOffset.UtcNow,
                 expectedRoundNo: request?.ExpectedRoundNo ?? state.RoundNo);
 
-            return PersistOrFail(workspace, resolved);
+            return await PersistOrFail(workspace, resolved, services, snapshot, cancellationToken);
         }
 
         if (!state.PublishedToOwner && !planning.PublishedToOwner)
@@ -363,13 +364,14 @@ public static class ActiveProjectQualityLifecycleEndpoints
             DateTimeOffset.UtcNow,
             expectedRoundNo: request.ExpectedRoundNo ?? state.RoundNo);
 
-        return PersistOrFail(workspace, reopened);
+        return await PersistOrFail(workspace, reopened, services, snapshot, cancellationToken);
     }
 
     private static async Task<(
         ActorContext? Actor,
         TaskQualityIssueState? State,
         ITaskQualityIssueWorkspace? Workspace,
+        ActiveProjectSnapshotDto? Snapshot,
         IResult? Error)> ResolveWorkspaceTask(
         HttpContext httpContext,
         ISyntheticActorContextFactory actorFactory,
@@ -381,20 +383,20 @@ public static class ActiveProjectQualityLifecycleEndpoints
         var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
-            return (null, null, null, gate.Error);
+            return (null, null, null, null, gate.Error);
 
         var snapshot = await gate.Client!.GetSnapshotAsync(projectId, gate.Actor!, cancellationToken);
         if (snapshot is null)
-            return (null, null, null, Results.NotFound());
+            return (null, null, null, null, Results.NotFound());
 
         var taskClient = services.GetService<ITaskPlanningReadClient>();
         var workspace = services.GetService<ITaskQualityIssueWorkspace>();
         if (taskClient is null || workspace is null)
-            return (null, null, null, Unavailable("Task quality workspace unavailable."));
+            return (null, null, null, null, Unavailable("Task quality workspace unavailable."));
 
         var planning = await taskClient.GetTaskByIdAsync(projectId, taskId, gate.Actor!, cancellationToken);
         if (planning is null)
-            return (null, null, null, Results.NotFound());
+            return (null, null, null, null, Results.NotFound());
 
         var state = workspace.GetOrCreate(
             planning.TaskId,
@@ -405,17 +407,28 @@ public static class ActiveProjectQualityLifecycleEndpoints
         if (state.IssueStatus == OwnerIssueStatus.None)
             state = state with { PublishedToOwner = planning.PublishedToOwner };
 
-        return (gate.Actor, state, workspace, null);
+        return (gate.Actor, state, workspace, snapshot, null);
     }
 
-    private static IResult PersistOrFail(
+    private static async Task<IResult> PersistOrFail(
         ITaskQualityIssueWorkspace workspace,
-        QualityResult<TaskQualityIssueChange> result)
+        QualityResult<TaskQualityIssueChange> result,
+        IServiceProvider services,
+        ActiveProjectSnapshotDto snapshot,
+        CancellationToken cancellationToken)
     {
         if (!result.IsSuccess)
             return QualityIssueHttp.ToFailureResult(result.Error!);
 
         workspace.Save(result.Value!.State);
+
+        var chat = services.GetService<IChatWorkspace>();
+        if (chat is not null)
+        {
+            await QualityIssueHttp.EnqueueNotificationsAsync(
+                result.Value, snapshot, chat, cancellationToken);
+        }
+
         return Results.Ok(QualityIssueHttp.ToReceipt(result.Value));
     }
 

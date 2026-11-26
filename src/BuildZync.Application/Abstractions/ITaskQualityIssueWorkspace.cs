@@ -14,5 +14,9 @@ public interface ITaskQualityIssueWorkspace
         Guid milestoneId,
         bool publishedToOwner);
 
+    TaskQualityIssueState? Get(Guid taskId);
+
+    IReadOnlyList<TaskQualityIssueState> ListForProject(Guid projectId);
+
     void Save(TaskQualityIssueState state);
 }

@@ -25,6 +25,13 @@ public static class ActiveProjectDailyReportEndpoints
             .WithTags("ActiveProject")
             .WithSummary("Get daily report for a calendar date with role filtering.");
 
+        app.MapGet(
+                "/v1/projects/{projectId:guid}/daily-reports/{reportId:guid}",
+                GetDailyReportById)
+            .WithName("GetDailyReportById")
+            .WithTags("ActiveProject")
+            .WithSummary("Get one daily report by id with role filtering.");
+
         app.MapPost(
                 "/v1/supervisor/projects/{projectId:guid}/daily-reports/drafts",
                 CreateDailyReportDraft)
@@ -48,6 +55,13 @@ public static class ActiveProjectDailyReportEndpoints
             .WithSummary("Supervisor submits a Draft daily report for PM review.");
 
         app.MapPost(
+                "/v1/contractor/projects/{projectId:guid}/daily-reports/{reportId:guid}/begin-review",
+                BeginDailyReportReview)
+            .WithName("BeginDailyReportReview")
+            .WithTags("ActiveProject")
+            .WithSummary("PM begins review of a Submitted daily report (moves to UnderReview).");
+
+        app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/daily-reports/{reportId:guid}/approve",
                 ApproveDailyReport)
             .WithName("ApproveDailyReport")
@@ -67,6 +81,13 @@ public static class ActiveProjectDailyReportEndpoints
             .WithName("ReturnDailyReport")
             .WithTags("ActiveProject")
             .WithSummary("PM returns a submitted/under-review daily report to Supervisor (reason required).");
+
+        app.MapPost(
+                "/v1/supervisor/projects/{projectId:guid}/daily-reports/{reportId:guid}/open-correction",
+                OpenDailyReportCorrection)
+            .WithName("OpenDailyReportCorrection")
+            .WithTags("ActiveProject")
+            .WithSummary("Supervisor opens a new Draft correction after PM return (prior report retained).");
 
         app.MapGet(
                 "/v1/owner/projects/{projectId:guid}/published-evidence",
@@ -126,6 +147,36 @@ public static class ActiveProjectDailyReportEndpoints
             return Unavailable();
 
         var report = await workspace.GetByDateAsync(projectId, reportDate, gate.Actor!, cancellationToken);
+        if (report is null)
+            return Results.NotFound();
+
+        var projected = ProjectReports(gate.Actor!, [report], ownerPolicy);
+        return projected.Count == 0 ? Results.NotFound() : Results.Ok(projected[0]);
+    }
+
+    private static async Task<IResult> GetDailyReportById(
+        Guid projectId,
+        Guid reportId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        OwnerPublishedProjectionPolicy ownerPolicy,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+            httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        var snapshot = await gate.Client!.GetSnapshotAsync(projectId, gate.Actor!, cancellationToken);
+        if (snapshot is null)
+            return Results.NotFound();
+
+        var workspace = services.GetService<IDailyReportWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var report = await workspace.GetByIdAsync(projectId, reportId, gate.Actor!, cancellationToken);
         if (report is null)
             return Results.NotFound();
 
@@ -271,6 +322,29 @@ public static class ActiveProjectDailyReportEndpoints
         return Results.Ok(ToDetail(submitted.Value!));
     }
 
+    private static async Task<IResult> BeginDailyReportReview(
+        Guid projectId,
+        Guid reportId,
+        DailyReportVersionedRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var ctx = await ResolvePmReport(
+            httpContext, actorFactory, services, projectId, reportId, request, cancellationToken);
+        if (ctx.Error is not null)
+            return ctx.Error;
+
+        var result = DailyReportReviewService.BeginReview(
+            ctx.Actor!,
+            ctx.Report!,
+            request!.ExpectedRowVersion,
+            DateTimeOffset.UtcNow);
+
+        return PersistReview(ctx.Workspace!, result);
+    }
+
     private static async Task<IResult> ApproveDailyReport(
         Guid projectId,
         Guid reportId,
@@ -292,6 +366,38 @@ public static class ActiveProjectDailyReportEndpoints
             DateTimeOffset.UtcNow);
 
         return PersistReview(ctx.Workspace!, result);
+    }
+
+    private static async Task<IResult> OpenDailyReportCorrection(
+        Guid projectId,
+        Guid reportId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var ctx = await ResolveSupervisorReport(
+            httpContext, actorFactory, services, projectId, reportId, cancellationToken);
+        if (ctx.Error is not null)
+            return ctx.Error;
+
+        var opened = DailyReportReviewService.OpenCorrectionDraft(
+            ctx.Actor!,
+            ctx.Report!,
+            DateTimeOffset.UtcNow);
+
+        if (!opened.IsSuccess)
+            return FieldFailure(opened.Error!);
+
+        ctx.Workspace!.Save(opened.Value!);
+        var draft = opened.Value!;
+        return Results.Ok(new DailyReportReviewReceiptDto(
+            draft.Id,
+            draft.ProjectId,
+            draft.Status.ToString(),
+            draft.RowVersion,
+            draft.PublishedAt,
+            "OpenCorrectionDraft"));
     }
 
     private static async Task<IResult> PublishDailyReport(

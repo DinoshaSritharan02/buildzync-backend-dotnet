@@ -18,4 +18,10 @@ public interface IVariationWorkspace
         CancellationToken cancellationToken = default);
 
     void Save(VariationRequest variation);
+
+    Task<IReadOnlyList<ContractAdjustmentEntry>> ListAdjustmentsAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default);
+
+    void SaveAdjustment(ContractAdjustmentEntry adjustment);
 }

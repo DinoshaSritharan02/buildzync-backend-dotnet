@@ -19,6 +19,13 @@ public static class ActiveProjectHandoverEndpoints
             .WithTags("ActiveProject")
             .WithSummary("List handover packages; Owner sees published only (no ObjectKeys).");
 
+        app.MapGet(
+                "/v1/projects/{projectId:guid}/handover/{handoverId:guid}",
+                GetHandover)
+            .WithName("GetHandoverPackage")
+            .WithTags("ActiveProject")
+            .WithSummary("Get one handover package; Owner sees published only (no ObjectKeys).");
+
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/handover",
                 CreateHandoverDraft)
@@ -61,6 +68,20 @@ public static class ActiveProjectHandoverEndpoints
             .WithTags("ActiveProject")
             .WithSummary("Owner acknowledges/accepts the current SubmittedToOwner package.");
 
+        app.MapPost(
+                "/v1/owner/projects/{projectId:guid}/handover/{handoverId:guid}/respond",
+                RespondHandover)
+            .WithName("RespondHandover")
+            .WithTags("ActiveProject")
+            .WithSummary("Owner accept or return of a published handover (return reason mandatory on Return).");
+
+        app.MapPost(
+                "/v1/contractor/projects/{projectId:guid}/handover/{handoverId:guid}/open-correction",
+                OpenCorrectionRevision)
+            .WithName("OpenHandoverCorrectionRevision")
+            .WithTags("ActiveProject")
+            .WithSummary("PM opens a new Draft correction revision after Owner return (prior package retained).");
+
         return app;
     }
 
@@ -101,6 +122,36 @@ public static class ActiveProjectHandoverEndpoints
                               p.Status is not (HandoverStatus.Draft or HandoverStatus.ReturnedForRectification)))
             .ToList();
         return Results.Ok(summaries);
+    }
+
+    private static async Task<IResult> GetHandover(
+        Guid projectId,
+        Guid handoverId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        OwnerPublishedHandoverProjectionPolicy ownerPolicy,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        var workspace = services.GetService<IHandoverWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var package = await workspace.GetAsync(projectId, handoverId, gate.Actor!, cancellationToken);
+        if (package is null)
+            return Results.NotFound();
+
+        if (gate.Actor!.Role == ActorRole.ProjectOwner)
+        {
+            var dto = ownerPolicy.Project(gate.Actor, package);
+            return dto is null ? Results.NotFound() : Results.Ok(dto);
+        }
+
+        return Results.Ok(ToSummary(package));
     }
 
     private static async Task<IResult> CreateHandoverDraft(
@@ -254,6 +305,89 @@ public static class ActiveProjectHandoverEndpoints
 
         ctx.Workspace!.Save(accepted.Value!.Package);
         return Results.Ok(ownerPolicy.Project(ctx.Actor!, accepted.Value.Package));
+    }
+
+    private static async Task<IResult> RespondHandover(
+        Guid projectId,
+        Guid handoverId,
+        HandoverRespondRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        OwnerPublishedHandoverProjectionPolicy ownerPolicy,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = await ResolveAssigned(httpContext, actorFactory, services, projectId, cancellationToken);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        if (gate.Actor!.Role != ActorRole.ProjectOwner)
+            return Forbidden("Only the Project Owner may respond to handover.");
+
+        if (request is null || string.IsNullOrWhiteSpace(request.Decision))
+            return BadRequest("decision is required (Accept or Return).");
+
+        var workspace = services.GetService<IHandoverWorkspace>();
+        if (workspace is null)
+            return Unavailable();
+
+        var package = await workspace.GetAsync(projectId, handoverId, gate.Actor, cancellationToken);
+        if (package is null)
+            return Results.NotFound();
+
+        if (package.Status != HandoverStatus.SubmittedToOwner)
+            return Results.NotFound();
+
+        var decision = request.Decision.Trim();
+        if (decision.Equals("Accept", StringComparison.OrdinalIgnoreCase) ||
+            decision.Equals("Acknowledge", StringComparison.OrdinalIgnoreCase))
+        {
+            var accepted = HandoverService.OwnerAcknowledge(
+                gate.Actor, package, DateTimeOffset.UtcNow);
+            if (!accepted.IsSuccess)
+                return HndFailure(accepted.Error!);
+
+            workspace.Save(accepted.Value!.Package);
+            return Results.Ok(ownerPolicy.Project(gate.Actor, accepted.Value.Package));
+        }
+
+        if (decision.Equals("Return", StringComparison.OrdinalIgnoreCase))
+        {
+            if (string.IsNullOrWhiteSpace(request.ReturnReason))
+                return BadRequest("returnReason is required when decision is Return.");
+
+            var returned = HandoverService.OwnerReturn(
+                gate.Actor, package, request.ReturnReason, DateTimeOffset.UtcNow);
+            if (!returned.IsSuccess)
+                return HndFailure(returned.Error!);
+
+            workspace.Save(returned.Value!.Package);
+            return Results.Ok(ToSummary(returned.Value.Package));
+        }
+
+        return BadRequest("decision must be Accept or Return.");
+    }
+
+    private static async Task<IResult> OpenCorrectionRevision(
+        Guid projectId,
+        Guid handoverId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var ctx = await ResolvePmPackage(
+            httpContext, actorFactory, services, projectId, handoverId, cancellationToken);
+        if (ctx.Error is not null)
+            return ctx.Error;
+
+        var opened = HandoverService.OpenCorrectionRevision(
+            ctx.Actor!, ctx.Package!, DateTimeOffset.UtcNow);
+        if (!opened.IsSuccess)
+            return HndFailure(opened.Error!);
+
+        ctx.Workspace!.Save(opened.Value!);
+        return Results.Ok(ToSummary(opened.Value!));
     }
 
     private static HandoverPackageSummaryDto ToSummary(DigitalHandover package) =>
