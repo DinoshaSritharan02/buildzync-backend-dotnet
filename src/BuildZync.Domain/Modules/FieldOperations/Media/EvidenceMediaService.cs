@@ -173,13 +173,11 @@ public static class EvidenceMediaService
                 $"Supervisor '{actor.UserId}' is not assigned to project '{projectId}'.");
         }
 
-        if (actor.Role == ActorRole.ContractorPm &&
-            !actor.IsAssignedTo(projectId) &&
-            actor.OrganisationId is null)
+        if (actor.Role == ActorRole.ContractorPm && !actor.IsAssignedTo(projectId))
         {
             return MediaResult<ActorContext>.Fail(
                 MediaErrorCode.ActorNotInScope,
-                $"PM '{actor.UserId}' lacks project/org scope for uploads.");
+                $"PM '{actor.UserId}' is not assigned to project '{projectId}'.");
         }
 
         return MediaResult<ActorContext>.Ok(actor);
