@@ -114,6 +114,7 @@ app.MapActiveProjectClaimEndpoints();
 app.MapActiveProjectChatEndpoints();
 app.MapActiveProjectHandoverEndpoints();
 app.MapActiveProjectPaymentProofEndpoints();
+app.MapActiveProjectAnnouncementEndpoints();
 app.MapActiveProjectEvidenceEndpoints();
 app.MapActiveProjectWorkforceEndpoints();
 app.MapActiveProjectTaskExecutionEndpoints();

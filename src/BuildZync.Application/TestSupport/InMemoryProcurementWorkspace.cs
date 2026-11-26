@@ -93,6 +93,12 @@ public sealed class InMemoryProcurementWorkspace : IProcurementWorkspace
         return Task.FromResult(vendor);
     }
 
+    public void SaveVendor(ExternalVendorBehavior vendor)
+    {
+        ArgumentNullException.ThrowIfNull(vendor);
+        _vendors[vendor.Id] = vendor;
+    }
+
     public Task<IReadOnlyList<ExternalPurchaseOrderBehavior>> ListPurchaseOrdersAsync(
         Guid projectId,
         ActorContext actor,

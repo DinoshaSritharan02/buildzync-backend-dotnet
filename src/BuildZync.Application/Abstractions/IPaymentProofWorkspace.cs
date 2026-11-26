@@ -22,6 +22,10 @@ public interface IPaymentProofWorkspace
         Guid claimId,
         CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<ExternalPaymentEvent>> ListEventsForProjectAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default);
+
     void Save(
         ExternalPaymentRecord record,
         ExternalPaymentEvent paymentEvent,

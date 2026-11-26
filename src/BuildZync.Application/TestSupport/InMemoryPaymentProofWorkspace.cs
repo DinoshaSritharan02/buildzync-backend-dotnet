@@ -57,6 +57,18 @@ public sealed class InMemoryPaymentProofWorkspace : IPaymentProofWorkspace
         return Task.FromResult(list);
     }
 
+    public Task<IReadOnlyList<ExternalPaymentEvent>> ListEventsForProjectAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        IReadOnlyList<ExternalPaymentEvent> list = _events
+            .Where(e => e.ProjectId == projectId)
+            .OrderBy(e => e.OccurredAt)
+            .ToList();
+        return Task.FromResult(list);
+    }
+
     public void Save(
         ExternalPaymentRecord record,
         ExternalPaymentEvent paymentEvent,
