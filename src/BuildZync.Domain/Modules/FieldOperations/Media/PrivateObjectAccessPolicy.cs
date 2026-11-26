@@ -45,31 +45,45 @@ public static class PrivateObjectAccessPolicy
                 ? "Public URL download is forbidden; use authorised short-lived grants."
                 : $"Public/direct access to '{candidateUrlOrKey}' is forbidden; use authorised grants.");
 
-    public static bool CanRead(ActorContext actor, FileAsset asset) =>
-        asset.AccessClass switch
+    public static bool CanRead(ActorContext actor, FileAsset asset)
+    {
+        if (actor.Role == ActorRole.PlatformAdmin)
+        {
+            return actor.IsPlatformAdminWithMfa
+                && asset.AccessClass == FileAccessClass.AdminGovernance
+                && asset.ProjectId is null;
+        }
+
+        return asset.AccessClass switch
         {
             FileAccessClass.OwnerPublished when actor.Role == ActorRole.ProjectOwner =>
-                asset.ProjectId is Guid projectId && actor.IsAssignedTo(projectId),
+                AssignedToAssetProject(actor, asset),
 
             FileAccessClass.OwnerPrivate when actor.Role == ActorRole.ProjectOwner =>
-                asset.UploadedByUserId == actor.UserId ||
-                (asset.ProjectId is Guid projectId && actor.IsAssignedTo(projectId)),
+                asset.UploadedByUserId == actor.UserId && AssignedToAssetProject(actor, asset),
 
             FileAccessClass.SupervisorInternal when actor.Role == ActorRole.SiteSupervisor =>
-                asset.ProjectId is Guid projectId && actor.IsAssignedTo(projectId),
+                AssignedToAssetProject(actor, asset),
 
             FileAccessClass.ContractorPrivate when actor.Role == ActorRole.ContractorPm =>
-                asset.OrganisationId is Guid orgId && actor.OrganisationId == orgId,
+                SameOrganisation(actor, asset) && ProjectScopeAllows(actor, asset),
 
-            FileAccessClass.AdminGovernance when actor.IsPlatformAdminWithMfa => true,
-
-            // PM may also read supervisor-internal / published for own org projects
             FileAccessClass.SupervisorInternal when actor.Role == ActorRole.ContractorPm =>
-                asset.OrganisationId is Guid orgId && actor.OrganisationId == orgId,
+                SameOrganisation(actor, asset) && AssignedToAssetProject(actor, asset),
 
             FileAccessClass.OwnerPublished when actor.Role == ActorRole.ContractorPm =>
-                asset.OrganisationId is Guid orgId && actor.OrganisationId == orgId,
+                SameOrganisation(actor, asset) && AssignedToAssetProject(actor, asset),
 
             _ => false
         };
+    }
+
+    private static bool AssignedToAssetProject(ActorContext actor, FileAsset asset) =>
+        asset.ProjectId is Guid projectId && actor.IsAssignedTo(projectId);
+
+    private static bool ProjectScopeAllows(ActorContext actor, FileAsset asset) =>
+        asset.ProjectId is not Guid projectId || actor.IsAssignedTo(projectId);
+
+    private static bool SameOrganisation(ActorContext actor, FileAsset asset) =>
+        asset.OrganisationId is Guid orgId && actor.OrganisationId == orgId;
 }

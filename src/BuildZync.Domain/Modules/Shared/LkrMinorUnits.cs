@@ -9,6 +9,10 @@ namespace BuildZync.Domain.Modules.Shared;
 /// </summary>
 public readonly record struct LkrMinorUnits
 {
+    public const bool TaxPolicyApproved = false;
+
+    public const bool RoundingPolicyApproved = false;
+
     public long Value { get; }
 
     private LkrMinorUnits(long value) => Value = value;
@@ -71,5 +75,25 @@ public readonly record struct LkrMinorUnits
         }
 
         return true;
+    }
+
+    public static bool TryAdd(LkrMinorUnits left, LkrMinorUnits right, out LkrMinorUnits sum, out string? error)
+    {
+        try
+        {
+            checked
+            {
+                sum = new LkrMinorUnits(left.Value + right.Value);
+            }
+
+            error = null;
+            return true;
+        }
+        catch (OverflowException)
+        {
+            sum = default;
+            error = "Minor-unit addition is outside signed 64-bit range.";
+            return false;
+        }
     }
 }
