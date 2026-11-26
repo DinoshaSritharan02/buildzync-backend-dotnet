@@ -95,6 +95,187 @@ public sealed class M102SessionPostgresAcceptanceTests
     }
 
     [M102SessionPostgresFact]
+    public async Task New_family_admission_enforces_standard_and_admin_limits_expiry_and_mfa()
+    {
+        await using var db = await OpenVerifiedContextAsync();
+        var now = DateTimeOffset.UtcNow;
+        var owner = TestUser("usr_m102_" + Guid.NewGuid().ToString("N"), now);
+        var admin = TestUser("usr_m102_" + Guid.NewGuid().ToString("N"), now);
+        admin.AccountCategory = AccountCategories.PlatformAdmin;
+        admin.MfaEnabled = true;
+        db.Users.AddRange(owner, admin);
+        for (var index = 0; index < 4; index++)
+        {
+            db.Set<AuthSession>().Add(TestSession(owner.Id, "fam_m102_" + Guid.NewGuid().ToString("N"),
+                "refresh_owner_" + Guid.NewGuid().ToString("N"), now.AddMinutes(-index), now.AddDays(6), null));
+        }
+        db.Set<AuthSession>().Add(TestSession(admin.Id, "fam_m102_" + Guid.NewGuid().ToString("N"),
+            "refresh_admin_" + Guid.NewGuid().ToString("N"), now, now.AddMinutes(14), null));
+        await db.SaveChangesAsync();
+
+        try
+        {
+            var workspace = new EfSessionFamilyWorkspace(db);
+            var ownerFamily = TestSession(owner.Id, "fam_m102_" + Guid.NewGuid().ToString("N"),
+                "refresh_owner_new_" + Guid.NewGuid().ToString("N"), now, now.AddDays(30), null);
+            Assert.True(await workspace.TryCreateFamilyAsync(ownerFamily));
+            Assert.Equal(ownerFamily.CreatedAt.AddDays(30), ownerFamily.FamilyExpiresAt);
+            Assert.Equal(ownerFamily.CreatedAt.AddDays(7), ownerFamily.ExpiresAt);
+            Assert.Equal(owner.TokenVersion, ownerFamily.UserTokenVersion);
+
+            var ownerLimit = TestSession(owner.Id, "fam_m102_" + Guid.NewGuid().ToString("N"),
+                "refresh_owner_limit_" + Guid.NewGuid().ToString("N"), now, now.AddDays(30), null);
+            Assert.False(await workspace.TryCreateFamilyAsync(ownerLimit));
+
+            var adminNoMfa = TestSession(admin.Id, "fam_m102_" + Guid.NewGuid().ToString("N"),
+                "refresh_admin_no_mfa_" + Guid.NewGuid().ToString("N"), now, now.AddHours(8), null);
+            Assert.False(await workspace.TryCreateFamilyAsync(adminNoMfa));
+
+            var adminFamily = TestSession(admin.Id, "fam_m102_" + Guid.NewGuid().ToString("N"),
+                "refresh_admin_new_" + Guid.NewGuid().ToString("N"), now, now.AddHours(8), null);
+            adminFamily.MfaVerifiedAt = now.AddMinutes(-1);
+            Assert.True(await workspace.TryCreateFamilyAsync(adminFamily));
+            Assert.Equal(adminFamily.CreatedAt.AddHours(8), adminFamily.FamilyExpiresAt);
+            Assert.Equal(adminFamily.CreatedAt.AddMinutes(15), adminFamily.ExpiresAt);
+
+            var adminLimit = TestSession(admin.Id, "fam_m102_" + Guid.NewGuid().ToString("N"),
+                "refresh_admin_limit_" + Guid.NewGuid().ToString("N"), now, now.AddHours(8), null);
+            adminLimit.MfaVerifiedAt = now;
+            Assert.False(await workspace.TryCreateFamilyAsync(adminLimit));
+        }
+        finally
+        {
+            await DeleteSyntheticUserAsync(db, owner.Id);
+            await DeleteSyntheticUserAsync(db, admin.Id);
+        }
+    }
+
+    [M102SessionPostgresFact]
+    public async Task Concurrent_standard_family_admission_at_limit_allows_only_one_new_family()
+    {
+        await using var db = await OpenVerifiedContextAsync();
+        var now = DateTimeOffset.UtcNow;
+        var user = TestUser("usr_m102_" + Guid.NewGuid().ToString("N"), now);
+        db.Users.Add(user);
+        for (var index = 0; index < 4; index++)
+        {
+            db.Set<AuthSession>().Add(TestSession(
+                user.Id,
+                "fam_m102_existing_" + Guid.NewGuid().ToString("N"),
+                "refresh_m102_existing_" + Guid.NewGuid().ToString("N"),
+                now.AddMinutes(-index),
+                now.AddDays(6),
+                null));
+        }
+        await db.SaveChangesAsync();
+
+        var connectionString = db.Database.GetDbConnection().ConnectionString;
+        using var barrier = new Barrier(2);
+        Task<bool> AttemptAdmission() => Task.Run(async () =>
+        {
+            await using var contender = new BuildZyncDbContext(new DbContextOptionsBuilder<BuildZyncDbContext>()
+                .UseNpgsql(connectionString)
+                .Options);
+            var candidate = TestSession(
+                user.Id,
+                "fam_m102_race_" + Guid.NewGuid().ToString("N"),
+                "refresh_m102_race_" + Guid.NewGuid().ToString("N"),
+                now,
+                now.AddDays(30),
+                null);
+            if (!barrier.SignalAndWait(TimeSpan.FromSeconds(15)))
+            {
+                throw new TimeoutException("Both session-family contenders did not reach the admission boundary.");
+            }
+
+            return await new EfSessionFamilyWorkspace(contender).TryCreateFamilyAsync(candidate);
+        });
+
+        try
+        {
+            var admissions = await Task.WhenAll(AttemptAdmission(), AttemptAdmission());
+            Assert.Single(admissions, admitted => admitted);
+            var activeFamilyCount = await db.Set<AuthSession>().AsNoTracking()
+                .Where(session => session.UserId == user.Id
+                    && session.RevokedAt == null
+                    && session.ExpiresAt > DateTimeOffset.UtcNow
+                    && session.FamilyExpiresAt > DateTimeOffset.UtcNow)
+                .Select(session => session.FamilyId)
+                .Distinct()
+                .CountAsync();
+            Assert.Equal(5, activeFamilyCount);
+        }
+        finally
+        {
+            await DeleteSyntheticUserAsync(db, user.Id);
+        }
+    }
+
+    [M102SessionPostgresFact]
+    public async Task Concurrent_admin_family_admission_at_limit_allows_only_one_new_family()
+    {
+        await using var db = await OpenVerifiedContextAsync();
+        var now = DateTimeOffset.UtcNow;
+        var admin = TestUser("usr_m102_" + Guid.NewGuid().ToString("N"), now);
+        admin.AccountCategory = AccountCategories.PlatformAdmin;
+        admin.MfaEnabled = true;
+        db.Users.Add(admin);
+        var existingAdminFamily = TestSession(
+            admin.Id,
+            "fam_m102_admin_existing_" + Guid.NewGuid().ToString("N"),
+            "refresh_m102_admin_existing_" + Guid.NewGuid().ToString("N"),
+            now,
+            now.AddHours(7),
+            null,
+            mfaVerifiedAt: now.AddMinutes(-1));
+        existingAdminFamily.FamilyExpiresAt = now.AddHours(8);
+        db.Set<AuthSession>().Add(existingAdminFamily);
+        await db.SaveChangesAsync();
+
+        var connectionString = db.Database.GetDbConnection().ConnectionString;
+        using var barrier = new Barrier(2);
+        Task<bool> AttemptAdmission() => Task.Run(async () =>
+        {
+            await using var contender = new BuildZyncDbContext(new DbContextOptionsBuilder<BuildZyncDbContext>()
+                .UseNpgsql(connectionString)
+                .Options);
+            var candidate = TestSession(
+                admin.Id,
+                "fam_m102_admin_race_" + Guid.NewGuid().ToString("N"),
+                "refresh_m102_admin_race_" + Guid.NewGuid().ToString("N"),
+                now,
+                now.AddHours(8),
+                null,
+                mfaVerifiedAt: now.AddMinutes(-1));
+            if (!barrier.SignalAndWait(TimeSpan.FromSeconds(15)))
+            {
+                throw new TimeoutException("Both Admin session-family contenders did not reach the admission boundary.");
+            }
+
+            return await new EfSessionFamilyWorkspace(contender).TryCreateFamilyAsync(candidate);
+        });
+
+        try
+        {
+            var admissions = await Task.WhenAll(AttemptAdmission(), AttemptAdmission());
+            Assert.Single(admissions, admitted => admitted);
+            var activeFamilyCount = await db.Set<AuthSession>().AsNoTracking()
+                .Where(session => session.UserId == admin.Id
+                    && session.RevokedAt == null
+                    && session.ExpiresAt > DateTimeOffset.UtcNow
+                    && session.FamilyExpiresAt > DateTimeOffset.UtcNow)
+                .Select(session => session.FamilyId)
+                .Distinct()
+                .CountAsync();
+            Assert.Equal(2, activeFamilyCount);
+        }
+        finally
+        {
+            await DeleteSyntheticUserAsync(db, admin.Id);
+        }
+    }
+
+    [M102SessionPostgresFact]
     public async Task Session_management_is_user_scoped_and_transaction_rollback_contains_test_rows()
     {
         await using var db = await OpenVerifiedContextAsync();
@@ -136,6 +317,55 @@ public sealed class M102SessionPostgresAcceptanceTests
         Assert.Null(foreign.RevokedAt);
 
         await transaction.RollbackAsync();
+    }
+
+    [M102SessionPostgresFact]
+    public async Task Request_time_session_resolution_rejects_token_version_changes_and_inactive_families()
+    {
+        await using var db = await OpenVerifiedContextAsync();
+        var now = DateTimeOffset.UtcNow;
+        var user = TestUser("usr_m102_" + Guid.NewGuid().ToString("N"), now);
+        var familyId = "fam_m102_" + Guid.NewGuid().ToString("N");
+        db.Users.Add(user);
+        db.Set<AuthSession>().Add(TestSession(
+            user.Id,
+            familyId,
+            "refresh_m102_request_state_" + Guid.NewGuid().ToString("N"),
+            now,
+            now.AddDays(7),
+            null));
+        await db.SaveChangesAsync();
+
+        try
+        {
+            var resolver = new EfActiveSessionStateResolver(db);
+            Assert.NotNull(await resolver.ResolveAsync(user.Id, familyId));
+
+            await db.Users.Where(candidate => candidate.Id == user.Id)
+                .ExecuteUpdateAsync(update => update.SetProperty(candidate => candidate.TokenVersion, 2));
+            Assert.Null(await resolver.ResolveAsync(user.Id, familyId));
+
+            await db.Users.Where(candidate => candidate.Id == user.Id)
+                .ExecuteUpdateAsync(update => update.SetProperty(candidate => candidate.TokenVersion, 1));
+            await db.Set<AuthSession>().Where(session => session.UserId == user.Id && session.FamilyId == familyId)
+                .ExecuteUpdateAsync(update => update.SetProperty(session => session.RevokedAt, now));
+            Assert.Null(await resolver.ResolveAsync(user.Id, familyId));
+
+            var expiredFamilyId = "fam_m102_" + Guid.NewGuid().ToString("N");
+            db.Set<AuthSession>().Add(TestSession(
+                user.Id,
+                expiredFamilyId,
+                "refresh_m102_request_expired_" + Guid.NewGuid().ToString("N"),
+                now.AddDays(-31),
+                now.AddDays(-24),
+                null));
+            await db.SaveChangesAsync();
+            Assert.Null(await resolver.ResolveAsync(user.Id, expiredFamilyId));
+        }
+        finally
+        {
+            await DeleteSyntheticUserAsync(db, user.Id);
+        }
     }
 
     [M102SessionPostgresFact]
@@ -290,6 +520,8 @@ public sealed class M102SessionPostgresAcceptanceTests
             collidingSuccessor.Id = collisionId;
             var detachedCurrent = await workspaceDb.Set<AuthSession>().AsNoTracking()
                 .SingleAsync(session => session.Id == current.Id);
+            collidingSuccessor.FamilyExpiresAt = detachedCurrent.FamilyExpiresAt;
+            collidingSuccessor.UserTokenVersion = detachedCurrent.UserTokenVersion;
             var failure = Assert.Throws<DbUpdateException>(() =>
                 workspace.TryRotateAtomically(detachedCurrent, collidingSuccessor, now));
             var postgresFailure = failure.InnerException as PostgresException;
@@ -346,6 +578,7 @@ public sealed class M102SessionPostgresAcceptanceTests
             var expectedMigrations = db.Database.GetMigrations().ToArray();
             var appliedMigrations = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
             Assert.Equal(expectedMigrations, appliedMigrations);
+            Assert.Equal(expectedMigrations.Length, appliedMigrations.Length);
             Assert.Equal(17, appliedMigrations.Length);
             Assert.Empty(await db.Database.GetPendingMigrationsAsync());
 
@@ -386,7 +619,8 @@ public sealed class M102SessionPostgresAcceptanceTests
         string hash,
         DateTimeOffset createdAt,
         DateTimeOffset expiresAt,
-        DateTimeOffset? revokedAt) => new()
+        DateTimeOffset? revokedAt,
+        DateTimeOffset? mfaVerifiedAt = null) => new()
     {
         Id = "ses_m102_" + Guid.NewGuid().ToString("N"),
         UserId = userId,
@@ -394,8 +628,10 @@ public sealed class M102SessionPostgresAcceptanceTests
         FamilyId = familyId,
         CreatedAt = createdAt,
         ExpiresAt = expiresAt,
+        FamilyExpiresAt = expiresAt.AddDays(30),
         LastUsedAt = revokedAt,
         RevokedAt = revokedAt,
+        MfaVerifiedAt = mfaVerifiedAt,
         ClientLabel = "M1-02 rollback test"
     };
 }
@@ -418,7 +654,7 @@ internal sealed class FirstFindBarrierWorkspace(
     }
 
     public void Revoke(AuthSession session, DateTimeOffset at) => inner.Revoke(session, at);
-    public void RevokeFamily(string familyId, DateTimeOffset at) => inner.RevokeFamily(familyId, at);
+    public void RevokeFamily(string userId, string familyId, DateTimeOffset at) => inner.RevokeFamily(userId, familyId, at);
     public void Add(AuthSession session) => inner.Add(session);
     public bool TryRotateAtomically(AuthSession current, AuthSession replacement, DateTimeOffset at) =>
         inner.TryRotateAtomically(current, replacement, at);

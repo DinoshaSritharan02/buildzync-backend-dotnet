@@ -17,37 +17,16 @@ public static class AdminGovernanceEndpointExtensions
             {
                 owner = AdminGovernanceModule.OwnerDeveloper,
                 module = AdminGovernanceModule.Name,
-                maturity = "DESIGN_PROPOSED",
+                maturity = "HTTP_WIRED_SYNTHETIC",
                 projection = "metadata-only-by-default",
                 userOrgSlice = "M7-03",
                 registrySlice = "M7-04",
                 announcementSlice = "M7-05",
                 settingsSlice = "M7-06",
-                note = "Domain user/org/registry/announcements/settings ready; HTTP handlers await Dev1 MFA + M7-11 integrate."
+                note = "Operational Admin HTTP uses synthetic MFA fixtures until Dev1 session/MFA + M7-11."
             }))
             .WithName("ListAdminGovernanceModules");
 
-        MapNotImplemented(admin, "/dashboard", "GetAdminDashboardSkeleton");
-        MapNotImplemented(admin, "/verification-queue", "GetAdminVerificationQueueSkeleton");
-        MapNotImplemented(admin, "/users", "GetAdminUsersSkeleton");
-        MapNotImplemented(admin, "/projects", "GetAdminProjectsSkeleton");
-        MapNotImplemented(admin, "/announcements", "GetAdminAnnouncementsSkeleton");
-        MapNotImplemented(admin, "/audit", "GetAdminAuditSkeleton");
-        MapNotImplemented(admin, "/settings", "GetAdminSettingsSkeleton");
-
         return app;
-    }
-
-    private static void MapNotImplemented(RouteGroupBuilder group, string pattern, string name)
-    {
-        group.MapGet(pattern, () => Results.Json(
-                new
-                {
-                    title = "Not Implemented",
-                    status = 501,
-                    detail = "Dev2 Admin governance skeleton. M7-03..06 domain ready; HTTP wiring pending MFA + M7-11."
-                },
-                statusCode: StatusCodes.Status501NotImplemented))
-            .WithName(name);
     }
 }

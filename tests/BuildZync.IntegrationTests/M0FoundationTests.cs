@@ -224,6 +224,10 @@ public class M0FoundationTests
         {
             Assert.EndsWith("_AddOidcLoginAttempts", migrationIds[16], StringComparison.Ordinal);
         }
+        if (migrationIds.Length > 17)
+        {
+            Assert.EndsWith("_AddM102SessionFamilySecurityState", migrationIds[17], StringComparison.Ordinal);
+        }
         Assert.Single(snapshots);
         Assert.Single(
             Directory.GetFiles(FindRepositoryRoot(), "*ModelSnapshot.cs", SearchOption.AllDirectories),
@@ -326,7 +330,7 @@ public class M0FoundationTests
         Assert.Contains("ai_model_versions", snapshot, StringComparison.Ordinal);
         Assert.DoesNotContain("company_ai_doc_chunks", snapshot, StringComparison.Ordinal);
         var expectedHash = Regex.Matches(snapshot, @"b\.ToTable\(").Count == 98
-            ? "682E761A318071D557568D8A2E9881C1F576230238184D2129D8908FEEAA1C60"
+            ? "ABE75D24D7BCDD888F00B1262BEA1D42C77FF244EFF8D148ED6EBD5E3761AE14"
             : "66F63E19569AAB3A1972864F47154BBD5B664BFA82F0FD84DB5E6A9E486B2FA8";
         Assert.Equal(expectedHash, HashFile(snapshotPath));
     }

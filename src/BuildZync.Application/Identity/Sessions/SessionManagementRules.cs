@@ -6,7 +6,8 @@ namespace BuildZync.Application.Identity.Sessions;
 public sealed record SessionFamilySummary(
     DateTimeOffset CreatedAt,
     DateTimeOffset? LastActiveAt,
-    DateTimeOffset ExpiresAt,
+    DateTimeOffset IdleExpiresAt,
+    DateTimeOffset FamilyExpiresAt,
     bool IsCurrent);
 
 /// <summary>
@@ -46,7 +47,7 @@ public static class SessionManagementRules
 
         var activeRows = await workspace.GetActiveSessionsForUserAsync(canonicalUserId, now, cancellationToken);
         return activeRows
-            .Where(session => session.RevokedAt is null && session.ExpiresAt > now)
+            .Where(session => session.RevokedAt is null && session.ExpiresAt > now && session.FamilyExpiresAt > now)
             .GroupBy(session => session.FamilyId, StringComparer.Ordinal)
             .Select(family =>
             {
@@ -56,6 +57,7 @@ public static class SessionManagementRules
                         ? lastUsedAt
                         : session.CreatedAt),
                     family.Max(session => session.ExpiresAt),
+                    family.Max(session => session.FamilyExpiresAt),
                     string.Equals(family.Key, currentFamilyId, StringComparison.Ordinal));
             })
             .OrderByDescending(session => session.LastActiveAt ?? session.CreatedAt)

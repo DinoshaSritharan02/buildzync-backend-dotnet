@@ -67,11 +67,14 @@ public sealed record IssuedBuildZyncAccessToken(string Value, DateTimeOffset Exp
 /// </summary>
 public sealed class BuildZyncAccessTokenIssuer(
     string issuer,
-    IBuildZyncSigningKeyProvider signingKeyProvider)
+    IBuildZyncSigningKeyProvider signingKeyProvider,
+    ISessionIssuanceGate? issuanceGate = null)
 {
+    private readonly ISessionIssuanceGate _issuanceGate = issuanceGate ?? new ProductionSessionIssuanceGate();
+
     public IssuedBuildZyncAccessToken Issue(TrustedSessionIdentity identity, DateTimeOffset now)
     {
-        if (!SessionProductionGate.IssuanceApproved)
+        if (!_issuanceGate.IsIssuanceApproved)
         {
             throw new InvalidOperationException(SessionProductionGate.Blocker);
         }

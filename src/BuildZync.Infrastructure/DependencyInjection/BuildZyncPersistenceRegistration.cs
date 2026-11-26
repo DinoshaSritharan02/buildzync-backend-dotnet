@@ -53,7 +53,10 @@ public static class BuildZyncPersistenceRegistration
         services.AddScoped<CompanyVaultService>();
         services.AddScoped<IRefreshSessionWorkspace, EfRefreshSessionWorkspace>();
         services.AddScoped<ISessionManagementWorkspace, EfSessionManagementWorkspace>();
+        services.AddScoped<ISessionFamilyWorkspace, EfSessionFamilyWorkspace>();
         services.AddScoped<IActiveSessionStateResolver, EfActiveSessionStateResolver>();
+        services.AddScoped<ISessionIssuanceGate, ProductionSessionIssuanceGate>();
+        services.AddScoped<ITrustedSessionCreationService, EfTrustedSessionCreationService>();
         return services;
     }
 }

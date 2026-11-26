@@ -1,8 +1,11 @@
-
+﻿
 using BuildZync.Api;
 using BuildZync.Api.Endpoints.ActiveProject;
 using BuildZync.Api.Endpoints.AdminGovernance;
 using BuildZync.Api.Endpoints.Identity;
+using Microsoft.AspNetCore.Authentication;
+using BuildZync.Api.Authentication;
+using BuildZync.Infrastructure.Identity;
 using BuildZync.Application.DependencyInjection;
 using BuildZync.Infrastructure.DependencyInjection;
 using BuildZync.Infrastructure.Persistence;
@@ -11,6 +14,46 @@ var builder = WebApplication.CreateBuilder(args);
 
 // OpenAPI document generation
 builder.Services.AddOpenApi();
+
+// Use managed machine-store signing keys when configured. If neither issuer nor key set
+// is supplied, protected routes receive a fail-closed authentication scheme. Partial
+// configuration is a startup error so a deployment cannot silently weaken validation.
+var configuredSessionIssuer = builder.Configuration["BuildZync:Session:Issuer"];
+var configuredSigningThumbprints = builder.Configuration.GetSection("BuildZync:Session:SigningCertificateThumbprints").Get<string[]>() ?? [];
+if (string.IsNullOrWhiteSpace(configuredSessionIssuer) && configuredSigningThumbprints.Length == 0)
+{
+    builder.Services.AddAuthentication("BuildZyncUnavailable")
+        .AddScheme<AuthenticationSchemeOptions, UnavailableSessionAuthenticationHandler>("BuildZyncUnavailable", _ => { });
+}
+else
+{
+    if (string.IsNullOrWhiteSpace(configuredSessionIssuer) || configuredSigningThumbprints.Length == 0)
+    {
+        throw new InvalidOperationException("BuildZync session issuer and managed signing certificates must be configured together.");
+    }
+
+    BuildZyncAccessTokenPolicy.ValidateIssuer(configuredSessionIssuer);
+    var signingKeys = new CertificateStoreBuildZyncSigningKeyProvider(configuredSigningThumbprints);
+    builder.Services.AddSingleton<IBuildZyncSigningKeyProvider>(signingKeys);
+    builder.Services.AddBuildZyncJwtBearerAuthentication(configuredSessionIssuer, signingKeys);
+    builder.Services.AddSingleton(new BuildZyncAccessTokenIssuer(configuredSessionIssuer, signingKeys));
+}
+builder.Services.AddAuthorization();
+
+var sessionOrigins = builder.Configuration.GetSection("BuildZync:Session:AllowedOrigins").Get<string[]>() ?? [];
+var sessionSameSite = builder.Configuration["BuildZync:Session:SameSite"]?.Trim();
+if (!string.IsNullOrEmpty(sessionSameSite)
+    && !new[] { "Lax", "Strict", "None" }.Contains(sessionSameSite, StringComparer.OrdinalIgnoreCase))
+{
+    throw new InvalidOperationException("BuildZync:Session:SameSite must be Strict, Lax, or None.");
+}
+
+builder.Services.AddCors(options => options.AddPolicy("BuildZyncSessionBrowser", policy =>
+{
+    if (sessionOrigins.Length > 0) policy.WithOrigins(sessionOrigins);
+    policy.AllowCredentials().WithMethods("GET", "POST", "DELETE", "OPTIONS")
+        .WithHeaders("Authorization", "Content-Type", "X-CSRF-Token");
+}));
 
 // BuildZync application and database
 builder.Services.AddBuildZyncApplication();
@@ -57,10 +100,34 @@ if (app.Environment.IsDevelopment())
 // Existing endpoints
 app.MapBuildZyncHealth();
 app.MapGoogleAuthEndpoints();
+app.MapBuildZyncSessionEndpoints();
 app.MapActiveProjectSkeletonEndpoints();
+app.MapActiveProjectReadEndpoints();
+app.MapActiveProjectTaskEndpoints();
+app.MapActiveProjectQualityLifecycleEndpoints();
+app.MapActiveProjectDailyReportEndpoints();
+app.MapActiveProjectDocumentEndpoints();
+app.MapActiveProjectAttendanceEndpoints();
+app.MapActiveProjectProcurementEndpoints();
+app.MapActiveProjectVariationEndpoints();
+app.MapActiveProjectClaimEndpoints();
+app.MapActiveProjectChatEndpoints();
+app.MapActiveProjectHandoverEndpoints();
+app.MapActiveProjectPaymentProofEndpoints();
+app.MapActiveProjectEvidenceEndpoints();
+app.MapActiveProjectWorkforceEndpoints();
+app.MapActiveProjectTaskExecutionEndpoints();
+app.MapActiveProjectStaffingEndpoints();
+app.MapActiveProjectCompletionEndpoints();
+app.MapActiveProjectNotificationEndpoints();
+app.MapActiveProjectForecastEndpoints();
 app.MapAdminGovernanceSkeletonEndpoints();
+app.MapAdminGovernanceOperationalEndpoints();
 
 app.UseHttpsRedirection();
+app.UseCors();
+app.UseAuthentication();
+app.UseAuthorization();
 
 app.Run();
 

@@ -14,6 +14,15 @@ public class AuthSession
 
     public required DateTimeOffset ExpiresAt { get; set; }
 
+    /// <summary>Immutable absolute end of this refresh-token family.</summary>
+    public required DateTimeOffset FamilyExpiresAt { get; set; }
+
+    /// <summary>Account token version captured when the family was created.</summary>
+    public int UserTokenVersion { get; set; } = 1;
+
+    /// <summary>Server-recorded MFA completion; required for platform-admin sessions.</summary>
+    public DateTimeOffset? MfaVerifiedAt { get; set; }
+
     public DateTimeOffset? LastUsedAt { get; set; }
 
     public DateTimeOffset? RevokedAt { get; set; }

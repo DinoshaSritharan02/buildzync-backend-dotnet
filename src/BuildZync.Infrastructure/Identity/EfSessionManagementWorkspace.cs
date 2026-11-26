@@ -21,7 +21,8 @@ public sealed class EfSessionManagementWorkspace(BuildZyncDbContext dbContext) :
             .AsNoTracking()
             .Where(session => session.UserId == canonicalUserId
                 && session.RevokedAt == null
-                && session.ExpiresAt > now)
+                && session.ExpiresAt > now
+                && session.FamilyExpiresAt > now)
             .ToArrayAsync(cancellationToken);
 
     public Task<int> RevokeOtherActiveFamiliesAsync(
@@ -37,6 +38,7 @@ public sealed class EfSessionManagementWorkspace(BuildZyncDbContext dbContext) :
                   AND family_id <> @current_family_id
                   AND revoked_at IS NULL
                   AND expires_at > @now
+                  AND family_expires_at > @now
                 RETURNING family_id
             )
             SELECT COUNT(DISTINCT family_id)::int FROM revoked_families
@@ -58,6 +60,7 @@ public sealed class EfSessionManagementWorkspace(BuildZyncDbContext dbContext) :
                 WHERE user_id = @user_id
                   AND family_id = @current_family_id
                   AND revoked_at IS NULL
+                  AND family_expires_at > @now
                 RETURNING family_id
             )
             SELECT COUNT(DISTINCT family_id)::int FROM revoked_families

@@ -21,7 +21,8 @@ public enum RefreshRejection
     AccountBlocked,
     TokenVersionMismatch,
     CrossUser,
-    LifetimeNotSupplied
+    LifetimeNotSupplied,
+    FamilyExpired
 }
 
 public sealed record RefreshRotateCommand(
@@ -49,7 +50,7 @@ public interface IRefreshSessionWorkspace
 
     void Revoke(AuthSession session, DateTimeOffset at);
 
-    void RevokeFamily(string familyId, DateTimeOffset at);
+    void RevokeFamily(string userId, string familyId, DateTimeOffset at);
 
     void Add(AuthSession session);
 
@@ -81,22 +82,29 @@ public static class RefreshSessionRules
             return Reject(RefreshRejection.CrossUser, session.FamilyId);
         }
 
-        if (command.PresentedTokenVersion != command.CurrentTokenVersion)
+        // Token version is read from the canonical User row by the caller. Never trust a
+        // client-supplied version as authority for an existing refresh-session family.
+        if (session.UserTokenVersion != command.CurrentTokenVersion)
         {
-            workspace.RevokeFamily(session.FamilyId, command.Now);
+            workspace.RevokeFamily(session.UserId, session.FamilyId, command.Now);
             return Reject(RefreshRejection.TokenVersionMismatch, session.FamilyId, familyRevoked: true);
         }
 
         if (GoogleAuthenticationRules.IsBlockedAccountState(command.AccountState))
         {
-            workspace.RevokeFamily(session.FamilyId, command.Now);
+            workspace.RevokeFamily(session.UserId, session.FamilyId, command.Now);
             return Reject(RefreshRejection.AccountBlocked, session.FamilyId, familyRevoked: true);
         }
 
         if (session.RevokedAt is not null)
         {
-            workspace.RevokeFamily(session.FamilyId, command.Now);
+            workspace.RevokeFamily(session.UserId, session.FamilyId, command.Now);
             return Reject(RefreshRejection.Replayed, session.FamilyId, familyRevoked: true);
+        }
+
+        if (session.FamilyExpiresAt <= command.Now)
+        {
+            return Reject(RefreshRejection.FamilyExpired, session.FamilyId);
         }
 
         if (session.ExpiresAt <= command.Now)
@@ -104,7 +112,10 @@ public static class RefreshSessionRules
             return Reject(RefreshRejection.Expired, session.FamilyId);
         }
 
-        if (command.ReplacementExpiresAt <= command.Now)
+        var successorExpiry = command.ReplacementExpiresAt < session.FamilyExpiresAt
+            ? command.ReplacementExpiresAt
+            : session.FamilyExpiresAt;
+        if (successorExpiry <= command.Now)
         {
             return Reject(RefreshRejection.LifetimeNotSupplied, session.FamilyId);
         }
@@ -117,7 +128,9 @@ public static class RefreshSessionRules
             RefreshTokenHash = SecretDigest.Sha256Hex(replacement),
             FamilyId = session.FamilyId,
             CreatedAt = command.Now,
-            ExpiresAt = command.ReplacementExpiresAt,
+            ExpiresAt = successorExpiry,
+            FamilyExpiresAt = session.FamilyExpiresAt,
+            UserTokenVersion = session.UserTokenVersion,
             ClientLabel = session.ClientLabel
         };
         if (!workspace.TryRotateAtomically(session, successor, command.Now))
@@ -128,7 +141,7 @@ public static class RefreshSessionRules
             var current = workspace.FindByRefreshHash(hash);
             if (current?.RevokedAt is not null)
             {
-                workspace.RevokeFamily(session.FamilyId, command.Now);
+                workspace.RevokeFamily(session.UserId, session.FamilyId, command.Now);
                 return Reject(RefreshRejection.Replayed, session.FamilyId, familyRevoked: true);
             }
 
@@ -138,8 +151,8 @@ public static class RefreshSessionRules
         return new RefreshRotateResult(true, replacement, session.FamilyId, RefreshRejection.None, false);
     }
 
-    public static void Logout(string familyId, DateTimeOffset now, IRefreshSessionWorkspace workspace) =>
-        workspace.RevokeFamily(familyId, now);
+    public static void Logout(string userId, string familyId, DateTimeOffset now, IRefreshSessionWorkspace workspace) =>
+        workspace.RevokeFamily(userId, familyId, now);
 
     private static RefreshRotateResult Reject(RefreshRejection rejection, string? familyId = null, bool familyRevoked = false) =>
         new(false, null, familyId, rejection, familyRevoked);
