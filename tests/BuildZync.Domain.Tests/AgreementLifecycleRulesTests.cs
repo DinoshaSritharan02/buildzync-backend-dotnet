@@ -133,6 +133,18 @@ public sealed class AgreementLifecycleRulesTests
             Owner(), Project(), Invitation(), quote, [quote], null, "rnd_1", "qte_v1", 1, 1, null, Now).Value!;
     }
 
+    [Fact]
+    public void Fingerprint_binds_the_selection_identity_and_sum_only()
+    {
+        var selected = new SelectedQuotation("prj_1", "rnd_1", "tin_1", "qte_v1", 1, "org_a", "usr_owner", Now);
+        var hash = AgreementConfirmationRules.Fingerprint(selected, 250_000);
+        Assert.Equal(64, hash.Length);
+        Assert.Equal(hash, AgreementConfirmationRules.Fingerprint(selected with { SelectedAt = Now.AddHours(3) }, 250_000));
+        Assert.NotEqual(hash, AgreementConfirmationRules.Fingerprint(selected, 250_001));
+        Assert.NotEqual(hash, AgreementConfirmationRules.Fingerprint(selected with { VersionNo = 2 }, 250_000));
+        Assert.False(AgreementLifecyclePolicy.LegalSignatureApproved);
+    }
+
     private static InvitationActor Owner(string userId = "usr_owner") =>
         new(userId, AccountCategories.ProjectOwner, true);
 

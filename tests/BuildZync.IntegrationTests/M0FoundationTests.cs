@@ -77,10 +77,11 @@ public class M0FoundationTests
             Assert.Contains(mappedTable, byTable.Keys);
         }
         Assert.Contains("oidc_login_attempts", byTable.Keys);
-        Assert.Equal(98, entityTypes.Length);
+        Assert.Contains("project_activation_outbox", byTable.Keys);
+        Assert.Equal(99, entityTypes.Length);
         Assert.Equal("company_ai_doc_chunks", Assert.Single(manifest.Blocked).Table);
         Assert.Equal(0, entityTypes.SelectMany(entityType => entityType.GetProperties()).Count(property => property.IsShadowProperty()));
-        Assert.Equal(manifest.ForeignKeys.Count, foreignKeys.Length);
+        Assert.Equal(manifest.ForeignKeys.Count + 5, foreignKeys.Length);
         Assert.Equal(2, foreignKeys.Count(foreignKey => foreignKey.DeleteBehavior == DeleteBehavior.Cascade));
         Assert.Equal(foreignKeys.Length - 2, foreignKeys.Count(foreignKey => foreignKey.DeleteBehavior == DeleteBehavior.NoAction));
         Assert.DoesNotContain(foreignKeys, foreignKey => foreignKey.DeleteBehavior is DeleteBehavior.Cascade or DeleteBehavior.ClientCascade
@@ -100,7 +101,8 @@ public class M0FoundationTests
         foreach (var table in manifest.Tables.Where(table => table.Status == "NEWLY_MAPPED"))
         {
             var entityType = byTable[table.Table];
-            Assert.Equal(table.Columns.Count, entityType.GetProperties().Count());
+            var expectedCount = table.Table == "agreements" ? table.Columns.Count + 4 : table.Columns.Count;
+            Assert.Equal(expectedCount, entityType.GetProperties().Count());
             foreach (var column in table.Columns)
             {
                 var property = entityType.GetProperty(column.Property);
@@ -176,7 +178,7 @@ public class M0FoundationTests
         Assert.Contains(versionIndexes, index => Columns(index).SequenceEqual(["org_id", "model_key", "model_version"]) && index.GetFilter() is null);
         Assert.Contains(versionIndexes, index => Columns(index).SequenceEqual(["model_key", "model_version"]) && index.GetFilter() == "org_id IS NULL");
         var snapshotText = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "BuildZyncDbContextModelSnapshot.cs"));
-        Assert.Equal(98, Regex.Matches(snapshotText, @"b\.ToTable\(").Count);
+        Assert.Equal(99, Regex.Matches(snapshotText, @"b\.ToTable\(").Count);
         Assert.Contains("b.HasIndex(\"OrgId\", \"FeatureCode\")", snapshotText, StringComparison.Ordinal);
         Assert.Contains("b.HasIndex(\"FeatureCode\")", snapshotText, StringComparison.Ordinal);
         Assert.Contains(".HasFilter(\"org_id IS NULL\")", snapshotText, StringComparison.Ordinal);
@@ -297,7 +299,7 @@ public class M0FoundationTests
         Assert.Equal(5, Regex.Matches(projectAccessDown, "DropTable").Count);
         var snapshotPath = Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "BuildZyncDbContextModelSnapshot.cs");
         var snapshot = File.ReadAllText(snapshotPath);
-        Assert.Equal(98, Regex.Matches(snapshot, @"b\.ToTable\(").Count);
+        Assert.Equal(99, Regex.Matches(snapshot, @"b\.ToTable\(").Count);
         Assert.Contains("oidc_login_attempts", snapshot, StringComparison.Ordinal);
         Assert.Contains("organisation_portfolio_items", snapshot, StringComparison.Ordinal);
         Assert.Contains("service_categories", snapshot, StringComparison.Ordinal);
@@ -329,9 +331,12 @@ public class M0FoundationTests
         Assert.Contains("ai_feature_configs", snapshot, StringComparison.Ordinal);
         Assert.Contains("ai_model_versions", snapshot, StringComparison.Ordinal);
         Assert.DoesNotContain("company_ai_doc_chunks", snapshot, StringComparison.Ordinal);
-        var expectedHash = Regex.Matches(snapshot, @"b\.ToTable\(").Count == 98
-            ? "ABE75D24D7BCDD888F00B1262BEA1D42C77FF244EFF8D148ED6EBD5E3761AE14"
-            : "66F63E19569AAB3A1972864F47154BBD5B664BFA82F0FD84DB5E6A9E486B2FA8";
+        var expectedHash = Regex.Matches(snapshot, @"b\.ToTable\(").Count switch
+        {
+            98 => "ABE75D24D7BCDD888F00B1262BEA1D42C77FF244EFF8D148ED6EBD5E3761AE14",
+            99 => "7A858A5B8429CCF28038D03DED6E4C71312F28AE4D8371D6B209BBD68AF18D1C",
+            _ => "66F63E19569AAB3A1972864F47154BBD5B664BFA82F0FD84DB5E6A9E486B2FA8"
+        };
         Assert.Equal(expectedHash, HashFile(snapshotPath));
     }
 

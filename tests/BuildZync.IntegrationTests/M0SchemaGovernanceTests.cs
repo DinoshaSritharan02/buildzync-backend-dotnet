@@ -20,14 +20,15 @@ public class M0SchemaGovernanceTests
     }
 
     [Fact]
-    public void M1_extension_has_eighteen_ordered_migrations_and_ninety_eight_tables()
+    public void M1_and_m3_extensions_keep_ordered_migrations_and_single_canonical_snapshot()
     {
-        var inventory = SchemaChangeGovernance.InspectRepository(FindRepositoryRoot(), expectedTableCount: 98);
+        var inventory = SchemaChangeGovernance.InspectRepository(FindRepositoryRoot(), expectedTableCount: 99);
 
         Assert.True(inventory.Accepted, inventory.Reason);
-        Assert.Equal(18, inventory.MigrationIds.Count);
+        Assert.Equal(19, inventory.MigrationIds.Count);
         Assert.EndsWith("_AddOidcLoginAttempts", inventory.MigrationIds[16], StringComparison.Ordinal);
         Assert.EndsWith("_AddM102SessionFamilySecurityState", inventory.MigrationIds[17], StringComparison.Ordinal);
+        Assert.EndsWith("_AddM3ActivationOutboxAndConfirmationState", inventory.MigrationIds[18], StringComparison.Ordinal);
     }
 
     [Fact]

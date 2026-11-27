@@ -9,6 +9,9 @@ public interface IOwnerDraftStore
 {
     Task<Project?> FindAsync(string projectId, CancellationToken cancellationToken);
 
+    Task<IReadOnlyList<Project>> ListByOwnerAsync(string ownerUserId, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<Project>>([]);
+
     /// <summary>
     /// Inserts the project when its id is absent. A false result means the id was not inserted.
     /// Callers must not load or return the existing row.
@@ -64,6 +67,36 @@ public sealed class OwnerDraftApplicationService(IOwnerDraftStore store, IDraftI
 
         var project = await store.FindAsync(projectId, cancellationToken);
         return OwnerDraftRules.Read(ToActor(actor), project);
+    }
+
+    public async Task<(DraftOutcome Gate, IReadOnlyList<Project> Projects)> ListForOwnerAsync(
+        ActorContext? actor,
+        CancellationToken cancellationToken)
+    {
+        var draftActor = ToActor(actor);
+        if (!draftActor.IsAuthenticated || string.IsNullOrWhiteSpace(draftActor.UserId))
+        {
+            return (DraftOutcome.Fail(DraftFailures.Unauthenticated, "Authentication is required."), []);
+        }
+
+        if (!string.Equals(draftActor.AccountCategory, AccountCategories.ProjectOwner, StringComparison.Ordinal))
+        {
+            return (DraftOutcome.Fail(DraftFailures.WrongRole, "This action is limited to the project owner."), []);
+        }
+
+        var projects = await store.ListByOwnerAsync(draftActor.UserId, cancellationToken);
+        return (DraftOutcome.Ok(new Project
+        {
+            Id = "list",
+            Title = "list",
+            ProjectCode = "list",
+            ProjectType = "list",
+            Location = "list",
+            District = "list",
+            Status = OwnerDraftRules.StoredDraftStatus,
+            CreatedAt = DateTimeOffset.UtcNow,
+            UpdatedAt = DateTimeOffset.UtcNow
+        }), projects);
     }
 
     public async Task<DraftOutcome> EditAsync(

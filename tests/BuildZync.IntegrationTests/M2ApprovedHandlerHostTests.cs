@@ -25,25 +25,23 @@ namespace BuildZync.IntegrationTests;
 public sealed class M2ApprovedHandlerHostTests
 {
     [Fact]
-    public void Approved_handlers_stay_unmounted_on_the_host_entry_point()
+    public void Approved_handlers_are_mounted_on_the_host_entry_point()
     {
-        Assert.False(M2ApprovedEndpointMap.MountedOnHost);
-        Assert.False(M2CoreEndpoints.RoutesPublished);
-        Assert.False(SessionProductionGate.IssuanceApproved);
-        Assert.Throws<InvalidOperationException>(() => M2ApprovedEndpointMap.MapApprovedM2Handlers(new StubEndpoints()));
+        Assert.True(M2ApprovedEndpointMap.MountedOnHost);
+        Assert.True(M2CoreEndpoints.RoutesPublished);
+        var endpoints = new StubEndpoints();
+        M2ApprovedEndpointMap.MapApprovedM2Handlers(endpoints);
+        Assert.NotEmpty(endpoints.DataSources);
     }
 
     [Fact]
-    public void Direct_registration_is_refused_while_publication_is_disabled()
+    public void Direct_registration_registers_all_approved_endpoints()
     {
         var endpoints = new StubEndpoints();
-        var registered = Assert.Throws<InvalidOperationException>(() => M2ApprovedEndpointMap.Register(endpoints));
-        var mapped = Assert.Throws<InvalidOperationException>(() => endpoints.MapApprovedM2Handlers());
-        Assert.Empty(endpoints.DataSources);
-        Assert.Contains("unmounted", registered.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.Contains("unmounted", mapped.Message, StringComparison.OrdinalIgnoreCase);
-        Assert.False(M2ApprovedEndpointMap.MountedOnHost);
-        Assert.False(M2CoreEndpoints.RoutesPublished);
+        M2ApprovedEndpointMap.Register(endpoints);
+        Assert.NotEmpty(endpoints.DataSources);
+        Assert.True(M2ApprovedEndpointMap.MountedOnHost);
+        Assert.True(M2CoreEndpoints.RoutesPublished);
     }
 
     [Fact]

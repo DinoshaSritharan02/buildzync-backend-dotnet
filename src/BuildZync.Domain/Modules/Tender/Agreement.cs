@@ -38,9 +38,17 @@ public class Agreement
 
     public int AgreementVersion { get; set; } = 1;
 
+    public int QuotationVersion { get; set; } = 1;
+
+    public string? OwnerConfirmedByUserId { get; set; }
+
+    public string? ContractorConfirmedByUserId { get; set; }
+
     public string? DocumentSha256 { get; set; }
 
     public DateOnly? AgreedStartDate { get; set; }
+
+    public DateTimeOffset UpdatedAt { get; set; }
 
     public long RowVersion { get; set; } = 1L;
 }

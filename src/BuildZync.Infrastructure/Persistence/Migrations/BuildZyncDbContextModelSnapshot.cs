@@ -6563,6 +6563,11 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("contract_ref_no");
 
+                    b.Property<string>("ContractorConfirmedByUserId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("contractor_confirmed_by_user_id");
+
                     b.Property<bool>("ContractorSigned")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")
@@ -6594,6 +6599,11 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("org_id");
 
+                    b.Property<string>("OwnerConfirmedByUserId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("owner_confirmed_by_user_id");
+
                     b.Property<bool>("OwnerSigned")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("boolean")
@@ -6622,6 +6632,12 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("quotation_id");
 
+                    b.Property<int>("QuotationVersion")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("quotation_version");
+
                     b.Property<decimal>("RetentionPct")
                         .ValueGeneratedOnAdd()
                         .HasPrecision(4, 2)
@@ -6642,12 +6658,20 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(32)")
                         .HasColumnName("status");
 
+                    b.Property<DateTimeOffset>("UpdatedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("updated_at");
+
                     b.HasKey("Id");
 
                     b.HasIndex("ContractRefNo")
                         .IsUnique();
 
+                    b.HasIndex("ContractorConfirmedByUserId");
+
                     b.HasIndex("OrgId");
+
+                    b.HasIndex("OwnerConfirmedByUserId");
 
                     b.HasIndex("OwnerUserId");
 
@@ -6715,6 +6739,85 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                     b.HasIndex("SignerUserId");
 
                     b.ToTable("agreement_signatures", (string)null);
+                });
+
+            modelBuilder.Entity("BuildZync.Domain.Modules.Tender.ProjectActivationOutboxEvent", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("id");
+
+                    b.Property<string>("AgreementId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("agreement_id");
+
+                    b.Property<int>("AgreementVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("agreement_version");
+
+                    b.Property<int>("DeliveryAttempts")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(0)
+                        .HasColumnName("delivery_attempts");
+
+                    b.Property<string>("EventId")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("character varying(128)")
+                        .HasColumnName("event_id");
+
+                    b.Property<DateTimeOffset>("OccurredAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("occurred_at");
+
+                    b.Property<string>("PayloadJson")
+                        .IsRequired()
+                        .HasColumnType("jsonb")
+                        .HasColumnName("payload_json");
+
+                    b.Property<string>("ProjectId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("project_id");
+
+                    b.Property<DateTimeOffset?>("PublishedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("published_at");
+
+                    b.Property<string>("QuotationId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("quotation_id");
+
+                    b.Property<int>("QuotationVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("quotation_version");
+
+                    b.Property<int>("SchemaVersion")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("schema_version");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("AgreementId");
+
+                    b.HasIndex("EventId")
+                        .IsUnique();
+
+                    b.HasIndex("ProjectId")
+                        .IsUnique();
+
+                    b.HasIndex("QuotationId");
+
+                    b.ToTable("project_activation_outbox", (string)null);
                 });
 
             modelBuilder.Entity("BuildZync.Domain.Modules.Tender.Quotation", b =>
@@ -9368,11 +9471,21 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("BuildZync.Domain.Modules.Tender.Agreement", b =>
                 {
+                    b.HasOne("BuildZync.Domain.Modules.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("ContractorConfirmedByUserId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
                     b.HasOne("BuildZync.Domain.Modules.Organisations.Organisation", null)
                         .WithMany()
                         .HasForeignKey("OrgId")
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
+
+                    b.HasOne("BuildZync.Domain.Modules.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("OwnerConfirmedByUserId")
+                        .OnDelete(DeleteBehavior.NoAction);
 
                     b.HasOne("BuildZync.Domain.Modules.Identity.User", null)
                         .WithMany()
@@ -9404,6 +9517,27 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                     b.HasOne("BuildZync.Domain.Modules.Identity.User", null)
                         .WithMany()
                         .HasForeignKey("SignerUserId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("BuildZync.Domain.Modules.Tender.ProjectActivationOutboxEvent", b =>
+                {
+                    b.HasOne("BuildZync.Domain.Modules.Tender.Agreement", null)
+                        .WithMany()
+                        .HasForeignKey("AgreementId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.HasOne("BuildZync.Domain.Modules.Projects.Project", null)
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.HasOne("BuildZync.Domain.Modules.Tender.Quotation", null)
+                        .WithMany()
+                        .HasForeignKey("QuotationId")
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
                 });

@@ -38,18 +38,22 @@ public sealed record ContractorVerifyOtpRequest(
     string? Code = null,
     string? ClientPlatform = null,
     string? ChallengeId = null,
-    string? Action = null);
+    string? Action = null,
+    bool ClientClaimsVerified = false);
 
 public sealed record ContractorSignInRequest(
     string Email,
     string Password,
-    string? ClientPlatform = null);
+    string? ClientPlatform = null,
+    bool ClientClaimsMfaVerified = false,
+    bool MfaVerified = false);
 
 public sealed record AdminMfaChallengeResponse(
     string ChallengeId,
     DateTimeOffset ExpiresAtUtc,
     string MaskedEmail,
-    DateTimeOffset? ResendAvailableAtUtc = null);
+    DateTimeOffset? ResendAvailableAtUtc = null,
+    bool RequiresMfa = true);
 
 public sealed record AdminSessionContextResponse(
     string UserId,
