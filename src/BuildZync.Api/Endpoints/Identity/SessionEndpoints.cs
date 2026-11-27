@@ -15,7 +15,19 @@ namespace BuildZync.Api.Endpoints.Identity;
 public sealed record RefreshSessionRequest(string? RefreshToken);
 public sealed record CsrfBootstrapResponse(string CsrfToken);
 public sealed record MobileRefreshSessionResponse(string AccessToken, string RefreshToken, string TokenType, DateTimeOffset ExpiresAt);
-public sealed record BrowserRefreshSessionResponse(string AccessToken, string TokenType, DateTimeOffset ExpiresAt);
+public sealed record BrowserRefreshSessionResponse(string AccessToken, string TokenType, DateTimeOffset ExpiresAt, int ExpiresIn = 900);
+public sealed record AdminBrowserRefreshSessionResponse(
+    string UserId,
+    string Email,
+    string FullName,
+    string Role,
+    bool MfaVerified,
+    int TokenVersion,
+    DateTimeOffset ExpiresAtUtc,
+    string AccountState,
+    string AccessToken,
+    string TokenType,
+    DateTimeOffset ExpiresAt);
 public sealed record SignOutSessionResponse(string Status);
 public sealed record SessionInfoResponse(DateTimeOffset CreatedAt, DateTimeOffset? LastActiveAt, DateTimeOffset IdleExpiresAt, DateTimeOffset FamilyExpiresAt, bool IsCurrent);
 public sealed record SessionListResponse(IReadOnlyList<SessionInfoResponse> Sessions);
@@ -212,6 +224,22 @@ public static class SessionEndpoints
         {
             var cookieName = adminCookieMode ? AdminRefreshCookie : StandardRefreshCookie;
             context.Response.Cookies.Append(cookieName, rotation.NewRefreshToken, refreshCookieOptions!);
+            if (adminCookieMode)
+            {
+                return Results.Ok(new AdminBrowserRefreshSessionResponse(
+                    UserId: user.Id,
+                    Email: user.Email,
+                    FullName: user.FullName,
+                    Role: user.AccountCategory,
+                    MfaVerified: true,
+                    TokenVersion: user.TokenVersion,
+                    ExpiresAtUtc: accessToken.ExpiresAt,
+                    AccountState: user.AccountState,
+                    AccessToken: accessToken.Value,
+                    TokenType: "Bearer",
+                    ExpiresAt: accessToken.ExpiresAt));
+            }
+
             return Results.Ok(new BrowserRefreshSessionResponse(accessToken.Value, "Bearer", accessToken.ExpiresAt));
         }
 
@@ -351,7 +379,7 @@ public static class SessionEndpoints
         }
     }
 
-    private static CookieOptions CreateRefreshCookieOptions(IConfiguration configuration)
+    internal static CookieOptions CreateRefreshCookieOptions(IConfiguration configuration)
     {
         var sameSite = configuration["BuildZync:Session:SameSite"]?.Trim().ToLowerInvariant() switch
         {
@@ -370,12 +398,12 @@ public static class SessionEndpoints
         };
     }
 
-    private static void NoStore(HttpResponse response)
+    internal static void NoStore(HttpResponse response)
     {
         response.Headers.CacheControl = "no-store";
         response.Headers.Pragma = "no-cache";
     }
 
-    private static IResult Problem(int status, string title, string detail) =>
+    internal static IResult Problem(int status, string title, string detail) =>
         Results.Problem(statusCode: status, title: title, detail: detail, type: "about:blank");
 }

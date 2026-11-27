@@ -28,4 +28,29 @@ public sealed record GoogleExchangeResult(
     string Outcome,
     object? Session = null,
     string? OnboardingTicket = null,
-    DateTimeOffset? ExpiresAt = null);
+    DateTimeOffset? ExpiresAt = null,
+    string? Email = null,
+    string? FullName = null);
+
+public sealed record GoogleClientConfigResponse(
+    bool Enabled,
+    string? ContractorClientId,
+    string? OwnerClientId);
+
+public sealed record GoogleAuthUserDto(
+    string Id,
+    string Email,
+    string FullName,
+    string Role,
+    string? OrganisationId = null);
+
+public sealed record GoogleAuthSessionDto(
+    string AccessToken,
+    string? RefreshToken,
+    string TokenType,
+    DateTimeOffset ExpiresAt,
+    string UserId,
+    string Email,
+    string FullName,
+    string UserCategory,
+    GoogleAuthUserDto? User = null);

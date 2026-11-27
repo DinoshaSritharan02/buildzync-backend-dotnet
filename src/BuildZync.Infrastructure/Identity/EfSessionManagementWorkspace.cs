@@ -29,7 +29,22 @@ public sealed class EfSessionManagementWorkspace(BuildZyncDbContext dbContext) :
         string canonicalUserId,
         string currentFamilyId,
         DateTimeOffset now,
-        CancellationToken cancellationToken = default) => ExecuteFamilyRevocationAsync(
+        CancellationToken cancellationToken = default)
+    {
+        if (!dbContext.Database.IsRelational())
+        {
+            var matching = dbContext.Set<AuthSession>()
+                .Where(s => s.UserId == canonicalUserId && s.FamilyId != currentFamilyId && s.RevokedAt == null && s.ExpiresAt > now && s.FamilyExpiresAt > now)
+                .ToList();
+            foreach (var s in matching)
+            {
+                s.RevokedAt = now;
+            }
+            dbContext.SaveChanges();
+            return Task.FromResult(matching.Select(s => s.FamilyId).Distinct().Count());
+        }
+
+        return ExecuteFamilyRevocationAsync(
             """
             WITH revoked_families AS (
                 UPDATE auth_sessions
@@ -47,12 +62,28 @@ public sealed class EfSessionManagementWorkspace(BuildZyncDbContext dbContext) :
             currentFamilyId,
             now,
             cancellationToken);
+    }
 
     public Task<int> RevokeCurrentFamilyAsync(
         string canonicalUserId,
         string currentFamilyId,
         DateTimeOffset now,
-        CancellationToken cancellationToken = default) => ExecuteFamilyRevocationAsync(
+        CancellationToken cancellationToken = default)
+    {
+        if (!dbContext.Database.IsRelational())
+        {
+            var matching = dbContext.Set<AuthSession>()
+                .Where(s => s.UserId == canonicalUserId && s.FamilyId == currentFamilyId && s.RevokedAt == null && s.FamilyExpiresAt > now)
+                .ToList();
+            foreach (var s in matching)
+            {
+                s.RevokedAt = now;
+            }
+            dbContext.SaveChanges();
+            return Task.FromResult(matching.Select(s => s.FamilyId).Distinct().Count());
+        }
+
+        return ExecuteFamilyRevocationAsync(
             """
             WITH revoked_families AS (
                 UPDATE auth_sessions
@@ -69,6 +100,7 @@ public sealed class EfSessionManagementWorkspace(BuildZyncDbContext dbContext) :
             currentFamilyId,
             now,
             cancellationToken);
+    }
 
     private async Task<int> ExecuteFamilyRevocationAsync(
         string commandText,

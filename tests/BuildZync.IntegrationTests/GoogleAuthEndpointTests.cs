@@ -3,14 +3,20 @@ using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
 using BuildZync.Api;
+using BuildZync.Api.Authentication;
 using BuildZync.Application.Identity.GoogleOidc;
+using BuildZync.Application.Identity.Sessions;
 using BuildZync.Contracts.Modules.Identity;
 using BuildZync.Domain.Modules.Identity;
 using BuildZync.Infrastructure.Identity;
 using BuildZync.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.IdentityModel.Tokens;
 
 namespace BuildZync.IntegrationTests;
 
@@ -22,17 +28,33 @@ public class GoogleAuthEndpointTests : IDisposable
     private const string OwnerAudience = "flutter-owner-client-id.apps.googleusercontent.com";
     private const string ContractorAudience = "angular-contractor-client-id.apps.googleusercontent.com";
 
+    private sealed class TestHostSessionIssuanceGate : ISessionIssuanceGate
+    {
+        public bool IsIssuanceApproved => true;
+    }
+
+    private sealed class StaticTestKeyProvider(RSA rsa) : IBuildZyncSigningKeyProvider
+    {
+        public BuildZyncSigningMaterial GetCurrentSigningMaterial() =>
+            new("test-key-id", new SigningCredentials(new RsaSecurityKey(rsa) { KeyId = "test-key-id" }, SecurityAlgorithms.RsaSha256), rsa.KeySize);
+
+        public IReadOnlyCollection<SecurityKey> GetValidationKeys() =>
+            [new RsaSecurityKey(rsa) { KeyId = "test-key-id" }];
+    }
+
     private readonly RSA _rsa = RSA.Create(2048);
+    private readonly RSA _sessionRsa = RSA.Create(3072);
     private readonly RSA _untrustedRsa = RSA.Create(2048);
     private readonly TestGoogleIdentityDirectory _directory = new();
 
     public void Dispose()
     {
         _rsa.Dispose();
+        _sessionRsa.Dispose();
         _untrustedRsa.Dispose();
     }
 
-    private WebApplicationFactory<Program> CreateFactory()
+    private WebApplicationFactory<Program> CreateFactory(bool enableIssuance = true, BuildZyncDbContext? externalDb = null)
     {
         return new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
@@ -42,14 +64,43 @@ public class GoogleAuthEndpointTests : IDisposable
             builder.UseSetting("BuildZync:GoogleOidc:ContractorAngularAudience", ContractorAudience);
             builder.UseSetting("BuildZync:GoogleOidc:UseInMemoryAttemptStore", "true");
 
-            builder.ConfigureServices(services =>
+            builder.ConfigureTestServices(services =>
             {
                 // Register test authenticator with trusted RSA key
+                services.RemoveAll<IGoogleIdTokenAuthenticator>();
                 services.AddSingleton<IGoogleIdTokenAuthenticator>(
                     new IdentityModelGoogleIdTokenAuthenticator([TestIssuer], [_rsa]));
                 
                 // Register mock directory for testing
+                services.RemoveAll<IGoogleIdentityDirectory>();
                 services.AddSingleton<IGoogleIdentityDirectory>(_directory);
+
+                if (enableIssuance)
+                {
+                    if (externalDb is not null)
+                    {
+                        services.RemoveAll<BuildZyncDbContext>();
+                        services.AddSingleton(externalDb);
+                    }
+                    var issuanceGate = new TestHostSessionIssuanceGate();
+                    services.RemoveAll<ISessionIssuanceGate>();
+                    services.AddSingleton<ISessionIssuanceGate>(issuanceGate);
+                    var keyProvider = new StaticTestKeyProvider(_sessionRsa);
+                    services.RemoveAll<IBuildZyncSigningKeyProvider>();
+                    services.AddSingleton<IBuildZyncSigningKeyProvider>(keyProvider);
+                    var tokenIssuer = new BuildZyncAccessTokenIssuer("https://auth.buildzync.test", keyProvider, issuanceGate);
+                    services.RemoveAll<BuildZyncAccessTokenIssuer>();
+                    services.AddSingleton(tokenIssuer);
+                    services.RemoveAll<ISessionFamilyWorkspace>();
+                    services.AddScoped<ISessionFamilyWorkspace, EfSessionFamilyWorkspace>();
+                    services.RemoveAll<ITrustedSessionCreationService>();
+                    services.AddScoped<ITrustedSessionCreationService>(sp =>
+                        new EfTrustedSessionCreationService(
+                            sp.GetRequiredService<ISessionFamilyWorkspace>(),
+                            sp.GetRequiredService<BuildZyncDbContext>(),
+                            tokenIssuer,
+                            issuanceGate));
+                }
             });
         });
     }
@@ -127,7 +178,7 @@ public class GoogleAuthEndpointTests : IDisposable
         using var client = factory.CreateClient();
 
         // 1. Create valid attempt
-        var createResponse = await client.PostAsJsonAsync("/v1/auth/google/attempts", 
+        var createResponse = await client.PostAsJsonAsync("/v1/auth/google/attempts",
             new GoogleAttemptRequest("FlutterOwner", "OWNER"));
         var receipt = await createResponse.Content.ReadFromJsonAsync<GoogleAttemptReceipt>();
         Assert.NotNull(receipt);
@@ -150,7 +201,7 @@ public class GoogleAuthEndpointTests : IDisposable
         using var client = factory.CreateClient();
 
         // 1. Create valid attempt
-        var createResponse = await client.PostAsJsonAsync("/v1/auth/google/attempts", 
+        var createResponse = await client.PostAsJsonAsync("/v1/auth/google/attempts",
             new GoogleAttemptRequest("FlutterOwner", "OWNER"));
         var receipt = await createResponse.Content.ReadFromJsonAsync<GoogleAttemptReceipt>();
         Assert.NotNull(receipt);
@@ -200,7 +251,7 @@ public class GoogleAuthEndpointTests : IDisposable
         using var client = factory.CreateClient();
 
         // 1. Create attempt
-        var createResponse = await client.PostAsJsonAsync("/v1/auth/google/attempts", 
+        var createResponse = await client.PostAsJsonAsync("/v1/auth/google/attempts",
             new GoogleAttemptRequest("FlutterOwner", "OWNER"));
         var receipt = await createResponse.Content.ReadFromJsonAsync<GoogleAttemptReceipt>();
         Assert.NotNull(receipt);
@@ -225,7 +276,8 @@ public class GoogleAuthEndpointTests : IDisposable
             Proof: new GoogleProofDto(IdToken: token));
 
         var response = await client.PostAsJsonAsync("/v1/auth/google/exchange", exchangeRequest);
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.IsSuccessStatusCode, $"Exchange failed with status {response.StatusCode}: {body}");
 
         var result = await response.Content.ReadFromJsonAsync<GoogleExchangeResult>();
         Assert.NotNull(result);
@@ -238,15 +290,31 @@ public class GoogleAuthEndpointTests : IDisposable
     [Fact]
     public async Task Exchange_WithValidIdToken_ForExistingUser_Returns200OK_Authenticated()
     {
-        await using var factory = CreateFactory();
+        var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
+            .UseInMemoryDatabase("GoogleAuthEndpointDb_" + Guid.NewGuid().ToString("N"))
+            .Options;
+        await using var db = new BuildZyncDbContext(options);
+        db.Users.Add(new User
+        {
+            Id = "usr_test_existing",
+            FullName = "Existing User",
+            Email = "existing@example.com",
+            Phone = "+94771234567",
+            AccountCategory = AccountCategories.ProjectOwner,
+            AccountState = AccountStates.Active,
+            RegisteredAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
+
+        await using var factory = CreateFactory(enableIssuance: true, externalDb: db);
         using var client = factory.CreateClient();
 
         // Seed existing account in test directory
         _directory.LinkedAccounts[("https://accounts.google.com", "existing-user-sub-456")] =
-            new LinkedGoogleAccount("usr_test_existing", "existing@example.com", AccountCategories.ProjectOwner, AccountStates.Active, "Verified");
+            new LinkedGoogleAccount("usr_test_existing", "existing@example.com", AccountCategories.ProjectOwner, AccountStates.Active, "Verified", "Existing User");
 
         // 1. Create attempt
-        var createResponse = await client.PostAsJsonAsync("/v1/auth/google/attempts", 
+        var createResponse = await client.PostAsJsonAsync("/v1/auth/google/attempts",
             new GoogleAttemptRequest("FlutterOwner", "OWNER"));
         var receipt = await createResponse.Content.ReadFromJsonAsync<GoogleAttemptReceipt>();
         Assert.NotNull(receipt);
@@ -271,13 +339,49 @@ public class GoogleAuthEndpointTests : IDisposable
             Proof: new GoogleProofDto(IdToken: token));
 
         var response = await client.PostAsJsonAsync("/v1/auth/google/exchange", exchangeRequest);
-        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadAsStringAsync();
+        Assert.True(response.IsSuccessStatusCode, $"Exchange failed with status {response.StatusCode}: {body}");
 
         var result = await response.Content.ReadFromJsonAsync<GoogleExchangeResult>();
         Assert.NotNull(result);
         Assert.Equal("Authenticated", result.Outcome);
-        Assert.Null(result.Session);
+        Assert.NotNull(result.Session);
         Assert.Null(result.OnboardingTicket);
+    }
+
+    [Fact]
+    public async Task Exchange_WhenIssuanceGateClosed_Returns503ServiceUnavailable()
+    {
+        await using var factory = CreateFactory(enableIssuance: false);
+        using var client = factory.CreateClient();
+
+        _directory.LinkedAccounts[("https://accounts.google.com", "existing-user-sub-456")] =
+            new LinkedGoogleAccount("usr_test_existing", "existing@example.com", AccountCategories.ProjectOwner, AccountStates.Active, "Verified", "Existing User");
+
+        var createResponse = await client.PostAsJsonAsync("/v1/auth/google/attempts",
+            new GoogleAttemptRequest("FlutterOwner", "OWNER"));
+        var receipt = await createResponse.Content.ReadFromJsonAsync<GoogleAttemptReceipt>();
+        Assert.NotNull(receipt);
+
+        var now = DateTimeOffset.UtcNow;
+        var token = GoogleIdTokenFixtureSigner.CreateToken(
+            _rsa,
+            issuer: TestIssuer,
+            audience: OwnerAudience,
+            subject: "existing-user-sub-456",
+            nonce: receipt.Nonce,
+            email: "existing@example.com",
+            issuedAt: now.AddSeconds(-5),
+            expires: now.AddMinutes(10));
+
+        var exchangeRequest = new GoogleExchangeRequest(
+            AttemptId: receipt.AttemptId,
+            State: receipt.State,
+            ClientPlatform: "FlutterOwner",
+            Proof: new GoogleProofDto(IdToken: token));
+
+        var response = await client.PostAsJsonAsync("/v1/auth/google/exchange", exchangeRequest);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
     }
 
     [Fact]
@@ -287,7 +391,7 @@ public class GoogleAuthEndpointTests : IDisposable
         using var client = factory.CreateClient();
 
         // 1. Create attempt
-        var createResponse = await client.PostAsJsonAsync("/v1/auth/google/attempts", 
+        var createResponse = await client.PostAsJsonAsync("/v1/auth/google/attempts",
             new GoogleAttemptRequest("FlutterOwner", "OWNER"));
         var receipt = await createResponse.Content.ReadFromJsonAsync<GoogleAttemptReceipt>();
         Assert.NotNull(receipt);
@@ -322,7 +426,7 @@ public class GoogleAuthEndpointTests : IDisposable
         using var client = factory.CreateClient();
 
         // 1. Create attempt
-        var createResponse = await client.PostAsJsonAsync("/v1/auth/google/attempts", 
+        var createResponse = await client.PostAsJsonAsync("/v1/auth/google/attempts",
             new GoogleAttemptRequest("FlutterOwner", "OWNER"));
         var receipt = await createResponse.Content.ReadFromJsonAsync<GoogleAttemptReceipt>();
         Assert.NotNull(receipt);
@@ -352,6 +456,66 @@ public class GoogleAuthEndpointTests : IDisposable
         // Second exchange on consumed attempt must fail
         var secondResponse = await client.PostAsJsonAsync("/v1/auth/google/exchange", exchangeRequest);
         Assert.Equal(HttpStatusCode.BadRequest, secondResponse.StatusCode);
+    }
+
+    [Fact]
+    public async Task GetClientConfig_WhenLocalDevLiveGoogleEnabled_ReturnsClientIds()
+    {
+        await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Development");
+            builder.UseSetting($"ConnectionStrings:{BuildZyncConnection.Name}", ModelOnlyConnectionString);
+            builder.UseSetting("BuildZync:GoogleOidc:Issuer", TestIssuer);
+            builder.UseSetting("BuildZync:GoogleOidc:OwnerFlutterAudience", OwnerAudience);
+            builder.UseSetting("BuildZync:GoogleOidc:ContractorAngularAudience", ContractorAudience);
+            builder.UseSetting("BuildZync:LocalDev:EnableLiveGoogleOidc", "true");
+        });
+        using var client = factory.CreateClient();
+
+        var response = await client.GetAsync("/v1/auth/google/config");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        var config = await response.Content.ReadFromJsonAsync<GoogleClientConfigResponse>();
+        Assert.NotNull(config);
+        Assert.True(config.Enabled);
+        Assert.Equal(ContractorAudience, config.ContractorClientId);
+        Assert.Equal(OwnerAudience, config.OwnerClientId);
+    }
+
+    [Fact]
+    public async Task Exchange_ValidTokenForUnlinkedUser_IncludesEmailInOnboardingResult()
+    {
+        await using var factory = CreateFactory();
+        using var client = factory.CreateClient();
+
+        var createResponse = await client.PostAsJsonAsync("/v1/auth/google/attempts",
+            new GoogleAttemptRequest("AngularContractor", "CONTRACTOR_PM"));
+        var receipt = await createResponse.Content.ReadFromJsonAsync<GoogleAttemptReceipt>();
+        Assert.NotNull(receipt);
+
+        var now = DateTimeOffset.UtcNow;
+        var token = GoogleIdTokenFixtureSigner.CreateToken(
+            _rsa,
+            issuer: TestIssuer,
+            audience: ContractorAudience,
+            subject: "new-google-contractor-sub",
+            nonce: receipt.Nonce,
+            email: "new.contractor@lankabuild.lk",
+            issuedAt: now.AddSeconds(-5),
+            expires: now.AddMinutes(10));
+
+        var response = await client.PostAsJsonAsync("/v1/auth/google/exchange", new GoogleExchangeRequest(
+            AttemptId: receipt.AttemptId,
+            State: receipt.State,
+            ClientPlatform: "AngularContractor",
+            Proof: new GoogleProofDto(IdToken: token)));
+
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var result = await response.Content.ReadFromJsonAsync<GoogleExchangeResult>();
+        Assert.NotNull(result);
+        Assert.Equal("OnboardingRequired", result.Outcome);
+        Assert.False(string.IsNullOrWhiteSpace(result.OnboardingTicket));
+        Assert.Equal("new.contractor@lankabuild.lk", result.Email);
     }
 
     private sealed class TestGoogleIdentityDirectory : IGoogleIdentityDirectory

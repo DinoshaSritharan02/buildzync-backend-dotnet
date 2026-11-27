@@ -11,6 +11,7 @@ public sealed class IdentityModelGoogleIdTokenAuthenticator : IGoogleIdTokenAuth
     private readonly IReadOnlyCollection<string> _allowedIssuers;
     private readonly IReadOnlyCollection<SecurityKey> _signingKeys;
     private readonly IGoogleJwksSigningKeyProvider? _signingKeyProvider;
+    private readonly HashSet<string>? _allowedAuthorizedParties;
 
     public IdentityModelGoogleIdTokenAuthenticator(IReadOnlyCollection<string> allowedIssuers, IReadOnlyCollection<RSA> signingKeys)
     {
@@ -37,7 +38,8 @@ public sealed class IdentityModelGoogleIdTokenAuthenticator : IGoogleIdTokenAuth
 
     public IdentityModelGoogleIdTokenAuthenticator(
         IReadOnlyCollection<string> allowedIssuers,
-        IGoogleJwksSigningKeyProvider signingKeyProvider)
+        IGoogleJwksSigningKeyProvider signingKeyProvider,
+        IReadOnlyCollection<string>? allowedAuthorizedParties = null)
     {
         if (allowedIssuers.Count == 0 || allowedIssuers.Any(string.IsNullOrWhiteSpace))
         {
@@ -47,6 +49,12 @@ public sealed class IdentityModelGoogleIdTokenAuthenticator : IGoogleIdTokenAuth
         _allowedIssuers = allowedIssuers;
         _signingKeys = [];
         _signingKeyProvider = signingKeyProvider ?? throw new ArgumentNullException(nameof(signingKeyProvider));
+        if (allowedAuthorizedParties is { Count: > 0 })
+        {
+            _allowedAuthorizedParties = new HashSet<string>(
+                allowedAuthorizedParties.Where(v => !string.IsNullOrWhiteSpace(v)),
+                StringComparer.Ordinal);
+        }
     }
 
     public GoogleIdTokenValidationResult Validate(string idToken, string expectedAudience, string expectedNonce, DateTimeOffset now)
@@ -209,8 +217,10 @@ public sealed class IdentityModelGoogleIdTokenAuthenticator : IGoogleIdTokenAuth
         var audiences = jwt.Audiences.ToArray();
         var hasAuthorizedParty = jwt.TryGetPayloadValue<string>("azp", out var authorizedParty)
             && !string.IsNullOrWhiteSpace(authorizedParty);
-        if ((audiences.Length > 1 && !hasAuthorizedParty)
-            || (hasAuthorizedParty && !string.Equals(authorizedParty, expectedAudience, StringComparison.Ordinal)))
+        var azpPermitted = !hasAuthorizedParty
+            || string.Equals(authorizedParty, expectedAudience, StringComparison.Ordinal)
+            || (_allowedAuthorizedParties is not null && _allowedAuthorizedParties.Contains(authorizedParty!));
+        if ((audiences.Length > 1 && !hasAuthorizedParty) || !azpPermitted)
         {
             return Reject(GoogleIdTokenFailure.InvalidAudience);
         }

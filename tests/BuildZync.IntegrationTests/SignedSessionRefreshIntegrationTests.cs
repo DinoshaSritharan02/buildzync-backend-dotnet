@@ -401,6 +401,22 @@ public sealed class SignedSessionRefreshIntegrationTests
             UserTokenVersion = 1
         });
 
+        var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
+            .UseInMemoryDatabase("SignedConcurrentRefreshTest_" + Guid.NewGuid().ToString("N"))
+            .Options;
+        await using var db = new BuildZyncDbContext(options);
+        db.Users.Add(new User
+        {
+            Id = userId,
+            FullName = "Race Test User",
+            Email = "race@buildzync.test",
+            Phone = "+94771234569",
+            AccountCategory = AccountCategories.ProjectOwner,
+            AccountState = AccountStates.Active,
+            TokenVersion = 1,
+            RegisteredAt = now.AddDays(-10)
+        });
+        await db.SaveChangesAsync();
         // Concurrent refresh must use per-request DbContext instances (EF is not thread-safe).
         // Share one InMemory database name so both requests see the seeded user.
         var databaseName = "SignedConcurrentRefreshTest_" + Guid.NewGuid().ToString("N");
@@ -430,6 +446,8 @@ public sealed class SignedSessionRefreshIntegrationTests
             builder.ConfigureLogging(logging => logging.ClearProviders());
             builder.ConfigureTestServices(services =>
             {
+                services.RemoveAll<BuildZyncDbContext>();
+                services.AddSingleton(db);
                 // Replace the host Npgsql DbContext with scoped InMemory contexts (shared DB name).
                 foreach (var descriptor in services
                              .Where(d =>

@@ -49,7 +49,9 @@ public sealed class EfGoogleIdentityDirectory : IGoogleIdentityDirectory
             user.Email,
             user.AccountCategory,
             user.AccountState,
-            orgVerification);
+            orgVerification,
+            user.FullName,
+            user.OrganisationId);
     }
 
     public bool EmailIsUsedByUnlinkedAccount(string email, string issuer, string subject)

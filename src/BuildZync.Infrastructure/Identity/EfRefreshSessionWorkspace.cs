@@ -17,6 +17,17 @@ public sealed class EfRefreshSessionWorkspace(BuildZyncDbContext dbContext) : IR
 
     public void Revoke(AuthSession session, DateTimeOffset at)
     {
+        if (!dbContext.Database.IsRelational())
+        {
+            var candidate = dbContext.Set<AuthSession>().FirstOrDefault(s => s.Id == session.Id && s.RevokedAt == null);
+            if (candidate is not null)
+            {
+                candidate.RevokedAt = at;
+                dbContext.SaveChanges();
+            }
+            return;
+        }
+
         dbContext.Set<AuthSession>()
             .Where(candidate => candidate.Id == session.Id && candidate.RevokedAt == null)
             .ExecuteUpdate(update => update.SetProperty(candidate => candidate.RevokedAt, at));
@@ -24,6 +35,17 @@ public sealed class EfRefreshSessionWorkspace(BuildZyncDbContext dbContext) : IR
 
     public void RevokeFamily(string userId, string familyId, DateTimeOffset at)
     {
+        if (!dbContext.Database.IsRelational())
+        {
+            var candidates = dbContext.Set<AuthSession>().Where(s => s.UserId == userId && s.FamilyId == familyId && s.RevokedAt == null).ToList();
+            foreach (var candidate in candidates)
+            {
+                candidate.RevokedAt = at;
+            }
+            dbContext.SaveChanges();
+            return;
+        }
+
         dbContext.Set<AuthSession>()
             .Where(session => session.UserId == userId && session.FamilyId == familyId && session.RevokedAt == null)
             .ExecuteUpdate(update => update.SetProperty(session => session.RevokedAt, at));
@@ -45,6 +67,29 @@ public sealed class EfRefreshSessionWorkspace(BuildZyncDbContext dbContext) : IR
             || replacement.UserTokenVersion != current.UserTokenVersion)
         {
             return false;
+        }
+
+        if (!dbContext.Database.IsRelational())
+        {
+            var existing = dbContext.Set<AuthSession>()
+                .FirstOrDefault(candidate => candidate.Id == current.Id
+                    && candidate.UserId == current.UserId
+                    && candidate.FamilyId == current.FamilyId
+                    && candidate.FamilyExpiresAt > at
+                    && candidate.RefreshTokenHash == current.RefreshTokenHash
+                    && candidate.RevokedAt == null
+                    && candidate.ExpiresAt > at);
+
+            if (existing is null)
+            {
+                return false;
+            }
+
+            existing.RevokedAt = at;
+            existing.LastUsedAt = at;
+            dbContext.Set<AuthSession>().Add(replacement);
+            dbContext.SaveChanges();
+            return true;
         }
 
         using var transaction = dbContext.Database.BeginTransaction();

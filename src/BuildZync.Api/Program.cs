@@ -1,14 +1,17 @@
-﻿
+
+using System.Reflection;
 using BuildZync.Api;
 using BuildZync.Api.Endpoints.ActiveProject;
 using BuildZync.Api.Endpoints.AdminGovernance;
 using BuildZync.Api.Endpoints.Identity;
 using Microsoft.AspNetCore.Authentication;
 using BuildZync.Api.Authentication;
+using BuildZync.Application.Identity.Sessions;
 using BuildZync.Infrastructure.Identity;
 using BuildZync.Application.DependencyInjection;
 using BuildZync.Infrastructure.DependencyInjection;
 using BuildZync.Infrastructure.Persistence;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 var builder = WebApplication.CreateBuilder(args);
 
@@ -20,12 +23,21 @@ builder.Services.AddOpenApi();
 // configuration is a startup error so a deployment cannot silently weaken validation.
 var configuredSessionIssuer = builder.Configuration["BuildZync:Session:Issuer"];
 var configuredSigningThumbprints = builder.Configuration.GetSection("BuildZync:Session:SigningCertificateThumbprints").Get<string[]>() ?? [];
-if (string.IsNullOrWhiteSpace(configuredSessionIssuer) && configuredSigningThumbprints.Length == 0)
+var isDirectApiHost = string.Equals(Assembly.GetEntryAssembly()?.GetName().Name, "BuildZync.Api", StringComparison.Ordinal);
+var localDevIssuer = builder.Configuration["BuildZync:LocalDev:SessionIssuer"];
+var localDevKeyPem = builder.Configuration["BuildZync:LocalDev:SigningKeyPem"];
+var localDevGateApproved = builder.Environment.IsDevelopment()
+    && isDirectApiHost
+    && !string.IsNullOrWhiteSpace(localDevIssuer)
+    && !string.IsNullOrWhiteSpace(localDevKeyPem)
+    && builder.Configuration.GetValue<bool>("BuildZync:LocalDev:EnableSessionIssuance");
+
+if (string.IsNullOrWhiteSpace(configuredSessionIssuer) && configuredSigningThumbprints.Length == 0 && !localDevGateApproved)
 {
     builder.Services.AddAuthentication("BuildZyncUnavailable")
         .AddScheme<AuthenticationSchemeOptions, UnavailableSessionAuthenticationHandler>("BuildZyncUnavailable", _ => { });
 }
-else
+else if (!string.IsNullOrWhiteSpace(configuredSessionIssuer) || configuredSigningThumbprints.Length > 0)
 {
     if (string.IsNullOrWhiteSpace(configuredSessionIssuer) || configuredSigningThumbprints.Length == 0)
     {
@@ -37,6 +49,16 @@ else
     builder.Services.AddSingleton<IBuildZyncSigningKeyProvider>(signingKeys);
     builder.Services.AddBuildZyncJwtBearerAuthentication(configuredSessionIssuer, signingKeys);
     builder.Services.AddSingleton(new BuildZyncAccessTokenIssuer(configuredSessionIssuer, signingKeys));
+}
+else
+{
+    BuildZyncAccessTokenPolicy.ValidateIssuer(localDevIssuer!);
+    var devSigningKeys = new DevelopmentUserSecretsSigningKeyProvider(localDevKeyPem!);
+    var devGate = new DevelopmentConfiguredSessionIssuanceGate(true);
+    builder.Services.AddSingleton<IBuildZyncSigningKeyProvider>(devSigningKeys);
+    builder.Services.AddSingleton<ISessionIssuanceGate>(devGate);
+    builder.Services.AddBuildZyncJwtBearerAuthentication(localDevIssuer!, devSigningKeys);
+    builder.Services.AddSingleton(new BuildZyncAccessTokenIssuer(localDevIssuer!, devSigningKeys, devGate));
 }
 builder.Services.AddAuthorization();
 
@@ -67,6 +89,11 @@ builder.Services.AddBuildZyncPersistence(
         builder.Configuration.GetConnectionString(
             BuildZyncConnection.Name)));
 
+if (localDevGateApproved)
+{
+    builder.Services.Replace(ServiceDescriptor.Scoped<ISessionIssuanceGate>(_ => new DevelopmentConfiguredSessionIssuanceGate(true)));
+}
+
 // Existing Dev2 features
 builder.Services.AddDev2ActiveAndAdminSkeletons();
 
@@ -81,6 +108,12 @@ builder.Services.AddDev2SyntheticActiveFixtures(
     enableSyntheticFixtures);
 
 var app = builder.Build();
+
+await DevelopmentAdminSeeder.SeedIfConfiguredAsync(
+    app.Services,
+    app.Environment,
+    builder.Configuration,
+    isDirectApiHost);
 
 // OpenAPI + Swagger UI: Development only
 if (app.Environment.IsDevelopment())
@@ -100,6 +133,7 @@ if (app.Environment.IsDevelopment())
 // Existing endpoints
 app.MapBuildZyncHealth();
 app.MapGoogleAuthEndpoints();
+app.MapContractorAuthEndpoints();
 app.MapBuildZyncSessionEndpoints();
 app.MapActiveProjectSkeletonEndpoints();
 app.MapActiveProjectReadEndpoints();
@@ -125,7 +159,10 @@ app.MapActiveProjectForecastEndpoints();
 app.MapAdminGovernanceSkeletonEndpoints();
 app.MapAdminGovernanceOperationalEndpoints();
 
-app.UseHttpsRedirection();
+if (!app.Environment.IsDevelopment())
+{
+    app.UseHttpsRedirection();
+}
 app.UseCors();
 app.UseAuthentication();
 app.UseAuthorization();
