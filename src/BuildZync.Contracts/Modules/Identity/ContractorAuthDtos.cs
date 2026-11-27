@@ -179,3 +179,62 @@ public sealed record ContractorSignInResponse(
     string? RedirectTo = null,
     string? Error = null,
     bool Activated = false);
+
+public sealed record CreateStaffInvitationRequest(
+    string FullName,
+    string Email,
+    string? PhoneNumber = null,
+    string Role = "SiteSupervisor",
+    IReadOnlyList<string>? AssignedProjectIds = null,
+    string? ScopePreset = null);
+
+public sealed record RevokeStaffAccessRequest(string Reason);
+
+public sealed record ContractorSupervisorDto(
+    string Id,
+    string FullName,
+    string Email,
+    string? PhoneNumber,
+    string Role,
+    string Status,
+    string InvitationDeliveryStatus,
+    DateTimeOffset InvitedAt,
+    DateTimeOffset ExpiresAt,
+    DateTimeOffset? LastLoginAt,
+    IReadOnlyList<string> AssignedProjectIds,
+    IReadOnlyList<string> AssignedProjectNames,
+    string? UserId = null);
+
+public sealed record ContractorStaffAssignmentDto(
+    string Id,
+    string SupervisorId,
+    string ProjectId,
+    string ProjectName,
+    DateTimeOffset AssignedAt,
+    string AssignedBy,
+    bool IsActive,
+    IReadOnlyList<string> GrantedPermissions);
+
+public sealed record ContractorAssignableProjectDto(
+    string Id,
+    string Title,
+    string Code,
+    string District,
+    string Status);
+
+public sealed record ContractorStaffDirectoryResponse(
+    bool Ok,
+    IReadOnlyList<ContractorSupervisorDto> Supervisors,
+    IReadOnlyList<ContractorStaffAssignmentDto> Assignments,
+    IReadOnlyList<ContractorAssignableProjectDto> AssignableProjects);
+
+public sealed record CreateStaffInvitationResponse(
+    bool Ok,
+    ContractorSupervisorDto? Supervisor = null,
+    IReadOnlyList<ContractorStaffAssignmentDto>? Assignments = null,
+    string? Error = null);
+
+public sealed record ResendStaffInvitationResponse(
+    bool Ok,
+    ContractorSupervisorDto? Supervisor = null,
+    string? Error = null);

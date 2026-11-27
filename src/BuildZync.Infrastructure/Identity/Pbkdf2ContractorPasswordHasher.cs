@@ -113,21 +113,10 @@ public sealed class DevLoggingOtpNotificationSink(
             return;
         }
 
-        var port = int.TryParse(configuration?["BuildZync:Smtp:Port"], out var parsedPort) ? parsedPort : 587;
-        var enableSsl = !bool.TryParse(configuration?["BuildZync:Smtp:EnableSsl"], out var parsedSsl) || parsedSsl;
-        var username = configuration?["BuildZync:Smtp:Username"]?.Trim();
-        var password = NormalizeSmtpPassword(host, configuration?["BuildZync:Smtp:Password"]);
         var fromName = configuration?["BuildZync:Smtp:FromName"]?.Trim();
         if (string.IsNullOrWhiteSpace(fromName))
         {
             fromName = "BuildZync Security";
-        }
-
-        if (port == 465 && enableSsl)
-        {
-            logger.LogWarning(
-                "BuildZync:Smtp:Port is 465; System.Net.Mail.SmtpClient uses explicit STARTTLS and usually requires port 587 for {Host}.",
-                host);
         }
 
         var (subject, heading, intro) = kind switch
@@ -159,6 +148,109 @@ public sealed class DevLoggingOtpNotificationSink(
             $"— {fromName}";
 
         var htmlBody = BuildHtmlBody(heading, fullName, intro, code, expiresAt, fromName);
+
+        await SendSmtpMessageAsync(
+            email,
+            fullName,
+            subject,
+            plainText,
+            htmlBody,
+            host,
+            fromAddress,
+            fromName,
+            kind.ToString(),
+            cancellationToken);
+    }
+
+    public async Task DeliverStaffInvitationAsync(
+        string email,
+        string fullName,
+        string organisationName,
+        string role,
+        string activationUrl,
+        DateTimeOffset expiresAt,
+        CancellationToken cancellationToken = default)
+    {
+        if (environment.IsDevelopment())
+        {
+            logger.LogInformation(
+                "[DEV INVITE] {Role} invitation for {FullName} <{Email}> ({Organisation}): {ActivationUrl} (expires {ExpiresAt})",
+                role,
+                fullName,
+                email,
+                organisationName,
+                activationUrl,
+                expiresAt);
+        }
+
+        var host = configuration?["BuildZync:Smtp:Host"]?.Trim();
+        var fromAddress = (configuration?["BuildZync:Smtp:FromAddress"] ?? configuration?["BuildZync:Smtp:Username"])?.Trim();
+        if (string.IsNullOrWhiteSpace(host) || string.IsNullOrWhiteSpace(fromAddress))
+        {
+            logger.LogInformation(
+                "Staff invitation queued for {Email} (SMTP not configured on host; link: {ActivationUrl}).",
+                email,
+                activationUrl);
+            return;
+        }
+
+        var fromName = configuration?["BuildZync:Smtp:FromName"]?.Trim();
+        if (string.IsNullOrWhiteSpace(fromName))
+        {
+            fromName = "BuildZync Team";
+        }
+
+        var roleLabel = string.Equals(role, "SiteEngineer", StringComparison.OrdinalIgnoreCase)
+            ? "Site Engineer"
+            : "Site Supervisor";
+        var subject = $"You're invited to join {organisationName} on BuildZync ({roleLabel})";
+        var plainText =
+            $"Hello {fullName},\n\n" +
+            $"{organisationName} has registered you as a {roleLabel} on BuildZync.\n\n" +
+            $"Open your single-use activation link below to set your personal password and activate your account:\n\n" +
+            $"    {activationUrl}\n\n" +
+            $"This invitation link expires on {expiresAt:yyyy-MM-dd HH:mm:ss} UTC.\n" +
+            $"If you were not expecting this invitation, you can safely ignore this email.\n\n" +
+            $"— {fromName}";
+
+        var htmlBody = BuildStaffInvitationHtmlBody(fullName, organisationName, roleLabel, activationUrl, expiresAt, fromName);
+
+        await SendSmtpMessageAsync(
+            email,
+            fullName,
+            subject,
+            plainText,
+            htmlBody,
+            host,
+            fromAddress,
+            fromName,
+            "StaffInvitation",
+            cancellationToken);
+    }
+
+    private async Task SendSmtpMessageAsync(
+        string email,
+        string fullName,
+        string subject,
+        string plainText,
+        string htmlBody,
+        string host,
+        string fromAddress,
+        string fromName,
+        string kindLabel,
+        CancellationToken cancellationToken)
+    {
+        var port = int.TryParse(configuration?["BuildZync:Smtp:Port"], out var parsedPort) ? parsedPort : 587;
+        var enableSsl = !bool.TryParse(configuration?["BuildZync:Smtp:EnableSsl"], out var parsedSsl) || parsedSsl;
+        var username = configuration?["BuildZync:Smtp:Username"]?.Trim();
+        var password = NormalizeSmtpPassword(host, configuration?["BuildZync:Smtp:Password"]);
+
+        if (port == 465 && enableSsl)
+        {
+            logger.LogWarning(
+                "BuildZync:Smtp:Port is 465; System.Net.Mail.SmtpClient uses explicit STARTTLS and usually requires port 587 for {Host}.",
+                host);
+        }
 
         try
         {
@@ -197,11 +289,11 @@ public sealed class DevLoggingOtpNotificationSink(
             }
 
             await smtp.SendMailAsync(message, cancellationToken);
-            logger.LogInformation("SMTP {Kind} message delivered for {Email} via {Host}:{Port}.", kind, email, host, port);
+            logger.LogInformation("SMTP {Kind} message delivered for {Email} via {Host}:{Port}.", kindLabel, email, host, port);
         }
         catch (Exception ex) when (ex is SmtpException or InvalidOperationException or TimeoutException)
         {
-            logger.LogError(ex, "SMTP delivery failed for {Kind} to {Email} via {Host}:{Port}.", kind, email, host, port);
+            logger.LogError(ex, "SMTP delivery failed for {Kind} to {Email} via {Host}:{Port}.", kindLabel, email, host, port);
             if (!environment.IsDevelopment())
             {
                 throw;
@@ -258,6 +350,49 @@ public sealed class DevLoggingOtpNotificationSink(
                 </div>
                 <p style="margin:0 0 10px;font-size:13px;color:#475569;">This code expires at <strong>{safeExpiry}</strong> and allows up to 5 verification attempts.</p>
                 <p style="margin:0 0 18px;font-size:13px;color:#64748b;">If you did not initiate this request, you can safely ignore this message.</p>
+                <p style="margin:0;font-size:13px;color:#334155;">— {safeFrom}</p>
+              </div>
+            </body>
+            </html>
+            """;
+    }
+
+    private static string BuildStaffInvitationHtmlBody(
+        string fullName,
+        string organisationName,
+        string roleLabel,
+        string activationUrl,
+        DateTimeOffset expiresAt,
+        string fromName)
+    {
+        var safeName = WebUtility.HtmlEncode(fullName);
+        var safeOrg = WebUtility.HtmlEncode(organisationName);
+        var safeRole = WebUtility.HtmlEncode(roleLabel);
+        var safeUrl = WebUtility.HtmlEncode(activationUrl);
+        var safeFrom = WebUtility.HtmlEncode(fromName);
+        var safeExpiry = WebUtility.HtmlEncode($"{expiresAt:yyyy-MM-dd HH:mm:ss} UTC");
+
+        return $"""
+            <!DOCTYPE html>
+            <html lang="en">
+            <body style="margin:0;padding:24px;background:#f4f6f9;font-family:Segoe UI,Arial,sans-serif;color:#111827;">
+              <div style="max-width:560px;margin:0 auto;background:#ffffff;border:1px solid #e5e7eb;border-radius:12px;padding:28px;">
+                <h2 style="margin:0 0 12px;font-size:20px;color:#0f172a;">Activate Your BuildZync {safeRole} Account</h2>
+                <p style="margin:0 0 12px;font-size:14px;line-height:1.6;">Hello {safeName},</p>
+                <p style="margin:0 0 18px;font-size:14px;line-height:1.6;">
+                  <strong>{safeOrg}</strong> has invited you to join BuildZync as a <strong>{safeRole}</strong>.
+                  Click below to verify your details and create your personal password:
+                </p>
+                <div style="margin:0 0 20px;text-align:center;">
+                  <a href="{safeUrl}" style="display:inline-block;padding:12px 24px;background:#ea580c;color:#ffffff;text-decoration:none;font-weight:600;border-radius:8px;font-size:14px;">
+                    Activate Staff Account
+                  </a>
+                </div>
+                <p style="margin:0 0 10px;font-size:12px;color:#475569;word-break:break-all;">
+                  Or copy and open this single-use link: <a href="{safeUrl}" style="color:#0284c7;">{safeUrl}</a>
+                </p>
+                <p style="margin:0 0 10px;font-size:13px;color:#475569;">This invitation expires at <strong>{safeExpiry}</strong>.</p>
+                <p style="margin:0 0 18px;font-size:13px;color:#64748b;">If you were not expecting this invitation, you can safely ignore this message.</p>
                 <p style="margin:0;font-size:13px;color:#334155;">— {safeFrom}</p>
               </div>
             </body>

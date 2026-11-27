@@ -59,6 +59,8 @@ public sealed class ContractorRegistrationIntegrationTests
     {
         public string? LastEmail { get; private set; }
         public string? LastCode { get; private set; }
+        public string? LastInvitedEmail { get; private set; }
+        public string? LastActivationUrl { get; private set; }
         public List<(string Email, string Code)> Deliveries { get; } = [];
 
         public Task DeliverRegistrationOtpAsync(
@@ -71,6 +73,20 @@ public sealed class ContractorRegistrationIntegrationTests
             LastEmail = email;
             LastCode = code;
             Deliveries.Add((email, code));
+            return Task.CompletedTask;
+        }
+
+        public Task DeliverStaffInvitationAsync(
+            string email,
+            string fullName,
+            string organisationName,
+            string role,
+            string activationUrl,
+            DateTimeOffset expiresAt,
+            CancellationToken cancellationToken = default)
+        {
+            LastInvitedEmail = email;
+            LastActivationUrl = activationUrl;
             return Task.CompletedTask;
         }
     }
@@ -1026,5 +1042,95 @@ public sealed class ContractorRegistrationIntegrationTests
         var challenge = await adminSignIn.Content.ReadFromJsonAsync<AdminMfaChallengeResponse>();
         Assert.NotNull(challenge);
         Assert.NotNull(otpSink.LastCode);
+    }
+
+    [Fact]
+    public async Task ContractorPm_RegistersSupervisor_SendsInvitationEmailLink_AndSupervisorActivatesAccount()
+    {
+        using var rsa = RSA.Create(3072);
+        var otpSink = new CapturingOtpSink();
+        var dbName = "PmSupervisorInvite_" + Guid.NewGuid().ToString("N");
+        await using var factory = CreateFactory(dbName, otpSink, approveSessionIssuance: true, rsa);
+        using var client = factory.CreateClient();
+
+        // 1. Register & activate a Contractor PM
+        using var regResp = await client.PostAsJsonAsync(
+            "/v1/auth/contractor/register",
+            ValidRegisterRequest(email: "pm.vcxx@buildzync.lk", brn: "PV-VCXX-01"));
+        Assert.Equal(HttpStatusCode.Created, regResp.StatusCode);
+
+        var regOtp = otpSink.LastCode;
+        Assert.NotNull(regOtp);
+
+        using var verifyResp = await client.PostAsJsonAsync(
+            "/v1/auth/mfa/verify",
+            new ContractorVerifyOtpRequest("pm.vcxx@buildzync.lk", regOtp, "AngularContractor"));
+        Assert.Equal(HttpStatusCode.OK, verifyResp.StatusCode);
+        var pmSignIn = await verifyResp.Content.ReadFromJsonAsync<ContractorSignInResponse>();
+        Assert.NotNull(pmSignIn?.Session?.AccessToken);
+
+        client.DefaultRequestHeaders.Authorization =
+            new AuthenticationHeaderValue("Bearer", pmSignIn!.Session!.AccessToken);
+        client.DefaultRequestHeaders.Add("Origin", AllowedOrigin);
+
+        // 2. Contractor PM registers a Site Supervisor -> persists StaffInvitation & dispatches email URL
+        using var inviteResp = await client.PostAsJsonAsync(
+            "/v1/contractor/supervisors/invite",
+            new CreateStaffInvitationRequest(
+                FullName: "Kamal Supervisor",
+                Email: "kamal.sup@buildzync.lk",
+                PhoneNumber: "+94773218844",
+                Role: "SiteSupervisor",
+                AssignedProjectIds: ["proj-active-001"],
+                ScopePreset: "full-execution"));
+        Assert.Equal(HttpStatusCode.OK, inviteResp.StatusCode);
+        var createdInvite = await inviteResp.Content.ReadFromJsonAsync<CreateStaffInvitationResponse>();
+        Assert.NotNull(createdInvite);
+        Assert.True(createdInvite!.Ok);
+        Assert.NotNull(createdInvite.Supervisor);
+        Assert.Equal("PendingInvite", createdInvite.Supervisor!.Status);
+        Assert.Equal("kamal.sup@buildzync.lk", otpSink.LastInvitedEmail);
+        Assert.NotNull(otpSink.LastActivationUrl);
+        Assert.StartsWith($"{AllowedOrigin}/staff-invite/", otpSink.LastActivationUrl, StringComparison.Ordinal);
+
+        // 3. Directory lists pending invitation
+        using var listBefore = await client.GetAsync("/v1/contractor/supervisors");
+        Assert.Equal(HttpStatusCode.OK, listBefore.StatusCode);
+        var dirBefore = await listBefore.Content.ReadFromJsonAsync<ContractorStaffDirectoryResponse>();
+        Assert.NotNull(dirBefore);
+        var pendingRow = Assert.Single(dirBefore!.Supervisors);
+        Assert.Equal("PendingInvite", pendingRow.Status);
+
+        // 4. Supervisor opens emailed link -> token lookup + password setup activation
+        var rawToken = Uri.UnescapeDataString(otpSink.LastActivationUrl!.Split("/staff-invite/")[1]);
+        using var lookupResp = await client.GetAsync($"/v1/auth/supervisor-invitations/{Uri.EscapeDataString(rawToken)}");
+        Assert.Equal(HttpStatusCode.OK, lookupResp.StatusCode);
+        var lookup = await lookupResp.Content.ReadFromJsonAsync<StaffInvitationDetailsResponse>();
+        Assert.NotNull(lookup);
+        Assert.Equal("PendingInvite", lookup!.Status);
+        Assert.Equal("Lanka Precision Builders (Pvt) Ltd", lookup.OrgName);
+
+        using var anonClient = factory.CreateClient();
+        using var acceptResp = await anonClient.PostAsJsonAsync(
+            "/v1/auth/supervisor-invitations/accept",
+            new AcceptStaffInvitationRequest(
+                Token: rawToken,
+                FullName: "Kamal Supervisor",
+                Phone: "+94773218844",
+                Password: "SupervisorPass123!"));
+        Assert.Equal(HttpStatusCode.OK, acceptResp.StatusCode);
+        var supSignIn = await acceptResp.Content.ReadFromJsonAsync<ContractorSignInResponse>();
+        Assert.NotNull(supSignIn?.Session);
+        Assert.Equal(AccountCategories.SiteSupervisor, supSignIn!.Session!.User.Role);
+        Assert.Equal("kamal.sup@buildzync.lk", supSignIn.Session.User.Email);
+
+        // 5. PM directory now shows Supervisor as Active
+        using var listAfter = await client.GetAsync("/v1/contractor/supervisors");
+        Assert.Equal(HttpStatusCode.OK, listAfter.StatusCode);
+        var dirAfter = await listAfter.Content.ReadFromJsonAsync<ContractorStaffDirectoryResponse>();
+        Assert.NotNull(dirAfter);
+        var activeRow = Assert.Single(dirAfter!.Supervisors);
+        Assert.Equal("Active", activeRow.Status);
+        Assert.NotNull(activeRow.UserId);
     }
 }

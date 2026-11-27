@@ -40,6 +40,16 @@ public interface IOtpNotificationSink
         DateTimeOffset expiresAt,
         CancellationToken cancellationToken = default) =>
         DeliverRegistrationOtpAsync(email, fullName, code, expiresAt, cancellationToken);
+
+    Task DeliverStaffInvitationAsync(
+        string email,
+        string fullName,
+        string organisationName,
+        string role,
+        string activationUrl,
+        DateTimeOffset expiresAt,
+        CancellationToken cancellationToken = default) =>
+        Task.CompletedTask;
 }
 
 public interface IContractorRegistrationWorkspace
@@ -93,6 +103,22 @@ public interface IContractorRegistrationWorkspace
     Task RevokeActiveSessionsAsync(string userId, DateTimeOffset now, CancellationToken cancellationToken = default);
 
     Task<StaffInvitationLookupResult?> FindStaffInvitationByTokenHashAsync(string tokenHash, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<StaffInvitation>> ListStaffInvitationsByOrgAsync(string orgId, CancellationToken cancellationToken = default);
+
+    Task<StaffInvitation?> FindStaffInvitationByIdAsync(string invitationId, string orgId, CancellationToken cancellationToken = default);
+
+    Task<StaffInvitation?> FindPendingStaffInvitationByEmailAsync(string orgId, string emailNormalized, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<User>> ListOrganisationFieldStaffUsersAsync(string orgId, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<BuildZync.Domain.Modules.Projects.Project>> ListOrganisationProjectsAsync(string orgId, CancellationToken cancellationToken = default);
+
+    Task<IReadOnlyList<StaffAssignment>> ListStaffAssignmentsByOrgAsync(string orgId, CancellationToken cancellationToken = default);
+
+    Task AddStaffInvitationAsync(StaffInvitation invitation, CancellationToken cancellationToken = default);
+
+    Task AddStaffAssignmentAsync(StaffAssignment assignment, CancellationToken cancellationToken = default);
 
     Task PersistInvitationAcceptanceAsync(
         StaffInvitation invitation,
@@ -1148,6 +1174,304 @@ public sealed class ContractorRegistrationService(
         }
 
         return string.Concat(email.AsSpan(0, 1), "***", email.AsSpan(at));
+    }
+
+    public async Task<(bool Success, ContractorRegistrationRejection Rejection, User? PmUser, Organisation? Organisation, IReadOnlyList<StaffInvitation> Invitations, IReadOnlyList<User> StaffUsers, IReadOnlyList<BuildZync.Domain.Modules.Projects.Project> Projects, IReadOnlyList<StaffAssignment> Assignments, string? ErrorMessage)> ListOrganisationStaffAsync(
+        string pmUserId,
+        CancellationToken cancellationToken = default)
+    {
+        var pmGate = await ResolveActiveContractorPmAsync(pmUserId, cancellationToken);
+        if (!pmGate.Success)
+        {
+            return (false, pmGate.Rejection, null, null, Array.Empty<StaffInvitation>(), Array.Empty<User>(), Array.Empty<BuildZync.Domain.Modules.Projects.Project>(), Array.Empty<StaffAssignment>(), pmGate.ErrorMessage);
+        }
+
+        var org = pmGate.Organisation!;
+        var invitations = await workspace.ListStaffInvitationsByOrgAsync(org.Id, cancellationToken);
+        var staffUsers = await workspace.ListOrganisationFieldStaffUsersAsync(org.Id, cancellationToken);
+        var projects = await workspace.ListOrganisationProjectsAsync(org.Id, cancellationToken);
+        var assignments = await workspace.ListStaffAssignmentsByOrgAsync(org.Id, cancellationToken);
+        return (true, ContractorRegistrationRejection.None, pmGate.User, org, invitations, staffUsers, projects, assignments, null);
+    }
+
+    public async Task<(bool Success, ContractorRegistrationRejection Rejection, StaffInvitation? Invitation, Organisation? Organisation, IReadOnlyList<BuildZync.Domain.Modules.Projects.Project> MatchedProjects, string? ErrorMessage)> CreateStaffInvitationAsync(
+        string pmUserId,
+        string rawFullName,
+        string rawEmail,
+        string? rawPhone,
+        string rawRole,
+        IReadOnlyList<string>? requestedProjectIds,
+        string activationBaseUrl,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        var pmGate = await ResolveActiveContractorPmAsync(pmUserId, cancellationToken);
+        if (!pmGate.Success)
+        {
+            return (false, pmGate.Rejection, null, null, Array.Empty<BuildZync.Domain.Modules.Projects.Project>(), pmGate.ErrorMessage);
+        }
+
+        var fullName = (rawFullName ?? string.Empty).Trim();
+        var email = (rawEmail ?? string.Empty).Trim();
+        var normalizedEmail = email.ToLowerInvariant();
+        if (fullName.Length < 2)
+        {
+            return (false, ContractorRegistrationRejection.InvalidInput, null, null, Array.Empty<BuildZync.Domain.Modules.Projects.Project>(), "Supervisor full name is required.");
+        }
+
+        if (!IsValidEmail(normalizedEmail))
+        {
+            return (false, ContractorRegistrationRejection.InvalidInput, null, null, Array.Empty<BuildZync.Domain.Modules.Projects.Project>(), "A valid work email address is required.");
+        }
+
+        var role = string.Equals(rawRole?.Trim(), "SiteEngineer", StringComparison.OrdinalIgnoreCase)
+            ? "SiteEngineer"
+            : AccountCategories.SiteSupervisor;
+
+        var existingUser = await workspace.FindUserByEmailAsync(normalizedEmail, cancellationToken);
+        if (existingUser is not null)
+        {
+            return (
+                false,
+                ContractorRegistrationRejection.DuplicateEmail,
+                null,
+                null,
+                Array.Empty<BuildZync.Domain.Modules.Projects.Project>(),
+                "An account with this work email already exists in BuildZync.");
+        }
+
+        var org = pmGate.Organisation!;
+        var existingPending = await workspace.FindPendingStaffInvitationByEmailAsync(org.Id, normalizedEmail, cancellationToken);
+        if (existingPending is not null && existingPending.ExpiresAt > now)
+        {
+            return (
+                false,
+                ContractorRegistrationRejection.DuplicateEmail,
+                null,
+                null,
+                Array.Empty<BuildZync.Domain.Modules.Projects.Project>(),
+                "A pending invitation already exists for this work email. Use Resend Invitation if needed.");
+        }
+
+        var rawToken = GenerateInvitationToken();
+        var invitation = new StaffInvitation
+        {
+            Id = "sinv_" + Guid.NewGuid().ToString("N"),
+            OrgId = org.Id,
+            InvitedByUserId = pmGate.User!.Id,
+            Email = normalizedEmail,
+            Phone = string.IsNullOrWhiteSpace(rawPhone) ? string.Empty : rawPhone.Trim(),
+            Role = role,
+            FullName = fullName,
+            Status = "Pending",
+            ExpiresAt = now.AddDays(7),
+            CreatedAt = now,
+            InviteTokenHash = SecretDigest.Sha256Hex(rawToken)
+        };
+
+        await workspace.AddStaffInvitationAsync(invitation, cancellationToken);
+        await workspace.SaveChangesAsync(cancellationToken);
+
+        var activationUrl = BuildActivationUrl(activationBaseUrl, rawToken);
+        await otpSink.DeliverStaffInvitationAsync(
+            invitation.Email,
+            invitation.FullName,
+            org.LegalName,
+            invitation.Role,
+            activationUrl,
+            invitation.ExpiresAt,
+            cancellationToken);
+
+        var orgProjects = await workspace.ListOrganisationProjectsAsync(org.Id, cancellationToken);
+        var projectSet = requestedProjectIds is { Count: > 0 }
+            ? new HashSet<string>(requestedProjectIds.Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id.Trim()), StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
+        var matchedProjects = orgProjects.Where(p => projectSet.Contains(p.Id)).ToList();
+
+        return (true, ContractorRegistrationRejection.None, invitation, org, matchedProjects, null);
+    }
+
+    public async Task<(bool Success, ContractorRegistrationRejection Rejection, StaffInvitation? Invitation, Organisation? Organisation, string? ErrorMessage)> ResendStaffInvitationAsync(
+        string pmUserId,
+        string rawInvitationId,
+        string activationBaseUrl,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        var pmGate = await ResolveActiveContractorPmAsync(pmUserId, cancellationToken);
+        if (!pmGate.Success)
+        {
+            return (false, pmGate.Rejection, null, null, pmGate.ErrorMessage);
+        }
+
+        var invitationId = (rawInvitationId ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(invitationId))
+        {
+            return (false, ContractorRegistrationRejection.InvalidInput, null, null, "Invitation identifier is required.");
+        }
+
+        var org = pmGate.Organisation!;
+        var invitation = await workspace.FindStaffInvitationByIdAsync(invitationId, org.Id, cancellationToken);
+        if (invitation is null)
+        {
+            return (false, ContractorRegistrationRejection.InvalidInput, null, null, "Staff invitation was not found for your organisation.");
+        }
+
+        if (string.Equals(invitation.Status, "Accepted", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(invitation.Status, "Revoked", StringComparison.OrdinalIgnoreCase))
+        {
+            return (false, ContractorRegistrationRejection.InvalidInput, null, null, $"Invitation is already {invitation.Status} and cannot be resent.");
+        }
+
+        var rawToken = GenerateInvitationToken();
+        invitation.InviteTokenHash = SecretDigest.Sha256Hex(rawToken);
+        invitation.Status = "Pending";
+        invitation.ExpiresAt = now.AddDays(7);
+        await workspace.SaveChangesAsync(cancellationToken);
+
+        var activationUrl = BuildActivationUrl(activationBaseUrl, rawToken);
+        await otpSink.DeliverStaffInvitationAsync(
+            invitation.Email,
+            invitation.FullName,
+            org.LegalName,
+            invitation.Role,
+            activationUrl,
+            invitation.ExpiresAt,
+            cancellationToken);
+
+        return (true, ContractorRegistrationRejection.None, invitation, org, null);
+    }
+
+    public async Task<(bool Success, ContractorRegistrationRejection Rejection, string? ErrorMessage)> RevokeStaffAccessAsync(
+        string pmUserId,
+        string rawTargetId,
+        string rawReason,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        var pmGate = await ResolveActiveContractorPmAsync(pmUserId, cancellationToken);
+        if (!pmGate.Success)
+        {
+            return (false, pmGate.Rejection, pmGate.ErrorMessage);
+        }
+
+        var targetId = (rawTargetId ?? string.Empty).Trim();
+        var reason = (rawReason ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(targetId))
+        {
+            return (false, ContractorRegistrationRejection.InvalidInput, "Supervisor or invitation identifier is required.");
+        }
+
+        if (reason.Length < 5)
+        {
+            return (false, ContractorRegistrationRejection.InvalidInput, "A clear audit reason (minimum 5 characters) is required.");
+        }
+
+        var org = pmGate.Organisation!;
+        var assignments = await workspace.ListStaffAssignmentsByOrgAsync(org.Id, cancellationToken);
+        var invitation = await workspace.FindStaffInvitationByIdAsync(targetId, org.Id, cancellationToken);
+        if (invitation is not null)
+        {
+            invitation.Status = "Revoked";
+            invitation.RevokedAt = now;
+            if (!string.IsNullOrWhiteSpace(invitation.AcceptedUserId))
+            {
+                await DeactivateSupervisorUserAndAssignmentsAsync(invitation.AcceptedUserId, org.Id, assignments, now, cancellationToken);
+            }
+
+            await workspace.SaveChangesAsync(cancellationToken);
+            return (true, ContractorRegistrationRejection.None, null);
+        }
+
+        var staffUsers = await workspace.ListOrganisationFieldStaffUsersAsync(org.Id, cancellationToken);
+        var targetUser = staffUsers.FirstOrDefault(u => string.Equals(u.Id, targetId, StringComparison.Ordinal));
+        if (targetUser is not null)
+        {
+            await DeactivateSupervisorUserAndAssignmentsAsync(targetUser.Id, org.Id, assignments, now, cancellationToken);
+            var orgInvitations = await workspace.ListStaffInvitationsByOrgAsync(org.Id, cancellationToken);
+            foreach (var linked in orgInvitations.Where(i =>
+                         string.Equals(i.AcceptedUserId, targetUser.Id, StringComparison.Ordinal)
+                         || string.Equals(i.Email, targetUser.Email, StringComparison.OrdinalIgnoreCase)))
+            {
+                if (!string.Equals(linked.Status, "Revoked", StringComparison.OrdinalIgnoreCase))
+                {
+                    linked.Status = "Revoked";
+                    linked.RevokedAt = now;
+                }
+            }
+
+            await workspace.SaveChangesAsync(cancellationToken);
+            return (true, ContractorRegistrationRejection.None, null);
+        }
+
+        return (false, ContractorRegistrationRejection.InvalidInput, "Target site supervisor or invitation was not found.");
+    }
+
+    private async Task DeactivateSupervisorUserAndAssignmentsAsync(
+        string userId,
+        string orgId,
+        IReadOnlyList<StaffAssignment> orgAssignments,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        foreach (var assignment in orgAssignments.Where(a =>
+                     string.Equals(a.UserId, userId, StringComparison.Ordinal)
+                     && string.Equals(a.OrgId, orgId, StringComparison.Ordinal)
+                     && a.IsActive))
+        {
+            assignment.IsActive = false;
+            assignment.RevokedAt = now;
+        }
+
+        var user = await workspace.FindUserByIdAsync(userId, cancellationToken);
+        if (user is not null && string.Equals(user.OrganisationId, orgId, StringComparison.Ordinal))
+        {
+            user.AccountState = AccountStates.Suspended;
+            user.TokenVersion++;
+            await workspace.RevokeActiveSessionsAsync(user.Id, now, cancellationToken);
+        }
+    }
+
+    private async Task<(bool Success, ContractorRegistrationRejection Rejection, User? User, Organisation? Organisation, string? ErrorMessage)> ResolveActiveContractorPmAsync(
+        string pmUserId,
+        CancellationToken cancellationToken)
+    {
+        var user = await workspace.FindUserByIdAsync(pmUserId, cancellationToken);
+        if (user is null || user.AccountState != AccountStates.Active)
+        {
+            return (false, ContractorRegistrationRejection.AccountSuspendedOrInactive, null, null, "Active user account could not be resolved.");
+        }
+
+        if (!string.Equals(user.AccountCategory, AccountCategories.ContractorPm, StringComparison.Ordinal)
+            || string.IsNullOrWhiteSpace(user.OrganisationId))
+        {
+            return (false, ContractorRegistrationRejection.AccountSuspendedOrInactive, null, null, "Only an active Contractor PM can manage site supervisor invitations.");
+        }
+
+        var org = await workspace.FindOrganisationByIdAsync(user.OrganisationId, cancellationToken);
+        if (org is null)
+        {
+            return (false, ContractorRegistrationRejection.AccountSuspendedOrInactive, null, null, "Contractor organisation could not be resolved.");
+        }
+
+        return (true, ContractorRegistrationRejection.None, user, org, null);
+    }
+
+    private static string BuildActivationUrl(string activationBaseUrl, string rawToken)
+    {
+        var baseUri = string.IsNullOrWhiteSpace(activationBaseUrl)
+            ? "http://localhost:4200"
+            : activationBaseUrl.Trim().TrimEnd('/');
+        return $"{baseUri}/staff-invite/{Uri.EscapeDataString(rawToken)}";
+    }
+
+    private static string GenerateInvitationToken()
+    {
+        var bytes = RandomNumberGenerator.GetBytes(32);
+        return Convert.ToBase64String(bytes)
+            .TrimEnd('=')
+            .Replace('+', '-')
+            .Replace('/', '_');
     }
 
     private static string GenerateOtpCode() =>

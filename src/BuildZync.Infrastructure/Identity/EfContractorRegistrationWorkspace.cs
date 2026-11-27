@@ -171,6 +171,66 @@ public sealed class EfContractorRegistrationWorkspace(BuildZyncDbContext dbConte
         return new StaffInvitationLookupResult(invitation, organisation, invitedBy, Array.Empty<string>());
     }
 
+    public async Task<IReadOnlyList<StaffInvitation>> ListStaffInvitationsByOrgAsync(
+        string orgId,
+        CancellationToken cancellationToken = default) =>
+        await dbContext.Set<StaffInvitation>()
+            .Where(i => i.OrgId == orgId)
+            .OrderByDescending(i => i.CreatedAt)
+            .ToListAsync(cancellationToken);
+
+    public Task<StaffInvitation?> FindStaffInvitationByIdAsync(
+        string invitationId,
+        string orgId,
+        CancellationToken cancellationToken = default) =>
+        dbContext.Set<StaffInvitation>()
+            .SingleOrDefaultAsync(i => i.Id == invitationId && i.OrgId == orgId, cancellationToken);
+
+    public Task<StaffInvitation?> FindPendingStaffInvitationByEmailAsync(
+        string orgId,
+        string emailNormalized,
+        CancellationToken cancellationToken = default) =>
+        dbContext.Set<StaffInvitation>()
+            .Where(i => i.OrgId == orgId && i.Email == emailNormalized && i.Status == "Pending")
+            .OrderByDescending(i => i.CreatedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<User>> ListOrganisationFieldStaffUsersAsync(
+        string orgId,
+        CancellationToken cancellationToken = default) =>
+        await dbContext.Users
+            .Where(u => u.OrganisationId == orgId
+                && (u.AccountCategory == AccountCategories.SiteSupervisor || u.AccountCategory == "SiteEngineer"))
+            .OrderBy(u => u.FullName)
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<BuildZync.Domain.Modules.Projects.Project>> ListOrganisationProjectsAsync(
+        string orgId,
+        CancellationToken cancellationToken = default) =>
+        await dbContext.Projects
+            .AsNoTracking()
+            .Where(p => p.AwardedContractorOrgId == orgId)
+            .OrderByDescending(p => p.UpdatedAt)
+            .ToListAsync(cancellationToken);
+
+    public async Task<IReadOnlyList<StaffAssignment>> ListStaffAssignmentsByOrgAsync(
+        string orgId,
+        CancellationToken cancellationToken = default) =>
+        await dbContext.Set<StaffAssignment>()
+            .Where(a => a.OrgId == orgId)
+            .OrderByDescending(a => a.AssignedAt)
+            .ToListAsync(cancellationToken);
+
+    public async Task AddStaffInvitationAsync(
+        StaffInvitation invitation,
+        CancellationToken cancellationToken = default) =>
+        await dbContext.Set<StaffInvitation>().AddAsync(invitation, cancellationToken);
+
+    public async Task AddStaffAssignmentAsync(
+        StaffAssignment assignment,
+        CancellationToken cancellationToken = default) =>
+        await dbContext.Set<StaffAssignment>().AddAsync(assignment, cancellationToken);
+
     public async Task PersistInvitationAcceptanceAsync(
         StaffInvitation invitation,
         User user,
