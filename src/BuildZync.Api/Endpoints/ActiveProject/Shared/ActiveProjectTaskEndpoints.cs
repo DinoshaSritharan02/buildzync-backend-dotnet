@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.PlanningQuality;
 using BuildZync.Contracts.Modules.PlanningQuality;
 using BuildZync.Domain.Common;
@@ -17,7 +17,7 @@ public static class ActiveProjectTaskEndpoints
                 "/v1/projects/{projectId:guid}/milestones/{milestoneId:guid}/tasks",
                 ListMilestoneTasks)
             .WithName("GetMilestoneTasks")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("List milestone tasks with role-scoped projections (API v2.4 register path).")
             .Produces(StatusCodes.Status200OK)
             .Produces(StatusCodes.Status401Unauthorized)
@@ -28,21 +28,21 @@ public static class ActiveProjectTaskEndpoints
                 "/v1/projects/{projectId:guid}/milestones/{milestoneId:guid}/tasks/{taskId:guid}",
                 GetMilestoneTask)
             .WithName("GetMilestoneTask")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Get one milestone task with role-scoped projection (published flags for Owner).");
 
         app.MapGet(
                 "/v1/projects/{projectId:guid}/tasks/{taskId:guid}/quality-issue",
                 GetQualityIssue)
             .WithName("GetTaskQualityIssue")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Get task-linked quality issue state after bind-to-existing-task semantics.");
 
         app.MapPost(
                 "/v1/owner/projects/{projectId:guid}/milestones/{milestoneId:guid}/tasks/{taskId:guid}/flag-defect",
                 FlagDefect)
             .WithName("FlagTaskDefect")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Owner")
             .WithSummary("Owner flags a task-linked quality issue on published work (no standalone snag module).")
             .Produces<TaskQualityIssueReceiptDto>(StatusCodes.Status200OK)
             .Produces(StatusCodes.Status400BadRequest)
@@ -55,14 +55,14 @@ public static class ActiveProjectTaskEndpoints
                 "/v1/owner/projects/{projectId:guid}/tasks/{taskId:guid}/quality/evidence/owner-inspection",
                 LinkOwnerInspectionEvidence)
             .WithName("LinkOwnerInspectionEvidence")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Owner")
             .WithSummary("Owner links published evidence for inspection (no object-key disclosure).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/tasks/{taskId:guid}/quality/evidence/rectification",
                 LinkRectificationEvidence)
             .WithName("LinkRectificationEvidence")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM/Supervisor links rectification evidence (historical reference preserved).");
 
         return app;

@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.HandoverReviews;
 using BuildZync.Contracts.Modules.HandoverReviews;
 using BuildZync.Domain.Common;
@@ -16,70 +16,70 @@ public static class ActiveProjectHandoverEndpoints
     {
         app.MapGet("/v1/projects/{projectId:guid}/handover", ListHandovers)
             .WithName("ListHandoverPackages")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("List handover packages; Owner sees published only (no ObjectKeys).");
 
         app.MapGet(
                 "/v1/projects/{projectId:guid}/handover/{handoverId:guid}",
                 GetHandover)
             .WithName("GetHandoverPackage")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Get one handover package; Owner sees published only (no ObjectKeys).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/handover",
                 CreateHandoverDraft)
             .WithName("CreateHandoverDraft")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM creates a Draft handover package with default checklist.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/handover/{handoverId:guid}/checklist/complete",
                 CompleteChecklistItem)
             .WithName("CompleteHandoverChecklistItem")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM marks a required checklist item complete.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/handover/{handoverId:guid}/documents",
                 AttachDocument)
             .WithName("AttachHandoverDocument")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM attaches a private package document (does not publish).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/handover/{handoverId:guid}/publish",
                 PublishHandover)
             .WithName("PublishHandover")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM publishes assembled package to Owner (upload alone is insufficient).");
 
         app.MapPost(
                 "/v1/owner/projects/{projectId:guid}/handover/return",
                 ReturnHandover)
             .WithName("ReturnHandover")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Owner")
             .WithSummary("Owner returns the current SubmittedToOwner package (reason required).");
 
         app.MapPost(
                 "/v1/owner/projects/{projectId:guid}/handover/accept",
                 AcceptHandover)
             .WithName("AcceptHandover")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Owner")
             .WithSummary("Owner acknowledges/accepts the current SubmittedToOwner package.");
 
         app.MapPost(
                 "/v1/owner/projects/{projectId:guid}/handover/{handoverId:guid}/respond",
                 RespondHandover)
             .WithName("RespondHandover")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Owner")
             .WithSummary("Owner accept or return of a published handover (return reason mandatory on Return).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/handover/{handoverId:guid}/open-correction",
                 OpenCorrectionRevision)
             .WithName("OpenHandoverCorrectionRevision")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM opens a new Draft correction revision after Owner return (prior package retained).");
 
         return app;

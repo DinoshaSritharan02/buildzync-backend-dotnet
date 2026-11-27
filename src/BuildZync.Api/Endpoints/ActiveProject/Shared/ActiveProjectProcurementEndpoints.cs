@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Contracts.Modules.Procurement;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.Procurement;
@@ -16,127 +16,127 @@ public static class ActiveProjectProcurementEndpoints
     {
         app.MapGet("/v1/projects/{projectId:guid}/materials/requests", ListMaterialRequests)
             .WithName("ListMaterialRequests")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("List material requests for a project (assigned actors only).");
 
         app.MapGet(
                 "/v1/projects/{projectId:guid}/materials/requests/{materialRequestId:guid}",
                 GetMaterialRequest)
             .WithName("GetMaterialRequest")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Get one material request.");
 
         app.MapPost(
                 "/v1/supervisor/projects/{projectId:guid}/materials/requests",
                 CreateMaterialRequest)
             .WithName("CreateMaterialRequest")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Supervisor")
             .WithSummary("Supervisor creates a material request against a project task.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/materials/requests/{materialRequestId:guid}/review",
                 ReviewMaterialRequest)
             .WithName("ReviewMaterialRequest")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM approves for quote or rejects a PendingPM material request.");
 
         app.MapGet("/v1/contractor/vendors", ListVendors)
             .WithName("ListExternalVendors")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("List external vendor directory for the PM organisation (no login surface).");
 
         app.MapGet(
                 "/v1/contractor/vendors/{vendorId:guid}",
                 GetVendor)
             .WithName("GetExternalVendor")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("Get one external vendor directory row (no login / contact leak as UserId).");
 
         app.MapPost("/v1/contractor/vendors", CreateVendor)
             .WithName("CreateExternalVendor")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM registers an external vendor directory record (no supplier portal).");
 
         app.MapGet(
                 "/v1/contractor/projects/{projectId:guid}/purchase-orders",
                 ListPurchaseOrders)
             .WithName("ListPurchaseOrders")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("List external purchase orders for a project.");
 
         app.MapGet(
                 "/v1/contractor/projects/{projectId:guid}/purchase-orders/{purchaseOrderId:guid}",
                 GetContractorPurchaseOrder)
             .WithName("GetContractorPurchaseOrder")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM reads one external purchase order summary.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/purchase-orders",
                 IssuePurchaseOrder)
             .WithName("IssuePurchaseOrder")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM issues an external PO for an ApprovedForQuote material request.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/purchase-orders/{purchaseOrderId:guid}/transition",
                 TransitionPurchaseOrder)
             .WithName("TransitionPurchaseOrder")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM transitions PO status (e.g. IssuedExternal → Delivered).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/purchase-orders/{purchaseOrderId:guid}/close",
                 ClosePurchaseOrder)
             .WithName("ClosePurchaseOrder")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM closes a delivered/partial PO and marks the linked material request Fulfilled.");
 
         app.MapGet(
                 "/v1/supervisor/projects/{projectId:guid}/purchase-orders",
                 ListSupervisorPurchaseOrders)
             .WithName("ListSupervisorPurchaseOrders")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Supervisor")
             .WithSummary("Supervisor lists project POs (amounts redacted — physical GRN prep).");
 
         app.MapGet(
                 "/v1/supervisor/projects/{projectId:guid}/purchase-orders/{purchaseOrderId:guid}",
                 GetPurchaseOrderDetail)
             .WithName("GetSupervisorPurchaseOrder")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Supervisor")
             .WithSummary("Supervisor reads PO + lines for physical GRN attestation.");
 
         app.MapGet(
                 "/v1/contractor/projects/{projectId:guid}/purchase-orders/{purchaseOrderId:guid}/receipts",
                 ListPurchaseOrderReceipts)
             .WithName("ListPurchaseOrderReceipts")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("List GRN receipts linked to one purchase order.");
 
         app.MapPost(
                 "/v1/supervisor/projects/{projectId:guid}/purchase-orders/{purchaseOrderId:guid}/receive-grn",
                 ReceiveGrn)
             .WithName("ReceiveGoodsReceipt")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Supervisor")
             .WithSummary("Supervisor attests physical GRN (PM cannot impersonate gate receipt).");
 
         app.MapGet("/v1/projects/{projectId:guid}/materials/receipts", ListReceipts)
             .WithName("ListMaterialReceipts")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("List GRN receipts for a project.");
 
         app.MapGet(
                 "/v1/projects/{projectId:guid}/materials/receipts/{receiptId:guid}",
                 GetMaterialReceipt)
             .WithName("GetMaterialReceipt")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Get one GRN receipt.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/materials/receipts/{receiptId:guid}/review-exception",
                 ReviewGrnException)
             .WithName("ReviewGrnException")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM resolves a GRN quantity exception without rewriting physical attestation.");
 
         return app;

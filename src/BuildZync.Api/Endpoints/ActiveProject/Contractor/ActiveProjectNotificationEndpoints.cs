@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Contracts.Modules.Communications;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.Communications;
@@ -17,28 +17,28 @@ public static class ActiveProjectNotificationEndpoints
                 "/v1/contractor/projects/{projectId:guid}/notification-outbox",
                 ListOutbox)
             .WithName("ListNotificationOutbox")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM lists project notification outbox entries (idempotent delivery keys).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/notification-outbox",
                 EnqueueOutbox)
             .WithName("EnqueueNotificationOutbox")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM enqueues a notification outbox entry; duplicate idempotency key → 409.");
 
         app.MapGet(
                 "/v1/contractor/projects/{projectId:guid}/notification-outbox/{entryId:guid}",
                 GetOutbox)
             .WithName("GetNotificationOutboxEntry")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM reads one notification outbox entry.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/notification-outbox/{entryId:guid}/retry",
                 RetryOutbox)
             .WithName("RetryNotificationOutbox")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("Retry or acknowledge an outbox entry; Sent/Delivered retries are no-ops.");
 
         return app;

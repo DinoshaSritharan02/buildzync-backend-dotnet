@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Contracts.Modules.ActiveProject;
 using BuildZync.Contracts.Modules.PlanningQuality;
 using BuildZync.Domain.Common;
@@ -19,7 +19,7 @@ public static class ActiveProjectQualityLifecycleEndpoints
                 "/v1/contractor/projects/{projectId:guid}/tasks/{taskId:guid}/assign-rectification",
                 AssignRectification)
             .WithName("AssignTaskRectification")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM assigns a distinct rectification task for an open Flagged quality issue.")
             .Produces<TaskQualityIssueReceiptDto>(StatusCodes.Status200OK)
             .Produces(StatusCodes.Status400BadRequest)
@@ -32,7 +32,7 @@ public static class ActiveProjectQualityLifecycleEndpoints
                 "/v1/supervisor/projects/{projectId:guid}/tasks/{taskId:guid}/rectify",
                 RectifyTask)
             .WithName("RectifyTask")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Supervisor")
             .WithSummary("Supervisor/PM marks rectification complete (upload ≠ publish).")
             .Produces<TaskQualityIssueReceiptDto>(StatusCodes.Status200OK)
             .Produces(StatusCodes.Status401Unauthorized)
@@ -44,7 +44,7 @@ public static class ActiveProjectQualityLifecycleEndpoints
                 "/v1/contractor/projects/{projectId:guid}/tasks/{taskId:guid}/publish",
                 PublishTask)
             .WithName("PublishTask")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM publishes task to Owner; when rectifying, republishes for re-inspection.")
             .Produces<TaskQualityIssueReceiptDto>(StatusCodes.Status200OK)
             .Produces(StatusCodes.Status401Unauthorized)
@@ -56,7 +56,7 @@ public static class ActiveProjectQualityLifecycleEndpoints
                 "/v1/owner/projects/{projectId:guid}/milestones/{milestoneId:guid}/tasks/{taskId:guid}/accept",
                 AcceptTask)
             .WithName("AcceptTask")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Owner")
             .WithSummary("Owner accepts published task, or accepts quality resolution after republish.")
             .Produces<TaskQualityIssueReceiptDto>(StatusCodes.Status200OK)
             .Produces(StatusCodes.Status401Unauthorized)
@@ -68,7 +68,7 @@ public static class ActiveProjectQualityLifecycleEndpoints
                 "/v1/owner/projects/{projectId:guid}/milestones/{milestoneId:guid}/tasks/{taskId:guid}/reopen",
                 ReopenTaskIssue)
             .WithName("ReopenTaskIssue")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Owner")
             .WithSummary("Owner reopens a re-published rectification during re-inspection.")
             .Produces<TaskQualityIssueReceiptDto>(StatusCodes.Status200OK)
             .Produces(StatusCodes.Status400BadRequest)

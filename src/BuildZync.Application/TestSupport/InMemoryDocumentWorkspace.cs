@@ -15,6 +15,7 @@ public sealed class InMemoryDocumentWorkspace : IDocumentWorkspace
     {
         Save(SyntheticDocumentFixture.InternalDocument, [SyntheticDocumentFixture.InternalRevision]);
         Save(SyntheticDocumentFixture.PublishedDocument, [SyntheticDocumentFixture.PublishedRevision]);
+        Save(SyntheticDocumentFixture.MunicipalPermitDocument, [SyntheticDocumentFixture.MunicipalPermitRevision]);
     }
 
     public Task<IReadOnlyList<(ProjectDocument Document, DocumentRevision? CurrentRevision)>> ListAsync(
@@ -61,6 +62,28 @@ public sealed class InMemoryDocumentWorkspace : IDocumentWorkspace
         _revisions.TryGetValue(documentId, out var revs);
         IReadOnlyList<DocumentRevision> revisions = revs ?? [];
         return Task.FromResult<(ProjectDocument, IReadOnlyList<DocumentRevision>)?>((document, revisions));
+    }
+
+    public Task<IReadOnlyList<(ProjectDocument Document, DocumentRevision? CurrentRevision)>> ListForProjectAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        var list = _documents.Values
+            .Where(d => d.ProjectId == projectId)
+            .Select(d =>
+            {
+                _revisions.TryGetValue(d.Id, out var revs);
+                var current = revs?
+                    .OrderByDescending(r => r.PublishedAt ?? r.CreatedAt)
+                    .FirstOrDefault(r =>
+                        string.Equals(r.RevisionCode, d.CurrentRevisionLabel, StringComparison.OrdinalIgnoreCase))
+                    ?? revs?.OrderByDescending(r => r.CreatedAt).FirstOrDefault();
+                return (d, current);
+            })
+            .ToList();
+
+        return Task.FromResult<IReadOnlyList<(ProjectDocument, DocumentRevision?)>>(list);
     }
 
     public void Save(ProjectDocument document, IReadOnlyList<DocumentRevision> revisions)

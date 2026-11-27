@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.Finance;
 using BuildZync.Contracts.Common;
 using BuildZync.Contracts.Modules.Finance;
@@ -18,70 +18,70 @@ public static class ActiveProjectClaimEndpoints
     {
         app.MapGet("/v1/projects/{projectId:guid}/claims", ListClaims)
             .WithName("ListClaims")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("List claims; Owner sees submitted/decided only (no Draft leakage).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/claims",
                 CreateClaim)
             .WithName("CreateClaim")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM creates a claim draft with optional first eligible line.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/claims/{claimId:guid}/submit",
                 SubmitClaim)
             .WithName("SubmitClaim")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM submits a Draft claim for Owner review.");
 
         app.MapPost(
                 "/v1/owner/projects/{projectId:guid}/claims/{claimId:guid}/decision",
                 DecideClaim)
             .WithName("DecideClaim")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Owner")
             .WithSummary("Owner approves or rejects a submitted claim (rejection reason required).");
 
         app.MapGet(
                 "/v1/owner/projects/{projectId:guid}/claims/{claimId:guid}",
                 GetOwnerClaim)
             .WithName("GetOwnerClaim")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Owner")
             .WithSummary("Owner reads a submitted/decided claim projection.");
 
         app.MapGet(
                 "/v1/contractor/projects/{projectId:guid}/claims/{claimId:guid}",
                 GetContractorClaim)
             .WithName("GetContractorClaim")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM reads a claim summary including Draft lines totals.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/claims/{claimId:guid}/open-revision",
                 OpenClaimRevision)
             .WithName("OpenClaimRevisionAfterRejection")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM opens a new Draft claim version after Owner rejection (prior claim immutable).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/claims/{claimId:guid}/lines",
                 AddClaimLine)
             .WithName("AddClaimEligibleLine")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM adds an eligible line to a Draft claim (no duplicate sources).");
 
         app.MapPost(
                 "/v1/owner/projects/{projectId:guid}/claims/{claimId:guid}/begin-review",
                 BeginClaimReview)
             .WithName("BeginClaimOwnerReview")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Owner")
             .WithSummary("Owner marks a Submitted claim as OwnerReview (idempotent if already reviewing).");
 
         app.MapGet(
                 "/v1/owner/projects/{projectId:guid}/finance/summary",
                 GetOwnerFinanceSummary)
             .WithName("GetOwnerFinanceSummary")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Owner")
             .WithSummary("Owner finance totals from baseline contract + unique adjustments + claims.");
 
         return app;

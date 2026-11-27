@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Contracts.Modules.FieldOperations;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.FieldOperations;
@@ -18,35 +18,35 @@ public static class ActiveProjectAttendanceEndpoints
                 "/v1/supervisor/projects/{projectId:guid}/attendance/muster",
                 RecordMuster)
             .WithName("RecordAttendanceMuster")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Supervisor")
             .WithSummary("Supervisor attests one workforce member on the daily muster roll.");
 
         app.MapGet(
                 "/v1/supervisor/projects/{projectId:guid}/attendance/today",
                 ListSupervisorAttendanceToday)
             .WithName("ListSupervisorAttendanceToday")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Supervisor")
             .WithSummary("Supervisor views today's attendance attestations for the assigned project.");
 
         app.MapGet(
                 "/v1/contractor/projects/{projectId:guid}/attendance/muster",
                 ListContractorMuster)
             .WithName("ListContractorAttendanceMuster")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("Contractor PM reviews muster roll call for a project date.");
 
         app.MapPost(
                 "/v1/supervisor/projects/{projectId:guid}/attendance/check-in",
                 CheckIn)
             .WithName("AttendanceCheckIn")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Supervisor")
             .WithSummary("Supervisor morning check-in (Day shift present) for one workforce member.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/attendance/muster/verify",
                 VerifyMuster)
             .WithName("VerifyAttendanceMuster")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM verifies present headcount for a muster date (no photo purge invent).");
 
         return app;

@@ -245,6 +245,89 @@ public static class DocumentService
         return DocumentsResult<(ProjectDocument, DocumentRevision)>.Ok((nextDoc, withdrawn));
     }
 
+    /// <summary>Soft-delete document (lifecycle Void) — forensic row retained; Owner projection drops.</summary>
+    public static DocumentsResult<(ProjectDocument Document, IReadOnlyList<DocumentRevision> Revisions)> MarkVoid(
+        ActorContext pm,
+        ProjectDocument document,
+        IReadOnlyList<DocumentRevision> revisions,
+        DateTimeOffset voidedAt)
+    {
+        var scope = DocumentActorScopePolicy.EnsureAssignedPm(pm, document.ProjectId);
+        if (!scope.IsSuccess)
+            return DocumentsResult<(ProjectDocument, IReadOnlyList<DocumentRevision>)>.Fail(
+                scope.Error!.Code, scope.Error.Message);
+
+        if (document.Status == DocumentLifecycleStatus.Void)
+        {
+            return DocumentsResult<(ProjectDocument, IReadOnlyList<DocumentRevision>)>.Fail(
+                DocumentsErrorCode.InvalidState,
+                "Document is already Void.");
+        }
+
+        var nextRevisions = revisions
+            .Select(r => r.PublicationState == DocumentPublicationState.Published
+                ? r with { PublicationState = DocumentPublicationState.Withdrawn }
+                : r)
+            .ToList();
+
+        var nextDoc = document with
+        {
+            Status = DocumentLifecycleStatus.Void,
+            OwnerPublicationStatus = OwnerPublicationStatus.Withdrawn,
+            UpdatedAt = voidedAt
+        };
+
+        return DocumentsResult<(ProjectDocument, IReadOnlyList<DocumentRevision>)>.Ok((nextDoc, nextRevisions));
+    }
+
+    /// <summary>Return current internal revision to Draft with reason (Reviewed ≠ Published).</summary>
+    public static DocumentsResult<(ProjectDocument Document, DocumentRevision Revision)> ReturnToDraft(
+        ActorContext pm,
+        ProjectDocument document,
+        DocumentRevision revision,
+        string reason,
+        DateTimeOffset returnedAt)
+    {
+        var scope = DocumentActorScopePolicy.EnsureAssignedPm(pm, document.ProjectId);
+        if (!scope.IsSuccess)
+            return DocumentsResult<(ProjectDocument, DocumentRevision)>.Fail(
+                scope.Error!.Code, scope.Error.Message);
+
+        if (string.IsNullOrWhiteSpace(reason))
+        {
+            return DocumentsResult<(ProjectDocument, DocumentRevision)>.Fail(
+                DocumentsErrorCode.ValidationFailed,
+                "returnReason is required.");
+        }
+
+        if (revision.DocumentId != document.Id)
+        {
+            return DocumentsResult<(ProjectDocument, DocumentRevision)>.Fail(
+                DocumentsErrorCode.ValidationFailed,
+                "Revision does not belong to document.");
+        }
+
+        if (revision.PublicationState == DocumentPublicationState.Published)
+        {
+            return DocumentsResult<(ProjectDocument, DocumentRevision)>.Fail(
+                DocumentsErrorCode.InvalidState,
+                "Published revisions must be withdrawn before return-to-draft.");
+        }
+
+        if (revision.ReviewState is not (DocumentReviewState.Submitted or DocumentReviewState.Reviewed))
+        {
+            return DocumentsResult<(ProjectDocument, DocumentRevision)>.Fail(
+                DocumentsErrorCode.InvalidState,
+                $"Cannot return revision from review state {revision.ReviewState}.");
+        }
+
+        _ = reason;
+        _ = returnedAt;
+        var returned = revision with { ReviewState = DocumentReviewState.Returned };
+        var nextDoc = document with { UpdatedAt = returnedAt };
+        return DocumentsResult<(ProjectDocument, DocumentRevision)>.Ok((nextDoc, returned));
+    }
+
     /// <summary>Owner receipt acknowledgement — not technical certification.</summary>
     public static DocumentsResult<(ProjectDocument Document, DocumentRevision Revision)> Acknowledge(
         ActorContext owner,

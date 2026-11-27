@@ -1,9 +1,11 @@
 using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.AdminGovernance;
 using BuildZync.Contracts.Modules.AdminGovernance;
+using BuildZync.Contracts.Modules.Documents;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.AdminGovernance;
 using BuildZync.Infrastructure.Persistence;
+using BuildZync.Domain.Modules.Documents;
 
 namespace BuildZync.Api.Endpoints.AdminGovernance;
 
@@ -41,6 +43,11 @@ public static class AdminGovernanceOperationalEndpoints
             .WithTags("AdminGovernance")
             .WithSummary("Suspend a non-self platform user account with reasoned audit.");
 
+        app.MapPost("/v1/admin/users/{userId:guid}/restrict", SuspendUser)
+            .WithName("RestrictAdminUser")
+            .WithTags("AdminGovernance")
+            .WithSummary("Admin sanction synonym of suspend (reasoned audit).");
+
         app.MapPost("/v1/admin/users/{userId:guid}/reactivate", ReactivateUser)
             .WithName("ReactivateAdminUser")
             .WithTags("AdminGovernance")
@@ -71,6 +78,18 @@ public static class AdminGovernanceOperationalEndpoints
             .WithTags("AdminGovernance")
             .WithSummary("Paged metadata-only project registry (no commercial fields).");
 
+        app.MapGet("/v1/admin/projects/{projectId:guid}", GetProject)
+            .WithName("GetAdminProject")
+            .WithTags("AdminGovernance")
+            .WithSummary("Compliance-safe project metadata detail (no commercial fields).");
+
+        app.MapGet(
+                "/v1/admin/projects/{projectId:guid}/compliance-docs",
+                ListComplianceDocs)
+            .WithName("ListAdminComplianceDocs")
+            .WithTags("AdminGovernance")
+            .WithSummary("Admin municipal permit / compliance document metadata (no ObjectKeys).");
+
         app.MapGet("/v1/admin/announcements", ListAnnouncements)
             .WithName("ListAdminAnnouncements")
             .WithTags("AdminGovernance")
@@ -92,6 +111,14 @@ public static class AdminGovernanceOperationalEndpoints
             .WithName("ConfigureAdminAnnouncement")
             .WithTags("AdminGovernance")
             .WithSummary("Configure draft/validated announcement payload before publish.");
+
+        app.MapMethods(
+                "/v1/admin/announcements/{announcementId:guid}",
+                ["PATCH"],
+                ConfigureAnnouncement)
+            .WithName("PatchAdminAnnouncement")
+            .WithTags("AdminGovernance")
+            .WithSummary("Toggle/configure announcement (register synonym of configure).");
 
         app.MapPost("/v1/admin/announcements/{announcementId:guid}/validate", ValidateAnnouncement)
             .WithName("ValidateAdminAnnouncement")
@@ -115,6 +142,13 @@ public static class AdminGovernanceOperationalEndpoints
             .WithTags("AdminGovernance")
             .WithSummary("List delivery attempts for an announcement payload version.");
 
+        app.MapGet(
+                "/v1/admin/announcements/{announcementId:guid}/delivery",
+                ListAnnouncementDeliveries)
+            .WithName("GetAdminAnnouncementDelivery")
+            .WithTags("AdminGovernance")
+            .WithSummary("Delivery aggregate view (register synonym of delivery-attempts).");
+
         app.MapPost(
                 "/v1/admin/announcements/{announcementId:guid}/delivery-attempts/{attemptId:guid}/retry",
                 RetryAnnouncementDelivery)
@@ -131,6 +165,14 @@ public static class AdminGovernanceOperationalEndpoints
             .WithName("UpsertAdminSetting")
             .WithTags("AdminGovernance")
             .WithSummary("Create or update an Admin operational setting (exact row version on update).");
+
+        app.MapMethods(
+                "/v1/admin/settings/{settingKey}",
+                ["PATCH"],
+                PatchSettingByKey)
+            .WithName("PatchAdminSetting")
+            .WithTags("AdminGovernance")
+            .WithSummary("Update allowlisted setting by key (register synonym of settings upsert).");
 
         app.MapPost("/v1/admin/settings/{settingKey}/deactivate", DeactivateSetting)
             .WithName("DeactivateAdminSetting")
@@ -153,6 +195,16 @@ public static class AdminGovernanceOperationalEndpoints
             .WithName("GetAdminAuditEvent")
             .WithTags("AdminGovernance")
             .WithSummary("Load one immutable Admin audit event by id (metadata only).");
+
+        app.MapGet("/v1/admin/audit-logs", ListAudit)
+            .WithName("ListAdminAuditLogs")
+            .WithTags("AdminGovernance")
+            .WithSummary("Forensic audit ledger (register synonym of /v1/admin/audit).");
+
+        app.MapGet("/v1/admin/audit-logs/{auditEventId:guid}", GetAuditEvent)
+            .WithName("GetAdminAuditLog")
+            .WithTags("AdminGovernance")
+            .WithSummary("Inspect one audit event (register synonym of /v1/admin/audit/{eventId}).");
 
         return app;
     }
@@ -471,6 +523,71 @@ public static class AdminGovernanceOperationalEndpoints
             return AdminGovernanceHttp.DomainFailure(searched.Error!);
 
         return Results.Ok(metadataPolicy.ProjectRegistryPage(gate.Actor!, searched.Value!));
+    }
+
+    private static async Task<IResult> GetProject(
+        Guid projectId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        AdminMetadataProjectionPolicy metadataPolicy,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        var source = await gate.Workspace!.ListProjectsAsync(cancellationToken);
+        var match = source.FirstOrDefault(p => p.ProjectId == projectId);
+        return match is null
+            ? Results.NotFound()
+            : Results.Ok(metadataPolicy.ProjectRegistryItem(gate.Actor!, match));
+    }
+
+    private static async Task<IResult> ListComplianceDocs(
+        Guid projectId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        if (gate.Error is not null)
+            return gate.Error;
+
+        var projects = await gate.Workspace!.ListProjectsAsync(cancellationToken);
+        if (projects.All(p => p.ProjectId != projectId))
+            return Results.NotFound();
+
+        var documents = services.GetService<IDocumentWorkspace>();
+        if (documents is null)
+        {
+            return Results.Json(
+                new
+                {
+                    title = "Service Unavailable",
+                    status = StatusCodes.Status503ServiceUnavailable,
+                    detail = "Enable BuildZync:EnableSyntheticFixtures in Development/Testing."
+                },
+                statusCode: StatusCodes.Status503ServiceUnavailable);
+        }
+
+        var rows = await documents.ListForProjectAsync(projectId, cancellationToken);
+        var payload = rows
+            .Where(r => r.Document.Category == DocumentCategory.MunicipalPermit)
+            .Where(r => r.Document.Status != DocumentLifecycleStatus.Void)
+            .Select(r => new AdminComplianceDocumentDto(
+                r.Document.Id,
+                r.Document.ProjectId,
+                r.Document.Title,
+                r.Document.DocCode,
+                r.Document.Category.ToString(),
+                r.Document.Status.ToString(),
+                r.Document.OwnerPublicationStatus.ToString(),
+                r.Document.CurrentRevisionLabel))
+            .ToList();
+
+        return Results.Ok(payload);
     }
 
     private static async Task<IResult> ListAnnouncements(
@@ -793,6 +910,21 @@ public static class AdminGovernanceOperationalEndpoints
         var settings = await gate.Workspace!.ListSettingsAsync(cancellationToken);
         var payload = settings.Select(s => settingsPolicy.Project(gate.Actor!, s)).ToList();
         return Results.Ok(payload);
+    }
+
+    private static Task<IResult> PatchSettingByKey(
+        string settingKey,
+        AdminSettingUpsertRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        AdminSettingsProjectionPolicy settingsPolicy,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        var body = request is null
+            ? null
+            : request with { SettingKey = settingKey };
+        return UpsertSetting(body, httpContext, actorFactory, settingsPolicy, services, cancellationToken);
     }
 
     private static async Task<IResult> UpsertSetting(

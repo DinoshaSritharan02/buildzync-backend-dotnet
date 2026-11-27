@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Application.TestSupport;
 using BuildZync.Contracts.Modules.PlanningQuality;
 using BuildZync.Domain.Common;
@@ -19,28 +19,28 @@ public static class ActiveProjectForecastEndpoints
                 "/v1/contractor/projects/{projectId:guid}/forecast-snapshots",
                 ListSnapshots)
             .WithName("ListForecastSnapshots")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("List forecast-ready snapshots (no AI prediction payloads).");
 
         app.MapGet(
                 "/v1/contractor/projects/{projectId:guid}/forecast-snapshots/{snapshotId:guid}",
                 GetSnapshot)
             .WithName("GetForecastSnapshot")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("Get one forecast snapshot summary (no AI prediction payloads).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/forecast-snapshots/baseline",
                 CreateBaseline)
             .WithName("CreateForecastBaseline")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("Create a locked forecast baseline from current planning tasks.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/forecast-snapshots/revisions",
                 CreateRevision)
             .WithName("CreateForecastRevision")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("Create a forecast revision against a baseline (exact next revision number).");
 
         return app;

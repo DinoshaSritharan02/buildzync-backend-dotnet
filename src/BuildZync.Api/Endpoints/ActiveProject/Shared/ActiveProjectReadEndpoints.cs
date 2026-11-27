@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Contracts.Modules.ActiveProject;
 
 namespace BuildZync.Api.Endpoints.ActiveProject;
@@ -16,7 +16,7 @@ public static class ActiveProjectReadEndpoints
     {
         app.MapGet("/v1/active/projects/{projectId:guid}", GetActiveSnapshot)
             .WithName("GetActiveProjectSnapshot")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Read Active Project snapshot for an authorised project member (synthetic-fixture auth until session wiring).")
             .Produces<ActiveProjectSnapshotDto>(StatusCodes.Status200OK)
             .Produces(StatusCodes.Status401Unauthorized)
@@ -25,7 +25,7 @@ public static class ActiveProjectReadEndpoints
 
         app.MapGet("/v1/projects/{projectId:guid}/milestones", GetProjectMilestones)
             .WithName("GetProjectMilestones")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("List project milestones (API v2.4 register path; provisional ActiveMilestoneSummaryDto until MilestoneDetailItem freezes).")
             .Produces<IReadOnlyList<ActiveMilestoneSummaryDto>>(StatusCodes.Status200OK)
             .Produces(StatusCodes.Status401Unauthorized)

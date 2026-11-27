@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.FieldOperations;
 using BuildZync.Contracts.Modules.FieldOperations;
 using BuildZync.Domain.Common;
@@ -17,83 +17,90 @@ public static class ActiveProjectDailyReportEndpoints
     {
         app.MapGet("/v1/projects/{projectId:guid}/daily-reports", ListDailyReports)
             .WithName("ListDailyReports")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("List daily reports with role filtering (Owner sees published only).");
 
         app.MapGet("/v1/projects/{projectId:guid}/daily-reports/{reportDate}", GetDailyReportByDate)
             .WithName("GetDailyReportByDate")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Get daily report for a calendar date with role filtering.");
 
         app.MapGet(
                 "/v1/projects/{projectId:guid}/daily-reports/{reportId:guid}",
                 GetDailyReportById)
             .WithName("GetDailyReportById")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Get one daily report by id with role filtering.");
 
         app.MapPost(
                 "/v1/supervisor/projects/{projectId:guid}/daily-reports/drafts",
                 CreateDailyReportDraft)
             .WithName("CreateDailyReportDraft")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Supervisor")
             .WithSummary("Supervisor creates a daily report draft (does not submit).");
+
+        app.MapPost(
+                "/v1/supervisor/projects/{projectId:guid}/daily-reports",
+                CreateDailyReportDraft)
+            .WithName("CreateDailyReport")
+            .WithTags("ActiveProject-Supervisor")
+            .WithSummary("Supervisor creates daily report draft (register synonym of /drafts).");
 
         app.MapMethods(
                 "/v1/supervisor/projects/{projectId:guid}/daily-reports/{reportId:guid}",
                 ["PATCH"],
                 UpdateDailyReportDraft)
             .WithName("UpdateDailyReportDraft")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Supervisor")
             .WithSummary("Supervisor updates a Draft daily report before submit.");
 
         app.MapPost(
                 "/v1/supervisor/projects/{projectId:guid}/daily-reports/{reportId:guid}/submit",
                 SubmitDailyReport)
             .WithName("SubmitDailyReport")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Supervisor")
             .WithSummary("Supervisor submits a Draft daily report for PM review.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/daily-reports/{reportId:guid}/begin-review",
                 BeginDailyReportReview)
             .WithName("BeginDailyReportReview")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM begins review of a Submitted daily report (moves to UnderReview).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/daily-reports/{reportId:guid}/approve",
                 ApproveDailyReport)
             .WithName("ApproveDailyReport")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM marks daily report Reviewed (does not publish).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/daily-reports/{reportId:guid}/publish",
                 PublishDailyReport)
             .WithName("PublishDailyReport")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM publishes a Reviewed daily report to Owner.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/daily-reports/{reportId:guid}/return",
                 ReturnDailyReport)
             .WithName("ReturnDailyReport")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM returns a submitted/under-review daily report to Supervisor (reason required).");
 
         app.MapPost(
                 "/v1/supervisor/projects/{projectId:guid}/daily-reports/{reportId:guid}/open-correction",
                 OpenDailyReportCorrection)
             .WithName("OpenDailyReportCorrection")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Supervisor")
             .WithSummary("Supervisor opens a new Draft correction after PM return (prior report retained).");
 
         app.MapGet(
                 "/v1/owner/projects/{projectId:guid}/published-evidence",
                 ListOwnerPublishedEvidence)
             .WithName("ListOwnerPublishedEvidence")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Owner")
             .WithSummary("Owner published evidence only — unpublished media never appears; no object keys.");
 
         return app;

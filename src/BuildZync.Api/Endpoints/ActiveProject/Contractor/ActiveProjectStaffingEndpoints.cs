@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Contracts.Modules.PlanningQuality;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.Staffing;
@@ -17,53 +17,53 @@ public static class ActiveProjectStaffingEndpoints
                 "/v1/contractor/projects/{projectId:guid}/staff-assignments",
                 ListAssignments)
             .WithName("ListStaffAssignments")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("List SiteSupervisor project grants for the PM organisation.");
 
         app.MapGet(
                 "/v1/contractor/projects/{projectId:guid}/staff-assignments/{assignmentId:guid}",
                 GetAssignment)
             .WithName("GetStaffAssignment")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("Get one staff assignment (active vs revoked).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/staff-assignments",
                 AssignStaff)
             .WithName("AssignStaffToProject")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM grants SiteSupervisor access to a project.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/staff-assignments/{assignmentId:guid}/revoke",
                 RevokeAssignment)
             .WithName("RevokeStaffAssignment")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM immediately revokes a live SiteSupervisor project grant.");
 
         app.MapPost("/v1/contractor/staff-invites", CreateInvite)
             .WithName("CreateStaffInvite")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM creates a SiteSupervisor invitation (opaque token hash; no login issued).");
 
         app.MapGet("/v1/contractor/staff-invites", ListInvites)
             .WithName("ListStaffInvites")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("List organisation staff invitations (never returns raw tokens).");
 
         app.MapPost("/v1/contractor/staff-invites/{invitationId:guid}/accept", AcceptInvite)
             .WithName("AcceptStaffInvite")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("Accept a pending SiteSupervisor invitation (no account provisioning).");
 
         app.MapPost("/v1/contractor/staff-invites/{invitationId:guid}/revoke", RevokeInvite)
             .WithName("RevokeStaffInvite")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM revokes a pending invitation (accepted invites cannot be revoked).");
 
         app.MapPost("/v1/contractor/staff-invites/{invitationId:guid}/expire", ExpireInvite)
             .WithName("ExpireStaffInvite")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("Mark a pending invitation Expired when past ExpiresAt (cron-shaped).");
 
         return app;

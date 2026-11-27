@@ -1,4 +1,4 @@
-using System.Globalization;
+﻿using System.Globalization;
 using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.DecisionsVariations;
 using BuildZync.Contracts.Common;
@@ -18,70 +18,84 @@ public static class ActiveProjectVariationEndpoints
     {
         app.MapGet("/v1/projects/{projectId:guid}/variations", ListVariations)
             .WithName("ListVariations")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("List project variations.");
 
         app.MapGet(
                 "/v1/projects/{projectId:guid}/variations/{variationId:guid}",
                 GetVariation)
             .WithName("GetVariation")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Get one project variation.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/variations",
                 CreateVariation)
             .WithName("CreateContractorVariation")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM creates a variation draft.");
 
         app.MapPost(
                 "/v1/owner/projects/{projectId:guid}/variations",
                 CreateVariation)
             .WithName("CreateOwnerVariation")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Owner")
             .WithSummary("Owner creates a variation draft.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/variations/{variationId:guid}/submit",
                 ProposeVariation)
             .WithName("SubmitVariation")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM proposes a Draft variation to Owner (locks proposal version).");
 
         app.MapPost(
                 "/v1/owner/projects/{projectId:guid}/variations/{variationId:guid}/approve",
                 ApproveVariation)
             .WithName("ApproveVariation")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Owner")
             .WithSummary("Owner approves an exact proposal version.");
 
         app.MapPost(
                 "/v1/projects/{projectId:guid}/variations/{variationId:guid}/reject",
                 RejectVariation)
             .WithName("RejectVariation")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Owner rejects a PendingReview variation (reason required).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/variations/{variationId:guid}/apply-baseline",
                 ApplyVariationBaseline)
             .WithName("ApplyVariationBaseline")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM applies an Owner-approved variation to the contract baseline once.");
+
+        app.MapPost(
+                "/v1/contractor/projects/{projectId:guid}/variations/{variationId:guid}/record-implementation",
+                ApplyVariationBaseline)
+            .WithName("RecordVariationImplementation")
+            .WithTags("ActiveProject-Contractor")
+            .WithSummary("Record implementation after dual approval (register synonym of apply-baseline).");
+
+        app.MapPost(
+                "/v1/contractor/projects/{projectId:guid}/variations/{variationId:guid}/approve",
+                ApplyVariationBaseline)
+            .WithName("ApproveContractorVariation")
+            .WithTags("ActiveProject-Contractor")
+            .WithSummary("PM countersign / baseline apply (register synonym of apply-baseline).");
 
         app.MapGet(
                 "/v1/projects/{projectId:guid}/variations/{variationId:guid}/breakdown",
                 GetVariationBreakdown)
             .WithName("GetVariationBreakdown")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Itemised material and labour breakdown backing variation valuation.");
 
         app.MapGet(
                 "/v1/contractor/projects/{projectId:guid}/contract-adjustments",
                 ListContractAdjustments)
             .WithName("ListContractAdjustments")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM lists append-only contract baseline adjustments for the project.");
 
         return app;
