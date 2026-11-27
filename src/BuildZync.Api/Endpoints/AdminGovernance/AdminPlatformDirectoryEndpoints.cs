@@ -79,6 +79,7 @@ public static class AdminPlatformDirectoryEndpoints
 
         app.MapGet("/v1/admin/categories", ListServiceCategories);
         app.MapPost("/v1/admin/categories", CreateServiceCategory);
+        app.MapPost("/v1/admin/categories/{categoryId}/toggle", ToggleServiceCategoryStatus);
 
         app.MapPatch("/v1/admin/profile", UpdateAdminProfile);
 
@@ -1031,6 +1032,35 @@ public static class AdminPlatformDirectoryEndpoints
         await db.SaveChangesAsync(ct);
 
         return Results.Created($"/v1/admin/categories/{row.Id}", row);
+    }
+
+    private static async Task<IResult> ToggleServiceCategoryStatus(
+        string categoryId,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        BuildZyncDbContext db,
+        CancellationToken ct)
+    {
+        var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
+        if (error is not null || actor is null) return error!;
+
+        var row = await db.Set<ServiceCategory>().FirstOrDefaultAsync(c => c.Id == categoryId, ct);
+        if (row is null) return Results.NotFound();
+
+        row.IsActive = !row.IsActive;
+        await db.SaveChangesAsync(ct);
+
+        return Results.Ok(new
+        {
+            id = row.Id,
+            code = row.Code,
+            nameEn = row.NameEn,
+            nameTa = row.NameTa,
+            nameSi = row.NameSi,
+            iconName = row.IconName,
+            isActive = row.IsActive,
+            displayOrder = row.DisplayOrder
+        });
     }
 
     private static async Task<IResult> UpdateAdminProfile(
