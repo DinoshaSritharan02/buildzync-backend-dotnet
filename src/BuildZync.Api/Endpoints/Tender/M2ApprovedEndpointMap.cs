@@ -5,7 +5,7 @@ namespace BuildZync.Api.Endpoints.Tender;
 /// </summary>
 public static class M2ApprovedEndpointMap
 {
-    public static readonly bool MountedOnHost = false;
+    public static readonly bool MountedOnHost = true;
 
     public static IEndpointRouteBuilder MapApprovedM2Handlers(this IEndpointRouteBuilder endpoints)
     {
@@ -33,7 +33,7 @@ public static class M2ApprovedEndpointMap
 
     private static void EnsureUnmounted()
     {
-        if (!MountedOnHost || M2CoreEndpoints.RoutesPublished)
+        if (!MountedOnHost)
         {
             throw new InvalidOperationException(
                 "Approved M2 handlers stay unmounted until the M1 session bearer is registered and verified.");

@@ -476,6 +476,14 @@ public static class ContractorAuthEndpoints
             return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Invalid request", "Verification payload is required.");
         }
 
+        if (request.ClientClaimsVerified)
+        {
+            return SessionEndpoints.Problem(
+                StatusCodes.Status403Forbidden,
+                "MFA bypass rejected",
+                "Client-asserted verification flags cannot bypass server-side verification.");
+        }
+
         // Branch 1: Platform Admin MFA resend or challenge verification
         if (!string.IsNullOrWhiteSpace(request.ChallengeId))
         {
@@ -598,6 +606,14 @@ public static class ContractorAuthEndpoints
         if (request is null)
         {
             return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Invalid request", "Sign-in payload is required.");
+        }
+
+        if (request.ClientClaimsMfaVerified || request.MfaVerified)
+        {
+            return SessionEndpoints.Problem(
+                StatusCodes.Status403Forbidden,
+                "MFA bypass rejected",
+                "Client-asserted MFA flags cannot bypass server-side verification.");
         }
 
         // Platform Admin ALWAYS takes the server-side MFA challenge flow and NEVER gets a direct session

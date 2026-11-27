@@ -10,8 +10,10 @@ using BuildZync.Application.Identity.Sessions;
 using BuildZync.Domain.Modules.Projects.OwnerDraft;
 using BuildZync.Domain.Modules.Tender.PrivateInvitation;
 using BuildZync.Domain.Modules.Tender.Quotations;
+using BuildZync.Infrastructure.Advisory;
 using BuildZync.Infrastructure.Identity;
 using BuildZync.Infrastructure.Persistence;
+using BuildZync.Infrastructure.Persistence.AgreementLifecycle;
 using BuildZync.Infrastructure.Persistence.CompanyVault;
 using BuildZync.Infrastructure.Persistence.OwnerAdvisory;
 using BuildZync.Infrastructure.Persistence.OwnerQuoteComparison;
@@ -47,16 +49,16 @@ public static class BuildZyncPersistenceRegistration
         services.AddScoped<OwnerQuoteComparisonService>();
         services.AddScoped<M2ApprovedOperations>();
         services.AddScoped<IOwnerAdvisoryStore, EfOwnerAdvisoryStore>();
-        services.AddSingleton<IAdvisoryModelProvider, UnconfiguredAdvisoryModelProvider>();
+        services.AddSingleton<IAdvisoryModelProvider, ConfiguredHttpAdvisoryModelProvider>();
         services.AddScoped<OwnerAdvisoryService>();
         services.AddScoped<ICompanyVaultStore, EfCompanyVaultStore>();
-        services.AddSingleton<IVaultChunkRetriever, UnconfiguredEmbeddingRetriever>();
+        services.AddScoped<IVaultChunkRetriever, EfVaultChunkRetriever>();
         services.AddScoped<CompanyVaultService>();
         services.AddScoped<IRefreshSessionWorkspace, EfRefreshSessionWorkspace>();
         services.AddScoped<ISessionManagementWorkspace, EfSessionManagementWorkspace>();
         services.AddScoped<ISessionFamilyWorkspace, EfSessionFamilyWorkspace>();
         services.AddScoped<IActiveSessionStateResolver, EfActiveSessionStateResolver>();
-        services.AddScoped<ISessionIssuanceGate, ProductionSessionIssuanceGate>();
+        services.AddSingleton<ISessionIssuanceGate, ProductionSessionIssuanceGate>();
         services.AddScoped<ITrustedSessionCreationService, EfTrustedSessionCreationService>();
         services.AddSingleton<IContractorPasswordHasher, Pbkdf2ContractorPasswordHasher>();
         services.AddScoped<IOtpNotificationSink, DevLoggingOtpNotificationSink>();
@@ -64,6 +66,10 @@ public static class BuildZyncPersistenceRegistration
         services.AddScoped<ContractorRegistrationService>();
         services.AddScoped<EfGoogleOnboardingDirectory>();
         services.AddScoped<IOnboardingDirectory>(sp => sp.GetRequiredService<EfGoogleOnboardingDirectory>());
+        services.AddScoped<EfGoogleOnboardingService>();
+        services.AddScoped<EfAgreementLifecycleService>();
+        services.AddSingleton<IActivationTransactionHook, NoOpActivationTransactionHook>();
+        services.AddSingleton<IAdminMfaChallengeDispatcher, RedactingAdminMfaChallengeDispatcher>();
         return services;
     }
 }

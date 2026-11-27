@@ -37,8 +37,14 @@ public class AgreementConfiguration : IEntityTypeConfiguration<Agreement>
         builder.Property(row => row.ActivatedAt).HasColumnName("activated_at").HasColumnType("timestamptz");
         builder.Property(row => row.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
         builder.Property(row => row.AgreementVersion).HasColumnName("agreement_version").HasDefaultValue(1);
+        builder.Property(row => row.QuotationVersion).HasColumnName("quotation_version").HasDefaultValue(1);
+        builder.Property(row => row.OwnerConfirmedByUserId).HasColumnName("owner_confirmed_by_user_id").HasMaxLength(64);
+        builder.HasOne<User>().WithMany().HasForeignKey(row => row.OwnerConfirmedByUserId).IsRequired(false).OnDelete(DeleteBehavior.NoAction);
+        builder.Property(row => row.ContractorConfirmedByUserId).HasColumnName("contractor_confirmed_by_user_id").HasMaxLength(64);
+        builder.HasOne<User>().WithMany().HasForeignKey(row => row.ContractorConfirmedByUserId).IsRequired(false).OnDelete(DeleteBehavior.NoAction);
         builder.Property(row => row.DocumentSha256).HasColumnName("document_sha256").HasMaxLength(64).HasColumnType("char(64)");
         builder.Property(row => row.AgreedStartDate).HasColumnName("agreed_start_date").HasColumnType("date");
+        builder.Property(row => row.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
         builder.Property(row => row.RowVersion).HasColumnName("row_version").HasColumnType("bigint").HasDefaultValue(1L).IsConcurrencyToken();
         builder.HasIndex(row => row.ContractRefNo).IsUnique();
     }

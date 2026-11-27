@@ -9,6 +9,12 @@ public sealed class EfOwnerDraftStore(BuildZyncDbContext context) : IOwnerDraftS
     public Task<Project?> FindAsync(string projectId, CancellationToken cancellationToken) =>
         context.Projects.AsNoTracking().FirstOrDefaultAsync(project => project.Id == projectId, cancellationToken);
 
+    public async Task<IReadOnlyList<Project>> ListByOwnerAsync(string ownerUserId, CancellationToken cancellationToken) =>
+        await context.Projects.AsNoTracking()
+            .Where(project => project.OwnerUserId == ownerUserId)
+            .OrderByDescending(project => project.UpdatedAt)
+            .ToListAsync(cancellationToken);
+
     public async Task<bool> InsertIfAbsentAsync(Project project, CancellationToken cancellationToken)
     {
         if (context.Projects.Local.Any(existing => existing.Id == project.Id)

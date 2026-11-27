@@ -17,5 +17,10 @@ public interface IDocumentWorkspace
         ActorContext actor,
         CancellationToken cancellationToken = default);
 
+    /// <summary>Admin/governance list for a project (assignment gate not required).</summary>
+    Task<IReadOnlyList<(ProjectDocument Document, DocumentRevision? CurrentRevision)>> ListForProjectAsync(
+        Guid projectId,
+        CancellationToken cancellationToken = default);
+
     void Save(ProjectDocument document, IReadOnlyList<DocumentRevision> revisions);
 }

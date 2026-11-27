@@ -1,19 +1,24 @@
 using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.AdminGovernance;
+using BuildZync.Application.Identity.Sessions;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.AdminGovernance;
+using BuildZync.Domain.Modules.Identity;
 using BuildZync.Api.Endpoints.ActiveProject;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace BuildZync.Api.Endpoints.AdminGovernance;
 
-/// <summary>Shared Admin governance HTTP helpers (synthetic MFA until Dev1 session/MFA wiring).</summary>
+/// <summary>Shared Admin governance HTTP helpers supporting real M1 Admin MFA sessions and test synthetic fixtures.</summary>
 internal static class AdminGovernanceHttp
 {
     public static (ActorContext? Actor, IResult? Error) ResolveAdminActor(
         HttpContext httpContext,
         ISyntheticActorContextFactory actorFactory)
     {
-        var actorGate = SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
+        var actorGate = TryResolveAuthenticatedJwtActor(httpContext)
+            ?? SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
         if (actorGate.Error is not null)
             return actorGate;
 
@@ -33,7 +38,8 @@ internal static class AdminGovernanceHttp
             IServiceProvider services,
             bool requireWrite = false)
     {
-        var actorGate = SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
+        var actorGate = TryResolveAuthenticatedJwtActor(httpContext)
+            ?? SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
         if (actorGate.Error is not null)
             return (null, null, actorGate.Error);
 
@@ -60,6 +66,49 @@ internal static class AdminGovernanceHttp
         }
 
         return (actorGate.Actor, workspace, null);
+    }
+
+    private static (ActorContext? Actor, IResult? Error)? TryResolveAuthenticatedJwtActor(HttpContext httpContext)
+    {
+        var principal = httpContext.User;
+        if (principal?.Identity?.IsAuthenticated != true)
+        {
+            return null;
+        }
+
+        var userId = principal.FindFirst("sub")?.Value;
+        var sessionFamilyId = principal.FindFirst("sid")?.Value;
+        var resolver = httpContext.RequestServices.GetService<IActiveSessionStateResolver>();
+        if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(sessionFamilyId) || resolver is null)
+        {
+            return (null, AuthFailure(new GovernanceAuthDecision(false, GovernanceAuthFailure.SessionInactive, "Session resolver unavailable.")));
+        }
+
+        var active = resolver.ResolveAsync(userId, sessionFamilyId, httpContext.RequestAborted).AsTask().GetAwaiter().GetResult();
+        if (active is null)
+        {
+            return (null, AuthFailure(new GovernanceAuthDecision(false, GovernanceAuthFailure.SessionInactive, "Session is revoked or inactive.")));
+        }
+
+        var role = active.AccountCategory switch
+        {
+            AccountCategories.PlatformAdmin => ActorRole.PlatformAdmin,
+            AccountCategories.ProjectOwner => ActorRole.ProjectOwner,
+            AccountCategories.ContractorPm => ActorRole.ContractorPm,
+            AccountCategories.SiteSupervisor => ActorRole.SiteSupervisor,
+            _ => (ActorRole)0
+        };
+        if (role == 0)
+        {
+            return (null, AuthFailure(new GovernanceAuthDecision(false, GovernanceAuthFailure.RoleDenied, "Account category cannot access governance.")));
+        }
+
+        var userGuid = Guid.TryParse(userId, out var parsed)
+            ? parsed
+            : new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(userId))[..16]);
+        var mfaVerified = string.Equals(principal.FindFirst("amr")?.Value, "mfa", StringComparison.Ordinal);
+
+        return (new ActorContext(userGuid, role, null, [], mfaVerified), null);
     }
 
     public static IResult AuthFailure(GovernanceAuthDecision decision)
