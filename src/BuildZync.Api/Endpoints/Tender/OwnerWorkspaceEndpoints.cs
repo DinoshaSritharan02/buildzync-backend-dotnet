@@ -29,6 +29,7 @@ public static class OwnerWorkspaceEndpoints
         ArgumentNullException.ThrowIfNull(app);
 
         // GET /v1/owner/projects is registered in M2CoreEndpoints to avoid route ambiguity and support both ?status=DRAFT and active project summaries.
+        app.MapGet("/v1/owner/projects", ListOwnerProjects);
         app.MapGet("/v1/owner/projects/{projectId}/workspace", GetOwnerWorkspaceSnapshot);
 
         app.MapPost("/v1/owner/projects/{projectId}/tasks/{taskId}/accept", AcceptPublishedTask);
@@ -60,6 +61,11 @@ public static class OwnerWorkspaceEndpoints
         string? statusFilter,
         CancellationToken ct)
     {
+    private static async Task<IResult> ListOwnerProjects(HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, error) = await ResolveOwnerAsync(http, ct);
+        if (error is not null || actor is null) return error!;
+
         var projects = await db.Projects.AsNoTracking()
             .Where(p => p.OwnerUserId == actor.UserId)
             .OrderByDescending(p => p.UpdatedAt)

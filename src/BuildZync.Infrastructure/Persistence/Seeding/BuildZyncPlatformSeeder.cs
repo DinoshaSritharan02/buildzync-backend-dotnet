@@ -253,6 +253,13 @@ public static class BuildZyncPlatformSeeder
         var newUsers = users.Where(u => !existingIds.Contains(u.Id) && !existingEmails.Contains(u.Email.ToLower())).ToList();
         if (newUsers.Count > 0)
         {
+            // Break circular FK (users.organisation_id -> organisations.id <-> organisations.owner_pm_user_id -> users.id):
+            // insert users with OrganisationId = null first, then link organisations after SeedOrganisationsAndPortfoliosAsync.
+            foreach (var user in newUsers)
+            {
+                user.OrganisationId = null;
+            }
+
             db.Users.AddRange(newUsers);
             await db.SaveChangesAsync(ct);
         }
@@ -445,6 +452,39 @@ public static class BuildZyncPlatformSeeder
         }
 
         var allOrgIds = (await db.Organisations.Select(o => o.Id).ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
+        var userOrgMap = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["usr_pm_crest_01"] = "org_lanka_crest_01",
+            ["usr_sup_sunil_01"] = "org_lanka_crest_01",
+            ["usr_sup_mahesh_02"] = "org_lanka_crest_01",
+            ["usr_pm_serendib_02"] = "org_serendib_villas_02",
+            ["usr_sup_kavinda_03"] = "org_serendib_villas_02",
+            ["usr_pm_southern_03"] = "org_southern_heritage_03",
+            ["usr_sup_nimal_04"] = "org_southern_heritage_03",
+            ["usr_pm_metro_04"] = "org_metro_steel_04",
+            ["usr_pm_ceylon_05"] = "org_ceylon_sustainable_05",
+            ["usr_pm_highland_06"] = "org_highland_structural_06",
+            ["usr_pm_jaffna_07"] = "org_jaffna_peninsula_07",
+            ["usr_pm_matara_08"] = "org_matara_coastal_08",
+            ["usr_pm_kurunegala_09"] = "org_wayamba_estates_09",
+            ["usr_pm_flagged_10"] = "org_kandy_suspended_10"
+        };
+        var unlinkedUsers = await db.Users
+            .Where(u => userOrgMap.Keys.Contains(u.Id) && u.OrganisationId == null)
+            .ToListAsync(ct);
+        var attachedUsers = false;
+        foreach (var user in unlinkedUsers)
+        {
+            if (userOrgMap.TryGetValue(user.Id, out var targetOrgId) && allOrgIds.Contains(targetOrgId))
+            {
+                user.OrganisationId = targetOrgId;
+                attachedUsers = true;
+            }
+        }
+        if (attachedUsers)
+        {
+            await db.SaveChangesAsync(ct);
+        }
         var existingMemIds = (await db.Set<OrganisationMembership>().Select(m => m.Id).ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
         var memberships = new[]
         {
@@ -709,6 +749,7 @@ public static class BuildZyncPlatformSeeder
             new TenderRound { Id = "tr_nugegoda_03", ProjectId = "proj_tender_nugegoda_plaza", OwnerUserId = "usr_own_kasun_06", Kind = "PrivateTender", Status = "Open", SubmissionDeadlineAt = BaseSeedTime.AddDays(45), TargetBudgetDisclosed = true, ScopeVersion = 1, CreatedAt = BaseSeedTime.AddDays(-8) },
             new TenderRound { Id = "tr_bentota_04", ProjectId = "proj_agree_bentota_villa", OwnerUserId = "usr_own_tharindu_04", Kind = "DirectRequest", Status = "Awarded", SubmissionDeadlineAt = BaseSeedTime.AddDays(-14), TargetBudgetDisclosed = false, ScopeVersion = 1, CreatedAt = BaseSeedTime.AddDays(-24) },
             new TenderRound { Id = "tr_colombo_horizon_05", ProjectId = "proj_active_colombo_horizon", OwnerUserId = "usr_own_rohan_01", Kind = "DirectRequest", Status = "Awarded", SubmissionDeadlineAt = BaseSeedTime.AddDays(-118), TargetBudgetDisclosed = false, ScopeVersion = 1, CreatedAt = BaseSeedTime.AddDays(-120) }
+            new TenderRound { Id = "tr_nugegoda_03", ProjectId = "proj_tender_nugegoda_plaza", OwnerUserId = "usr_own_kasun_06", Kind = "PrivateTender", Status = "Open", SubmissionDeadlineAt = BaseSeedTime.AddDays(45), TargetBudgetDisclosed = true, ScopeVersion = 1, CreatedAt = BaseSeedTime.AddDays(-8) }
         }
         .Where(r => allProjIds.Contains(r.ProjectId) && userIds.Contains(r.OwnerUserId) && !existingRoundIds.Contains(r.Id))
         .ToList();
@@ -731,6 +772,7 @@ public static class BuildZyncPlatformSeeder
             new TenderInvitation { Id = "inv_metro_nugegoda", ProjectId = "proj_tender_nugegoda_plaza", OrgId = "org_metro_steel_04", InvitedByUserId = "usr_own_kasun_06", TenderTitle = "Nugegoda Commercial Boutique Suites", TenderRefNo = "TND-26-NUG-02", Status = "Invited", SubmissionDeadline = new DateOnly(2026, 12, 20), TenderRoundId = "tr_nugegoda_03", ResponseDueAt = BaseSeedTime.AddDays(40), CreatedAt = BaseSeedTime.AddDays(-8), UpdatedAt = BaseSeedTime.AddDays(-8) },
             new TenderInvitation { Id = "inv_southern_bentota", ProjectId = "proj_agree_bentota_villa", OrgId = "org_southern_heritage_03", InvitedByUserId = "usr_own_tharindu_04", TenderTitle = "Bentota Riverfront Retreat", TenderRefNo = "TND-26-BENT-01", Status = "Submitted", SubmissionDeadline = new DateOnly(2026, 11, 15), TenderRoundId = "tr_bentota_04", AcceptedAt = BaseSeedTime.AddDays(-22), ResponseDueAt = BaseSeedTime.AddDays(-14), CreatedAt = BaseSeedTime.AddDays(-24), UpdatedAt = BaseSeedTime.AddDays(-15) },
             new TenderInvitation { Id = "inv_crest_colombo_horizon", ProjectId = "proj_active_colombo_horizon", OrgId = "org_lanka_crest_01", InvitedByUserId = "usr_own_rohan_01", TenderTitle = "Colombo Horizon Luxury Residence", TenderRefNo = "TND-26-CHZ-01", Status = "Submitted", SubmissionDeadline = new DateOnly(2026, 7, 25), TenderRoundId = "tr_colombo_horizon_05", AcceptedAt = BaseSeedTime.AddDays(-119), ResponseDueAt = BaseSeedTime.AddDays(-116), CreatedAt = BaseSeedTime.AddDays(-120), UpdatedAt = BaseSeedTime.AddDays(-118) }
+            new TenderInvitation { Id = "inv_metro_nugegoda", ProjectId = "proj_tender_nugegoda_plaza", OrgId = "org_metro_steel_04", InvitedByUserId = "usr_own_kasun_06", TenderTitle = "Nugegoda Commercial Boutique Suites", TenderRefNo = "TND-26-NUG-02", Status = "Invited", SubmissionDeadline = new DateOnly(2026, 12, 20), TenderRoundId = "tr_nugegoda_03", ResponseDueAt = BaseSeedTime.AddDays(40), CreatedAt = BaseSeedTime.AddDays(-8), UpdatedAt = BaseSeedTime.AddDays(-8) }
         }
         .Where(i => allProjIds.Contains(i.ProjectId) && orgIds.Contains(i.OrgId) && allRoundIds.Contains(i.TenderRoundId) && !existingInvIds.Contains(i.Id))
         .ToList();
@@ -802,6 +844,13 @@ public static class BuildZyncPlatformSeeder
                 ValidityDays = 60, Status = "Submitted", VersionNo = 1,
                 ProposedStartDate = new DateOnly(2026, 8, 1), EstimatedCompletionDate = new DateOnly(2027, 4, 30),
                 CreatedAt = BaseSeedTime.AddDays(-119), UpdatedAt = BaseSeedTime.AddDays(-118), SubmittedAt = BaseSeedTime.AddDays(-118)
+                Id = "quote_crest_bentota_v1", TenderInvitationId = "inv_crest_nugegoda", ProjectId = "proj_agree_bentota_villa",
+                OrgId = "org_southern_heritage_03", SubmittedByUserId = "usr_pm_southern_03", QuotationRefNo = "QTN-SH-26-088",
+                TotalBidMinorUnits = 2580000000L, ProposedDurationMonths = 8,
+                PaymentTermsText = "CIDA SBD/02 standard interim valuation certificates with 5% retention.",
+                ValidityDays = 60, Status = "Selected", VersionNo = 1,
+                ProposedStartDate = new DateOnly(2026, 12, 15), EstimatedCompletionDate = new DateOnly(2027, 8, 15),
+                CreatedAt = BaseSeedTime.AddDays(-19), UpdatedAt = BaseSeedTime.AddDays(-12), SubmittedAt = BaseSeedTime.AddDays(-15)
             }
         }
         .Where(q => allInvIds.Contains(q.TenderInvitationId) && allProjIds.Contains(q.ProjectId) && !existingQuoteIds.Contains(q.Id))
@@ -862,6 +911,7 @@ public static class BuildZyncPlatformSeeder
             new Agreement
             {
                 Id = "agr_colombo_horizon_01", ProjectId = "proj_active_colombo_horizon", QuotationId = "quote_crest_colombo_v1",
+                Id = "agr_colombo_horizon_01", ProjectId = "proj_active_colombo_horizon", QuotationId = "quote_crest_bentota_v1",
                 OrgId = "org_lanka_crest_01", OwnerUserId = "usr_own_rohan_01", ContractRefNo = "AGR-2026-CMB-07",
                 AgreedContractSumMinorUnits = 4500000000L, RetentionPct = 5.00m, DefectLiabilityMonths = 12,
                 OwnerSigned = true, OwnerSignedAt = BaseSeedTime.AddDays(-115), OwnerConfirmedByUserId = "usr_own_rohan_01",
@@ -869,6 +919,7 @@ public static class BuildZyncPlatformSeeder
                 ContractDocumentUrl = "/v1/files/agr_colombo_horizon_signed.pdf",
                 Status = "Activated", ActivatedAt = BaseSeedTime.AddDays(-114), AgreementVersion = 1, QuotationVersion = 1,
                 DocumentSha256 = Sha256Hex("proj_active_colombo_horizon|quote_crest_colombo_v1|1|org_lanka_crest_01|4500000000"), AgreedStartDate = new DateOnly(2026, 8, 1),
+                DocumentSha256 = Sha256Hex("agr_colombo_horizon_01_v1"), AgreedStartDate = new DateOnly(2026, 8, 1),
                 CreatedAt = BaseSeedTime.AddDays(-118), UpdatedAt = BaseSeedTime.AddDays(-114)
             }
         }

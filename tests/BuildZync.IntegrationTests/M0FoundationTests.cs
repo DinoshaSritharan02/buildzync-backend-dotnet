@@ -471,8 +471,8 @@ public class M0FoundationTests
         Assert.Equal(HttpStatusCode.OK, openApi.StatusCode);
         Assert.Equal(HttpStatusCode.OK, activeModules.StatusCode);
         Assert.Equal(HttpStatusCode.OK, adminModules.StatusCode);
-        Assert.Contains("DESIGN_PROPOSED", await activeModules.Content.ReadAsStringAsync(), StringComparison.Ordinal);
-        Assert.Equal(HttpStatusCode.NotImplemented, activeSkeleton.StatusCode);
+        Assert.Contains("LIVE_DB_BACKED", await activeModules.Content.ReadAsStringAsync(), StringComparison.Ordinal);
+        Assert.Equal(HttpStatusCode.Unauthorized, activeSkeleton.StatusCode);
 
         await using var production = CreateHost("Production");
         using var productionClient = production.CreateClient();
@@ -485,6 +485,55 @@ public class M0FoundationTests
         Assert.Equal(HttpStatusCode.NotFound, productionDatabase.StatusCode);
         Assert.Equal(HttpStatusCode.NotFound, productionOpenApi.StatusCode);
         Assert.Equal(HttpStatusCode.OK, productionActive.StatusCode);
+    }
+
+    [Fact]
+    public async Task Development_openapi_exposes_bearer_security_and_non_null_request_bodies()
+    {
+        await using var development = CreateHost("Development");
+        using var client = development.CreateClient();
+
+        var response = await client.GetAsync("/openapi/v1.json");
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+
+        using var document = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
+        var root = document.RootElement;
+
+        var bearerScheme = root.GetProperty("components")
+            .GetProperty("securitySchemes")
+            .GetProperty("Bearer");
+        Assert.Equal("http", bearerScheme.GetProperty("type").GetString());
+        Assert.Equal("bearer", bearerScheme.GetProperty("scheme").GetString());
+
+        var paths = root.GetProperty("paths");
+        var ownerRegisterRequestSchema = paths.GetProperty("/v1/auth/owner/register")
+            .GetProperty("post")
+            .GetProperty("requestBody")
+            .GetProperty("content")
+            .GetProperty("application/json")
+            .GetProperty("schema");
+        Assert.True(ownerRegisterRequestSchema.TryGetProperty("$ref", out var ownerRef));
+        Assert.Equal("#/components/schemas/OwnerRegisterRequest", ownerRef.GetString());
+        Assert.False(ownerRegisterRequestSchema.TryGetProperty("oneOf", out _));
+
+        var signInPost = paths.GetProperty("/v1/auth/sign-in").GetProperty("post");
+        var signInReqSchema = signInPost.GetProperty("requestBody")
+            .GetProperty("content")
+            .GetProperty("application/json")
+            .GetProperty("schema");
+        Assert.Equal("#/components/schemas/ContractorSignInRequest", signInReqSchema.GetProperty("$ref").GetString());
+
+        var signIn200Schema = signInPost.GetProperty("responses")
+            .GetProperty("200")
+            .GetProperty("content")
+            .GetProperty("application/json")
+            .GetProperty("schema");
+        Assert.Equal("#/components/schemas/ContractorSignInResponse", signIn200Schema.GetProperty("$ref").GetString());
+
+        var meSecurity = paths.GetProperty("/v1/me")
+            .GetProperty("get")
+            .GetProperty("security");
+        Assert.True(meSecurity.GetArrayLength() > 0);
     }
 
     [Fact]

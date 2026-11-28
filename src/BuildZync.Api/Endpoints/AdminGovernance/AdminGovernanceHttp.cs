@@ -11,14 +11,27 @@ using System.Text;
 namespace BuildZync.Api.Endpoints.AdminGovernance;
 
 /// <summary>Shared Admin governance HTTP helpers supporting real M1 Admin MFA sessions and test synthetic fixtures.</summary>
+/// <summary>Shared Admin governance HTTP helpers (production JWT + MFA, or synthetic fixtures when enabled).</summary>
 internal static class AdminGovernanceHttp
 {
+    /// <summary>Sync shim for develop Admin directory/verification endpoints; prefer <see cref="ResolveAdminActorAsync"/>.</summary>
     public static (ActorContext? Actor, IResult? Error) ResolveAdminActor(
         HttpContext httpContext,
         ISyntheticActorContextFactory actorFactory)
+        => ResolveAdminActorAsync(httpContext, actorFactory, httpContext.RequestAborted)
+            .GetAwaiter().GetResult();
+
+    public static async Task<(ActorContext? Actor, IResult? Error)> ResolveAdminActorAsync(
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        CancellationToken cancellationToken = default)
     {
         var actorGate = TryResolveAuthenticatedJwtActor(httpContext)
             ?? SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
+        var actorGate = await SyntheticActorEndpointGate.ResolveActorAsync(
+            httpContext,
+            actorFactory,
+            cancellationToken);
         if (actorGate.Error is not null)
             return actorGate;
 
@@ -31,15 +44,35 @@ internal static class AdminGovernanceHttp
         return (actorGate.Actor, null);
     }
 
+    /// <summary>Sync shim for develop Admin endpoints; prefer <see cref="ResolveAdminWorkspaceAsync"/>.</summary>
     public static (ActorContext? Actor, IAdminGovernanceWorkspace? Workspace, IResult? Error)
         ResolveAdminWorkspace(
             HttpContext httpContext,
             ISyntheticActorContextFactory actorFactory,
             IServiceProvider services,
             bool requireWrite = false)
+        => ResolveAdminWorkspaceAsync(
+                httpContext,
+                actorFactory,
+                services,
+                requireWrite,
+                httpContext.RequestAborted)
+            .GetAwaiter().GetResult();
+
+    public static async Task<(ActorContext? Actor, IAdminGovernanceWorkspace? Workspace, IResult? Error)>
+        ResolveAdminWorkspaceAsync(
+            HttpContext httpContext,
+            ISyntheticActorContextFactory actorFactory,
+            IServiceProvider services,
+            bool requireWrite = false,
+            CancellationToken cancellationToken = default)
     {
         var actorGate = TryResolveAuthenticatedJwtActor(httpContext)
             ?? SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
+        var actorGate = await SyntheticActorEndpointGate.ResolveActorAsync(
+            httpContext,
+            actorFactory,
+            cancellationToken);
         if (actorGate.Error is not null)
             return (null, null, actorGate.Error);
 
@@ -60,7 +93,7 @@ internal static class AdminGovernanceHttp
                 {
                     title = "Service Unavailable",
                     status = StatusCodes.Status503ServiceUnavailable,
-                    detail = "Enable BuildZync:EnableSyntheticFixtures in Development/Testing."
+                    detail = "Register an Admin governance workspace adapter."
                 },
                 statusCode: StatusCodes.Status503ServiceUnavailable));
         }

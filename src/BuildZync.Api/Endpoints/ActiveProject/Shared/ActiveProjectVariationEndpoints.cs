@@ -294,7 +294,7 @@ public static class ActiveProjectVariationEndpoints
         if (request is null || request.AgreementId == Guid.Empty)
             return BadRequest("agreementId and expectedRowVersion are required.");
 
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -432,7 +432,7 @@ public static class ActiveProjectVariationEndpoints
         Guid projectId,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return (null, gate.Error);

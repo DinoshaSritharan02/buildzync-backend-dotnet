@@ -259,6 +259,9 @@ public static class AgreementLifecycleEndpoints
             }
         }
 
+        var quotes = await db.Set<Quotation>().AsNoTracking()
+            .Where(q => q.ProjectId == projectId && q.Status == Domain.Modules.Tender.Quotations.QuotationStatuses.Submitted)
+            .ToListAsync(cancellationToken);
         var qIds = quotes.Select(q => q.Id).ToArray();
         var lines = qIds.Length == 0
             ? new List<QuotationLineItem>()
@@ -275,6 +278,9 @@ public static class AgreementLifecycleEndpoints
         if (providerError is not null) return providerError;
 
         return Results.Ok(advisory.Value with { ProviderState = providerState });
+        return advisory.Succeeded
+            ? Results.Ok(advisory.Value)
+            : Problem(400, advisory.Failure ?? "unavailable", advisory.Message, http.TraceIdentifier);
     }
 
     private static async Task<IResult> AnalyseBoqRisksAi(
@@ -322,6 +328,9 @@ public static class AgreementLifecycleEndpoints
         if (providerError is not null) return providerError;
 
         return Results.Ok(advisory.Value with { ProviderState = providerState });
+        return advisory.Succeeded
+            ? Results.Ok(advisory.Value)
+            : Problem(400, advisory.Failure ?? "unavailable", advisory.Message, http.TraceIdentifier);
     }
 
     private static async Task<IResult> ExplainAgreementAi(
@@ -379,6 +388,9 @@ public static class AgreementLifecycleEndpoints
         {
             return (M3AdvisoryRules.ProviderUnconfigured, Problem(503, "provider-failed", "The advisory provider could not be used.", traceId));
         }
+        return explained.Succeeded
+            ? Results.Ok(explained.Value)
+            : Problem(412, explained.Failure ?? "stale-version", explained.Message, http.TraceIdentifier);
     }
 
     private static IResult MapOutcome(AgreementOperationOutcome outcome, string traceId, int createdStatus = StatusCodes.Status200OK)
@@ -396,6 +408,7 @@ public static class AgreementLifecycleEndpoints
                     or AgreementLifecycleFailures.OneSided
                     or AgreementLifecycleFailures.AlreadyActive
                     or "invalid-transition" => 409,
+                    or AgreementLifecycleFailures.AlreadyActive => 409,
                 _ => 400
             };
             return Problem(status, outcome.Failure ?? "unavailable", outcome.Message, traceId);

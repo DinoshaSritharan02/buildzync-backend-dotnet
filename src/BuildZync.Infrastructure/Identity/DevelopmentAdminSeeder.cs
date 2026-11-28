@@ -77,7 +77,7 @@ public static class DevelopmentAdminSeeder
             Id = "usr_adm_dev_" + Guid.NewGuid().ToString("N")[..12],
             FullName = fullName,
             Email = email,
-            Phone = "+94 11 000 0000",
+            Phone = "+94 773920035",
             PasswordHash = passwordHasher.HashPassword(password),
             MustChangePassword = false,
             AccountCategory = AccountCategories.PlatformAdmin,

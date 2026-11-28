@@ -20,6 +20,8 @@ using BuildZync.Domain.Modules.Projects.OwnerDraft;
 using BuildZync.Domain.Modules.Tender;
 using BuildZync.Domain.Modules.Tender.PrivateInvitation;
 using BuildZync.Domain.Modules.Tender.Quotations;
+using BuildZync.Domain.Modules.Tender;
+using BuildZync.Domain.Modules.Tender.PrivateInvitation;
 using BuildZync.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -65,6 +67,7 @@ public sealed record OwnerScopeDraftAiRequest(
     string? TargetBudgetSummary = null,
     string? ClientOwnerUserId = null,
     string? Locale = null);
+    string? ClientOwnerUserId = null);
 
 public sealed record OwnerBudgetSanityAiRequest(
     string? ProjectId = null,
@@ -186,6 +189,7 @@ public static class M2CoreEndpoints
         }
 
         return await OwnerWorkspaceEndpoints.BuildOwnerProjectsResultAsync(resolved.Actor!, db, statusFilter, cancellationToken);
+        return JsonResult(StatusCodes.Status200OK, new { items = projects.Select(M2ResponseMaps.Project).ToArray() });
     }
 
     private static async Task<IResult> ListProjectAttachments(
@@ -796,6 +800,10 @@ public static class M2CoreEndpoints
         }
 
         return JsonResult(StatusCodes.Status200OK, new { items });
+        return JsonResult(StatusCodes.Status200OK, new
+        {
+            items = outcome.History.Select(q => M2ResponseMaps.Quotation(q, [])).ToArray()
+        });
     }
 
     private static async Task<IResult> EditQuotationDraft(
@@ -1054,6 +1062,7 @@ public static class M2CoreEndpoints
                 req.Preferences,
                 req.TimelineNote,
                 req.Locale,
+                req.TargetBudgetSummary,
                 req.ClientOwnerUserId),
             quota: null,
             cancellationToken);
@@ -1124,12 +1133,27 @@ public static class M2CoreEndpoints
         // Ensure an Active CompanyAiVault row exists for eligible organisations before PlanIngestionAsync runs.
         var vault = await db.Set<CompanyAiVault>()
             .FirstOrDefaultAsync(v => v.OrgId == resolvedOrgId && v.Status == "Active", cancellationToken);
+        var result = await vaultService.PlanIngestionAsync(
+            resolved.Actor,
+            new VaultIngestInput(req.FileAssetId, req.DocumentTitle, req.DocType, req.MimeType, req.ClientOrganisationId),
+            cancellationToken);
+        if (!result.Succeeded || result.Plan is null)
+        {
+            return AdvisoryOutcomeToResult(false, result.Failure, result, http.TraceIdentifier);
+        }
+
+        // Persist company knowledge doc inside the resolved company vault (create vault if missing for org)
+        var now = DateTimeOffset.UtcNow;
+        var vault = await db.Set<CompanyAiVault>()
+            .FirstOrDefaultAsync(v => v.OrgId == result.Plan.OrgId && v.Status == "Active", cancellationToken);
         if (vault is null)
         {
             vault = new CompanyAiVault
             {
                 Id = "vlt_" + resolvedOrgId,
                 OrgId = resolvedOrgId!,
+                Id = result.Plan.VaultId,
+                OrgId = result.Plan.OrgId,
                 VaultName = "Company Knowledge Vault",
                 Status = "Active",
                 CreatedAt = now,
@@ -1395,6 +1419,8 @@ public static class M2CoreEndpoints
 
         var round = await db.Set<TenderRound>().AsNoTracking()
             .Where(r => r.ProjectId == projectId && r.OwnerUserId == resolved.Actor.UserId && r.Status == "Open")
+        var round = await db.Set<TenderRound>().AsNoTracking()
+            .Where(r => r.ProjectId == projectId && r.Status == "Open")
             .OrderByDescending(r => r.CreatedAt)
             .FirstOrDefaultAsync(cancellationToken);
         return round is null
@@ -1501,6 +1527,7 @@ public static class M2CoreEndpoints
         {
             return ProblemResult("not-found", http.TraceIdentifier);
         }
+        if (quote is null) return ProblemResult("not-found", http.TraceIdentifier);
 
         var project = await db.Projects.AsNoTracking().SingleOrDefaultAsync(p => p.Id == quote.ProjectId, cancellationToken);
         if (project is null || !string.Equals(project.OwnerUserId, resolved.Actor.UserId, StringComparison.Ordinal))

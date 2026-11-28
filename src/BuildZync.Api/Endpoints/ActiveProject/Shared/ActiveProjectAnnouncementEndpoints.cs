@@ -25,7 +25,7 @@ public static class ActiveProjectAnnouncementEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var actorGate = SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
+        var actorGate = await SyntheticActorEndpointGate.ResolveActorAsync(httpContext, actorFactory);
         if (actorGate.Error is not null)
             return actorGate.Error;
 

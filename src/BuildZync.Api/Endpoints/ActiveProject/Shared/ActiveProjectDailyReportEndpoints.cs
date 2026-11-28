@@ -114,7 +114,7 @@ public static class ActiveProjectDailyReportEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -140,7 +140,7 @@ public static class ActiveProjectDailyReportEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -170,7 +170,7 @@ public static class ActiveProjectDailyReportEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -199,7 +199,7 @@ public static class ActiveProjectDailyReportEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -475,7 +475,7 @@ public static class ActiveProjectDailyReportEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -568,7 +568,7 @@ public static class ActiveProjectDailyReportEndpoints
         Guid reportId,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return (null, null, null, gate.Error);
@@ -607,7 +607,7 @@ public static class ActiveProjectDailyReportEndpoints
         DailyReportVersionedRequest? request,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return (null, null, null, gate.Error);

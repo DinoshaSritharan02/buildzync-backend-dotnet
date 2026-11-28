@@ -140,14 +140,17 @@ public class ActiveProjectReadEndpointTests
     }
 
     [Fact]
-    public async Task Existing_Skeleton_Planning_Route_Still_Returns501()
+    public async Task Planning_Summary_Route_Returns200_ForAuthorizedActor()
     {
         await using var factory = CreateFixtureHost();
         using var client = factory.CreateClient();
+        client.DefaultRequestHeaders.Add(
+            ActiveProjectReadEndpoints.SyntheticUserIdHeader,
+            SyntheticFixtureIds.OwnerUserId.ToString());
 
         var response = await client.GetAsync(
             $"/v1/active/projects/{SyntheticFixtureIds.ProjectId}/planning");
-        Assert.Equal(HttpStatusCode.NotImplemented, response.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
     }
 
     private static WebApplicationFactory<Program> CreateFixtureHost() =>

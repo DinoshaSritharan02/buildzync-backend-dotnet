@@ -131,6 +131,10 @@ public sealed class EfVaultChunkRetriever(BuildZyncDbContext dbContext) : IVault
                 return new VaultRetrievalBatch(scope.OrgId, [], Mode);
             }
 
+            .Where(doc => doc.OrgId == scope.OrgId && doc.VaultId == scope.VaultId);
+
+        if (scope.DocumentIds is { Count: > 0 })
+        {
             query = query.Where(doc => scope.DocumentIds.Contains(doc.Id));
         }
 
@@ -148,6 +152,7 @@ public sealed class EfVaultChunkRetriever(BuildZyncDbContext dbContext) : IVault
                 idx,
                 $"{doc.DocumentTitle} ({doc.DocType})",
                 CompanyVaultRules.VersionOf(doc)))
+                doc.Status))
             .ToArray();
 
         return new VaultRetrievalBatch(scope.OrgId, evidence, Mode);

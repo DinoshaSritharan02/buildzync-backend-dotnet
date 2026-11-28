@@ -13,7 +13,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 namespace BuildZync.IntegrationTests;
 
 /// <summary>
-/// Batch-28 HTTP: register synonym paths for machinery, dispute, daily-reports, audit-logs, restrict.
+/// Batch-28 HTTP: register synonym paths for machinery, dispute, daily-reports, audit list, restrict.
 /// </summary>
 public class ActiveProjectBatch28EndpointTests
 {
@@ -89,7 +89,7 @@ public class ActiveProjectBatch28EndpointTests
             new AdminAccountRestrictionRequest("Batch28 synonym restrict", 1));
         Assert.True(restrict.StatusCode == HttpStatusCode.OK, await restrict.Content.ReadAsStringAsync());
 
-        var logs = await admin.GetAsync("/v1/admin/audit-logs");
+        var logs = await admin.GetAsync("/v1/admin/audit");
         Assert.Equal(HttpStatusCode.OK, logs.StatusCode);
     }
 
