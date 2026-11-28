@@ -49,7 +49,7 @@ public class M0SharedContractEvidenceTests
         var usersBody = await users.Content.ReadAsStringAsync();
 
         Assert.Equal(HttpStatusCode.OK, modules.StatusCode);
-        Assert.Contains("HTTP_WIRED_SYNTHETIC", modulesBody, StringComparison.Ordinal);
+        Assert.Contains("LIVE_DB_BACKED", modulesBody, StringComparison.Ordinal);
         Assert.DoesNotContain("accessToken", modulesBody, StringComparison.OrdinalIgnoreCase);
         // Operational Admin routes require synthetic MFA fixtures or Dev1 session — anonymous Production is 401.
         Assert.Equal(HttpStatusCode.Unauthorized, users.StatusCode);

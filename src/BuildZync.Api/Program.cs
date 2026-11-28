@@ -3,6 +3,7 @@ using System.Reflection;
 using BuildZync.Api;
 using BuildZync.Api.Endpoints.ActiveProject;
 using BuildZync.Api.Endpoints.AdminGovernance;
+using BuildZync.Api.Endpoints.AiServices;
 using BuildZync.Api.Endpoints.Identity;
 using BuildZync.Api.Endpoints.Tender;
 using Microsoft.AspNetCore.Authentication;
@@ -18,7 +19,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 var builder = WebApplication.CreateBuilder(args);
 
 // OpenAPI document generation
-builder.Services.AddOpenApi();
+builder.Services.AddBuildZyncOpenApi();
 
 // Use managed machine-store signing keys when configured. If neither issuer nor key set
 // is supplied, protected routes receive a fail-closed authentication scheme. Partial
@@ -165,13 +166,18 @@ if (app.Environment.IsDevelopment())
             "BuildZync API v1");
 
         options.RoutePrefix = "swagger";
+        options.EnablePersistAuthorization();
     });
 }
 
 // Existing endpoints
 app.MapBuildZyncHealth();
 app.MapGoogleAuthEndpoints();
+app.MapSharedIdentityAuthEndpoints();
 app.MapContractorAuthEndpoints();
+app.MapProjectOwnerAuthEndpoints();
+app.MapAdminAuthEndpoints();
+app.MapSiteSupervisorAuthEndpoints();
 app.MapBuildZyncSessionEndpoints();
 app.MapApprovedM2Handlers();
 app.MapM2CoreEndpoints();
@@ -204,6 +210,8 @@ app.MapActiveProjectNotificationEndpoints();
 app.MapActiveProjectForecastEndpoints();
 app.MapAdminGovernanceSkeletonEndpoints();
 app.MapAdminGovernanceOperationalEndpoints();
+app.MapM2TenderExtendedEndpoints();
+app.MapAdvisoryAndVaultEndpoints();
 
 if (!app.Environment.IsDevelopment())
 {

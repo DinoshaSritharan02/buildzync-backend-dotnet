@@ -279,7 +279,7 @@ public static class ActiveProjectProcurementEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var actorGate = SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
+        var actorGate = await SyntheticActorEndpointGate.ResolveActorAsync(httpContext, actorFactory);
         if (actorGate.Error is not null)
             return actorGate.Error;
 
@@ -307,7 +307,7 @@ public static class ActiveProjectProcurementEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var actorGate = SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
+        var actorGate = await SyntheticActorEndpointGate.ResolveActorAsync(httpContext, actorFactory);
         if (actorGate.Error is not null)
             return actorGate.Error;
 
@@ -335,7 +335,7 @@ public static class ActiveProjectProcurementEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var actorGate = SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
+        var actorGate = await SyntheticActorEndpointGate.ResolveActorAsync(httpContext, actorFactory);
         if (actorGate.Error is not null)
             return actorGate.Error;
 
@@ -867,7 +867,7 @@ public static class ActiveProjectProcurementEndpoints
         Guid projectId,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return (null, gate.Error);

@@ -432,7 +432,7 @@ public static class GoogleAuthEndpoints
         var isBrowser = string.Equals(clientPlatform, "AngularContractor", StringComparison.Ordinal);
         if (isBrowser)
         {
-            ContractorAuthEndpoints.AppendBrowserCookies(context, configuration, createdSession.RawRefreshToken!);
+            IdentityAuthEndpointHelpers.AppendBrowserCookies(context, configuration, createdSession.RawRefreshToken!);
         }
 
         if (string.Equals(clientPlatform, "FlutterOwner", StringComparison.Ordinal)
@@ -458,7 +458,7 @@ public static class GoogleAuthEndpoints
             AccessToken: createdSession.AccessToken!,
             RefreshToken: isBrowser ? string.Empty : (createdSession.RawRefreshToken ?? string.Empty),
             ExpiresAt: createdSession.IdleExpiresAt ?? DateTimeOffset.UtcNow.AddMinutes(15),
-            User: ContractorAuthEndpoints.MapAuthUserDto(
+            User: IdentityAuthEndpointHelpers.MapAuthUserDto(
                 onboardingResult.User,
                 onboardingResult.Organisation,
                 Array.Empty<string>())));

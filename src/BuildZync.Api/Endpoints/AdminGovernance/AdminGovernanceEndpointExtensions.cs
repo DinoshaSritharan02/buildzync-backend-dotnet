@@ -17,13 +17,13 @@ public static class AdminGovernanceEndpointExtensions
             {
                 owner = AdminGovernanceModule.OwnerDeveloper,
                 module = AdminGovernanceModule.Name,
-                maturity = "HTTP_WIRED_SYNTHETIC",
+                maturity = "LIVE_DB_BACKED",
                 projection = "metadata-only-by-default",
                 userOrgSlice = "M7-03",
                 registrySlice = "M7-04",
                 announcementSlice = "M7-05",
                 settingsSlice = "M7-06",
-                note = "Operational Admin HTTP uses synthetic MFA fixtures until Dev1 session/MFA + M7-11."
+                note = "Operational Admin HTTP is backed by PostgreSQL EfAdminGovernanceWorkspace and M1 session/MFA."
             }))
             .WithName("ListAdminGovernanceModules");
 
