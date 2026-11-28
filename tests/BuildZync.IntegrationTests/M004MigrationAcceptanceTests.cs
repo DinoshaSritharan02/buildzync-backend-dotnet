@@ -1,19 +1,38 @@
+using System.Net;
 using BuildZync.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
+using Microsoft.EntityFrameworkCore.Migrations;
+using Microsoft.Extensions.DependencyInjection;
 using Npgsql;
 
 namespace BuildZync.IntegrationTests;
 
 /// <summary>
-/// M0-04 opt-in acceptance. The sole live test writes only to a separately approved,
-/// initially empty, exact-name local database. It never creates or drops a database.
+/// M0-04 opt-in acceptance. Live tests write only to separately approved,
+/// initially empty, exact-name local databases. They never create or drop a database.
 /// </summary>
 public sealed class M004MigrationAcceptanceTests
 {
     public const string ConnectionVariable = "BUILDZYNC_M004_MIGRATION_CONNECTION_STRING";
     public const string ApprovalVariable = "BUILDZYNC_M004_APPROVED_DATABASE";
-    public const string DatabaseName = "buildzync_m004_migration_acceptance_20261125_4d9c6a";
+    public const string DatabaseName = "buildzync_m004_fresh_20261128";
+    public const string PreviousDatabaseName = "buildzync_m004_migration_acceptance_20261125_4d9c6a";
+    public const string UpgradeConnectionVariable = "BUILDZYNC_M004_UPGRADE_CONNECTION_STRING";
+    public const string UpgradeApprovalVariable = "BUILDZYNC_M004_UPGRADE_APPROVED_DATABASE";
+    public const string UpgradeDatabaseName = "buildzync_m004_upgrade_20261128";
+    public const int MinimumPostgres18Version = 180000;
+    public const int MaximumPostgres18Version = 189999;
+    public const int BaselineUpgradeMigrationCount = 17;
+    public const string BaselineUpgradeMigrationId = "20261124062256_AddOidcLoginAttempts";
+    public const int BaselineUpgradeTableCount = 98;
+    public const int BaselineUpgradeForeignKeyCount = 289;
+    public const int ExpectedMigrationCount = 19;
+    public const int ExpectedTableCount = 99;
+    public const int ExpectedForeignKeyCount = 294;
 
     private const string FreshCatalogSql = """
         SELECT category, identity
@@ -115,8 +134,14 @@ public sealed class M004MigrationAcceptanceTests
         ORDER BY category, identity;
         """;
 
-    public static NpgsqlConnectionStringBuilder ValidateTarget(string? raw)
+    public static NpgsqlConnectionStringBuilder ValidateTarget(string? raw) =>
+        ValidateTarget(raw, DatabaseName);
+
+    public static NpgsqlConnectionStringBuilder ValidateTarget(string? raw, string expectedDatabase)
     {
+        if (expectedDatabase is not (DatabaseName or UpgradeDatabaseName))
+            throw new InvalidOperationException("M0-04 expected database name is not approved.");
+
         if (string.IsNullOrWhiteSpace(raw))
             throw new InvalidOperationException("M0-04 connection configuration is missing.");
 
@@ -125,7 +150,7 @@ public sealed class M004MigrationAcceptanceTests
         catch { throw new InvalidOperationException("M0-04 connection configuration is malformed."); }
 
         if (target.Host is not ("127.0.0.1" or "localhost") || target.Port != 5432
-            || !string.Equals(target.Database, DatabaseName, StringComparison.Ordinal)
+            || !string.Equals(target.Database, expectedDatabase, StringComparison.Ordinal)
             || string.IsNullOrWhiteSpace(target.Username)
             || !string.IsNullOrWhiteSpace(target.SearchPath))
         {
@@ -139,15 +164,33 @@ public sealed class M004MigrationAcceptanceTests
     [InlineData(null)]
     [InlineData("")]
     [InlineData("invalid;connection;string")]
-    [InlineData("Host=remote.example;Port=5432;Database=buildzync_m004_migration_acceptance_20261125_4d9c6a;Username=test")]
-    [InlineData("Host=127.0.0.1;Port=5433;Database=buildzync_m004_migration_acceptance_20261125_4d9c6a;Username=test")]
+    [InlineData("Host=remote.example;Port=5432;Database=buildzync_m004_fresh_20261128;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5433;Database=buildzync_m004_fresh_20261128;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_migration_acceptance_20261125_4d9c6a;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_upgrade_20261128;Username=test")]
     [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m002_pgvector_sandbox;Username=test")]
     [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_dev3_local;Username=test")]
     [InlineData("Host=127.0.0.1;Port=5432;Database=postgres;Username=test")]
-    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_migration_acceptance_20261125_4d9c6a;Username=test;Search Path=other")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_fresh_20261128;Username=test;Search Path=other")]
     public void Guard_rejects_unapproved_or_ambiguous_targets(string? raw)
     {
         var ex = Assert.Throws<InvalidOperationException>(() => ValidateTarget(raw));
+        Assert.DoesNotContain("Password=", ex.Message, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("Host=remote.example;Port=5432;Database=buildzync_m004_upgrade_20261128;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5433;Database=buildzync_m004_upgrade_20261128;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_fresh_20261128;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_migration_acceptance_20261125_4d9c6a;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_dev;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=postgres;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_upgrade_20261128;Username=test;Search Path=other")]
+    public void Upgrade_guard_rejects_unapproved_or_ambiguous_targets(string? raw)
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() => ValidateTarget(raw, UpgradeDatabaseName));
         Assert.DoesNotContain("Password=", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
@@ -156,8 +199,34 @@ public sealed class M004MigrationAcceptanceTests
     [InlineData("localhost")]
     public void Guard_accepts_only_the_named_loopback_target(string host)
     {
-        var target = ValidateTarget($"Host={host};Port=5432;Database={DatabaseName};Username=m004_test");
-        Assert.Equal(DatabaseName, target.Database);
+        var freshTarget = ValidateTarget($"Host={host};Port=5432;Database={DatabaseName};Username=m004_test");
+        Assert.Equal(DatabaseName, freshTarget.Database);
+
+        var upgradeTarget = ValidateTarget($"Host={host};Port=5432;Database={UpgradeDatabaseName};Username=m004_test", UpgradeDatabaseName);
+        Assert.Equal(UpgradeDatabaseName, upgradeTarget.Database);
+    }
+
+    [Fact]
+    public void Current_model_and_migrations_match_expected_m004_counts()
+    {
+        var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
+            .UseNpgsql("Host=127.0.0.1;Port=9;Database=buildzync_model_check;Username=model;Password=unused")
+            .Options;
+        using var db = new BuildZyncDbContext(options);
+
+        var migrations = db.Database.GetMigrations().ToArray();
+        Assert.Equal(ExpectedMigrationCount, migrations.Length);
+        Assert.Equal(BaselineUpgradeMigrationId, migrations[BaselineUpgradeMigrationCount - 1]);
+
+        var expectedColumns = ExtractExpectedModelColumns(db);
+        var expectedTables = expectedColumns.Keys.Select(key => key.Table).Distinct().ToArray();
+        var modelForeignKeyCount = db.GetService<IDesignTimeModel>().Model.GetEntityTypes()
+            .SelectMany(entity => entity.GetForeignKeys())
+            .Count();
+
+        Assert.Equal(ExpectedTableCount, expectedTables.Length);
+        Assert.Equal(ExpectedForeignKeyCount, modelForeignKeyCount);
+        Assert.False(db.Database.HasPendingModelChanges());
     }
 
     [M004ApprovedPostgresFact]
@@ -165,7 +234,7 @@ public sealed class M004MigrationAcceptanceTests
     {
         // A missing/wrong approval marker never enters this test. Connection details are never logged.
         Assert.Equal(DatabaseName, Environment.GetEnvironmentVariable(ApprovalVariable));
-        var target = ValidateTarget(Environment.GetEnvironmentVariable(ConnectionVariable));
+        var target = ValidateTarget(Environment.GetEnvironmentVariable(ConnectionVariable), DatabaseName);
         await using var connection = new NpgsqlConnection(target.ConnectionString);
         await connection.OpenAsync();
 
@@ -175,7 +244,7 @@ public sealed class M004MigrationAcceptanceTests
         {
             Assert.True(await reader.ReadAsync());
             Assert.Equal(DatabaseName, reader.GetString(0));
-            Assert.InRange(reader.GetInt32(1), 190000, 199999);
+            Assert.InRange(reader.GetInt32(1), MinimumPostgres18Version, MaximumPostgres18Version);
             Assert.Equal("public", reader.GetString(2));
         }
 
@@ -188,7 +257,13 @@ public sealed class M004MigrationAcceptanceTests
             .UseNpgsql(target.ConnectionString).Options;
         await using var db = new BuildZyncDbContext(options);
         var expected = db.Database.GetMigrations().ToArray();
-        Assert.Equal(17, expected.Length);
+        Assert.Equal(ExpectedMigrationCount, expected.Length);
+        var expectedColumns = ExtractExpectedModelColumns(db);
+        var expectedTables = expectedColumns.Keys.Select(key => key.Table).Distinct()
+            .OrderBy(name => name, StringComparer.Ordinal).ToArray();
+        Assert.Equal(ExpectedTableCount, expectedTables.Length);
+        Assert.Equal(ExpectedForeignKeyCount, db.GetService<IDesignTimeModel>().Model.GetEntityTypes()
+            .SelectMany(entity => entity.GetForeignKeys()).Count());
         Assert.Empty(await db.Database.GetAppliedMigrationsAsync());
         try
         {
@@ -211,20 +286,21 @@ public sealed class M004MigrationAcceptanceTests
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());
         Assert.Equal(expected.Length, await ScalarInt(connection,
             "SELECT count(*) FROM public.\"__EFMigrationsHistory\""));
-        Assert.Equal(98, await ScalarInt(connection,
+        Assert.Equal(ExpectedTableCount, await ScalarInt(connection,
             "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname='public' AND tablename <> '__EFMigrationsHistory'"));
 
         // Catalog checks use actual PostgreSQL objects, beyond EF model/snapshot counts.
         Assert.True(await ScalarInt(connection,
-            "SELECT count(*) FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='public' AND c.contype='p'") >= 98);
-        Assert.True(await ScalarInt(connection,
-            "SELECT count(*) FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='public' AND c.contype='f'") > 0);
+            "SELECT count(*) FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='public' AND c.contype='p'") >= ExpectedTableCount);
+        Assert.Equal(ExpectedForeignKeyCount, await ScalarInt(connection,
+            "SELECT count(*) FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='public' AND c.contype='f'"));
         Assert.True(await ScalarInt(connection,
             "SELECT count(*) FROM pg_catalog.pg_indexes WHERE schemaname='public' AND indexname NOT LIKE 'PK_%'") > 0);
         Assert.Equal(1, await ScalarInt(connection,
             "SELECT count(*) FROM information_schema.columns WHERE table_schema='public' AND table_name='users' AND column_name='email' AND is_nullable='NO'"));
         Assert.Equal(1, await ScalarInt(connection,
             "SELECT count(*) FROM pg_catalog.pg_indexes WHERE schemaname='public' AND tablename='users' AND indexdef LIKE 'CREATE UNIQUE INDEX%email%'"));
+        await AssertLiveCatalogParity(connection, expectedColumns, ExpectedMigrationCount, ExpectedForeignKeyCount);
 
         // Constraint behavior is rolled back. SQLSTATE, rather than any exception, is asserted.
         await using (var tx = await connection.BeginTransactionAsync())
@@ -249,13 +325,24 @@ public sealed class M004MigrationAcceptanceTests
             "SELECT count(*) FROM public.\"__EFMigrationsHistory\""));
         Assert.Empty(await db.Database.GetPendingMigrationsAsync());
         Assert.Equal(0, await ScalarInt(connection, "SELECT count(*) FROM users"));
+
+        await using var apiFactory = new WebApplicationFactory<Program>()
+            .WithWebHostBuilder(builder =>
+            {
+                builder.UseEnvironment("Development");
+                builder.UseSetting($"ConnectionStrings:{BuildZyncConnection.Name}", target.ConnectionString);
+            });
+        using var apiClient = apiFactory.CreateClient();
+        var healthResponse = await apiClient.GetAsync("/health/db");
+        Assert.Equal(HttpStatusCode.OK, healthResponse.StatusCode);
+        Assert.Contains("healthy", await healthResponse.Content.ReadAsStringAsync(), StringComparison.OrdinalIgnoreCase);
     }
 
     [M004ApprovedPostgresFact]
     public async Task Existing_migrated_schema_matches_model_tables_columns_and_nullability()
     {
         Assert.Equal(DatabaseName, Environment.GetEnvironmentVariable(ApprovalVariable));
-        var target = ValidateTarget(Environment.GetEnvironmentVariable(ConnectionVariable));
+        var target = ValidateTarget(Environment.GetEnvironmentVariable(ConnectionVariable), DatabaseName);
         await using var connection = new NpgsqlConnection(target.ConnectionString);
         await connection.OpenAsync();
         await using var db = new BuildZyncDbContext(
@@ -267,10 +354,81 @@ public sealed class M004MigrationAcceptanceTests
         {
             Assert.True(await reader.ReadAsync());
             Assert.Equal(DatabaseName, reader.GetString(0));
-            Assert.InRange(reader.GetInt32(1), 190000, 199999);
+            Assert.InRange(reader.GetInt32(1), MinimumPostgres18Version, MaximumPostgres18Version);
         }
 
-        var expected = db.Model.GetEntityTypes()
+        var expected = ExtractExpectedModelColumns(db);
+        Assert.Equal(ExpectedTableCount, expected.Keys.Select(key => key.Table).Distinct().Count());
+        await AssertLiveCatalogParity(connection, expected, ExpectedMigrationCount, ExpectedForeignKeyCount);
+    }
+
+    [M004UpgradeApprovedPostgresFact]
+    public async Task Upgrade_from_migration_17_preserves_baseline_and_reaches_migration_19_parity()
+    {
+        Assert.Equal(UpgradeDatabaseName, Environment.GetEnvironmentVariable(UpgradeApprovalVariable));
+        var target = ValidateTarget(Environment.GetEnvironmentVariable(UpgradeConnectionVariable), UpgradeDatabaseName);
+        await using var connection = new NpgsqlConnection(target.ConnectionString);
+        await connection.OpenAsync();
+
+        await using (var identity = new NpgsqlCommand(
+            "SELECT current_database(), current_setting('server_version_num')::integer, current_schema()", connection))
+        await using (var reader = await identity.ExecuteReaderAsync())
+        {
+            Assert.True(await reader.ReadAsync());
+            Assert.Equal(UpgradeDatabaseName, reader.GetString(0));
+            Assert.InRange(reader.GetInt32(1), MinimumPostgres18Version, MaximumPostgres18Version);
+            Assert.Equal("public", reader.GetString(2));
+        }
+
+        var unexpectedObjects = await ReadUnexpectedCatalogObjects(connection);
+        M004FreshDatabaseGuard.EnsurePristine(unexpectedObjects);
+
+        var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
+            .UseNpgsql(target.ConnectionString).Options;
+        await using var db = new BuildZyncDbContext(options);
+        var migrations = db.Database.GetMigrations().ToArray();
+        Assert.Equal(ExpectedMigrationCount, migrations.Length);
+        Assert.Equal(BaselineUpgradeMigrationId, migrations[BaselineUpgradeMigrationCount - 1]);
+        var expectedColumns = ExtractExpectedModelColumns(db);
+        Assert.Equal(ExpectedTableCount, expectedColumns.Keys.Select(key => key.Table).Distinct().Count());
+
+        var migrator = db.GetService<IMigrator>();
+        await M004FreshDatabaseGuard.RunOnlyIfPristineAsync(
+            unexpectedObjects,
+            () => migrator.MigrateAsync(BaselineUpgradeMigrationId));
+
+        var baselineApplied = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
+        Assert.Equal(BaselineUpgradeMigrationCount, baselineApplied.Length);
+        Assert.Equal(migrations.Take(BaselineUpgradeMigrationCount), baselineApplied);
+        Assert.Equal(BaselineUpgradeMigrationCount, await ScalarInt(connection,
+            "SELECT count(*) FROM public.\"__EFMigrationsHistory\""));
+        Assert.Equal(BaselineUpgradeTableCount, await ScalarInt(connection,
+            "SELECT count(*) FROM pg_catalog.pg_tables WHERE schemaname='public' AND tablename <> '__EFMigrationsHistory'"));
+        Assert.Equal(BaselineUpgradeForeignKeyCount, await ScalarInt(connection,
+            "SELECT count(*) FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='public' AND c.contype='f'"));
+
+        const string upgradeSeedSql =
+            "INSERT INTO users (id,full_name,email,phone,account_category,account_state,registered_at) " +
+            "VALUES ('m004_upgrade_sentinel','M004 Upgrade Sentinel','m004_upgrade@example.invalid','000','Owner','Active',CURRENT_TIMESTAMP)";
+        await using (var insert = new NpgsqlCommand(upgradeSeedSql, connection))
+            await insert.ExecuteNonQueryAsync();
+
+        await db.Database.MigrateAsync();
+
+        var upgradedApplied = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
+        Assert.Equal(migrations, upgradedApplied);
+        Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+        await AssertLiveCatalogParity(connection, expectedColumns, ExpectedMigrationCount, ExpectedForeignKeyCount);
+        Assert.Equal(1, await ScalarInt(connection,
+            "SELECT count(*) FROM users WHERE id = 'm004_upgrade_sentinel' AND email = 'm004_upgrade@example.invalid'"));
+
+        await db.Database.MigrateAsync();
+        Assert.Equal(ExpectedMigrationCount, await ScalarInt(connection,
+            "SELECT count(*) FROM public.\"__EFMigrationsHistory\""));
+    }
+
+    private static Dictionary<(string Table, string Column), bool> ExtractExpectedModelColumns(BuildZyncDbContext db) =>
+        db.GetService<IDesignTimeModel>().Model.GetEntityTypes()
             .Where(entity => entity.GetTableName() is not null)
             .SelectMany(entity =>
             {
@@ -285,9 +443,14 @@ public sealed class M004MigrationAcceptanceTests
             .GroupBy(column => (column.Table, column.Column))
             .ToDictionary(group => group.Key, group => group.All(column => column.Nullable));
 
+    private static async Task AssertLiveCatalogParity(
+        NpgsqlConnection connection,
+        Dictionary<(string Table, string Column), bool> expected,
+        int expectedMigrationCount,
+        int expectedForeignKeyCount)
+    {
         var expectedTables = expected.Keys.Select(key => key.Table).Distinct()
             .OrderBy(name => name, StringComparer.Ordinal).ToArray();
-        Assert.Equal(98, expectedTables.Length);
 
         var actual = new Dictionary<(string Table, string Column), bool>();
         await using (var command = new NpgsqlCommand(
@@ -308,9 +471,9 @@ public sealed class M004MigrationAcceptanceTests
         foreach (var (key, nullable) in expected)
             Assert.Equal(nullable, actual[key]);
 
-        Assert.Equal(17, await ScalarInt(connection,
+        Assert.Equal(expectedMigrationCount, await ScalarInt(connection,
             "SELECT count(*) FROM public.\"__EFMigrationsHistory\""));
-        Assert.Equal(289, await ScalarInt(connection,
+        Assert.Equal(expectedForeignKeyCount, await ScalarInt(connection,
             "SELECT count(*) FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_namespace n ON n.oid=c.connamespace WHERE n.nspname='public' AND c.contype='f'"));
     }
 
@@ -574,6 +737,21 @@ public sealed class M004ApprovedPostgresFactAttribute : FactAttribute
                 M004MigrationAcceptanceTests.ConnectionVariable)))
         {
             Skip = "M0-04 live migration requires explicit authorization and an exact-name disposable connection.";
+        }
+    }
+}
+
+[AttributeUsage(AttributeTargets.Method)]
+public sealed class M004UpgradeApprovedPostgresFactAttribute : FactAttribute
+{
+    public M004UpgradeApprovedPostgresFactAttribute()
+    {
+        if (Environment.GetEnvironmentVariable(M004MigrationAcceptanceTests.UpgradeApprovalVariable)
+                != M004MigrationAcceptanceTests.UpgradeDatabaseName
+            || string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(
+                M004MigrationAcceptanceTests.UpgradeConnectionVariable)))
+        {
+            Skip = "M0-04 live upgrade rehearsal requires explicit authorization and an exact-name disposable connection.";
         }
     }
 }

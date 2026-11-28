@@ -6,6 +6,7 @@ using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Domain.Modules.Tender;
 using BuildZync.Domain.Modules.Tender.PrivateInvitation;
 using BuildZync.Infrastructure.Persistence;
+using BuildZync.Application.Features.AdminGovernance;
 using Microsoft.EntityFrameworkCore;
 
 namespace BuildZync.Api.Endpoints.AdminGovernance;
@@ -391,8 +392,21 @@ public static class AdminVerificationAndAuditEndpoints
         HttpContext httpContext,
         ISyntheticActorContextFactory actorFactory,
         BuildZyncDbContext db,
+        IServiceProvider services,
         CancellationToken cancellationToken)
     {
+        if (httpContext.User?.Identity?.IsAuthenticated != true
+            && services.GetService<IAdminGovernanceWorkspace>() is not null)
+        {
+            Guid? subjectId = Guid.TryParse(httpContext.Request.Query["subjectId"].FirstOrDefault(), out var parsedSubject)
+                ? parsedSubject
+                : null;
+            var syntheticCategory = httpContext.Request.Query["category"].FirstOrDefault();
+            var policy = services.GetRequiredService<AdminAnnouncementProjectionPolicy>();
+            return await AdminGovernanceOperationalEndpoints.ListAudit(
+                subjectId, syntheticCategory, httpContext, actorFactory, policy, services, cancellationToken);
+        }
+
         var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
         if (error is not null || actor is null) return error!;
 
@@ -432,8 +446,18 @@ public static class AdminVerificationAndAuditEndpoints
         HttpContext httpContext,
         ISyntheticActorContextFactory actorFactory,
         BuildZyncDbContext db,
+        IServiceProvider services,
         CancellationToken cancellationToken)
     {
+        if (httpContext.User?.Identity?.IsAuthenticated != true
+            && services.GetService<IAdminGovernanceWorkspace>() is not null
+            && Guid.TryParse(auditEventId, out var syntheticEventId))
+        {
+            var policy = services.GetRequiredService<AdminAnnouncementProjectionPolicy>();
+            return await AdminGovernanceOperationalEndpoints.GetAuditEvent(
+                syntheticEventId, httpContext, actorFactory, policy, services, cancellationToken);
+        }
+
         var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
         if (error is not null || actor is null) return error!;
 

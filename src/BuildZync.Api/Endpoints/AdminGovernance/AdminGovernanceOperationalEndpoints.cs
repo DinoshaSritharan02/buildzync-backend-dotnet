@@ -196,16 +196,6 @@ public static class AdminGovernanceOperationalEndpoints
             .WithTags("AdminGovernance")
             .WithSummary("Load one immutable Admin audit event by id (metadata only).");
 
-        app.MapGet("/v1/admin/audit-logs", ListAudit)
-            .WithName("ListAdminAuditLogs")
-            .WithTags("AdminGovernance")
-            .WithSummary("Forensic audit ledger (register synonym of /v1/admin/audit).");
-
-        app.MapGet("/v1/admin/audit-logs/{auditEventId:guid}", GetAuditEvent)
-            .WithName("GetAdminAuditLog")
-            .WithTags("AdminGovernance")
-            .WithSummary("Inspect one audit event (register synonym of /v1/admin/audit/{eventId}).");
-
         return app;
     }
 
@@ -1051,7 +1041,7 @@ public static class AdminGovernanceOperationalEndpoints
         return Results.Ok(announcementPolicy.ProjectSummary(gate.Actor!, aggregated.Value!));
     }
 
-    private static async Task<IResult> ListAudit(
+    internal static async Task<IResult> ListAudit(
         Guid? subjectId,
         string? category,
         HttpContext httpContext,
@@ -1085,7 +1075,7 @@ public static class AdminGovernanceOperationalEndpoints
         return Results.Ok(announcementPolicy.ProjectAuditHistory(gate.Actor!, viewed.Value!));
     }
 
-    private static async Task<IResult> GetAuditEvent(
+    internal static async Task<IResult> GetAuditEvent(
         Guid eventId,
         HttpContext httpContext,
         ISyntheticActorContextFactory actorFactory,
