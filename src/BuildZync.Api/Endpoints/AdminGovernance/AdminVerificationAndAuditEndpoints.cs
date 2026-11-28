@@ -407,7 +407,7 @@ public static class AdminVerificationAndAuditEndpoints
                 subjectId, syntheticCategory, httpContext, actorFactory, policy, services, cancellationToken);
         }
 
-        var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
+        var (actor, error) = await AdminGovernanceHttp.ResolveAdminActorAsync(httpContext, actorFactory, cancellationToken);
         if (error is not null || actor is null) return error!;
 
         var page = Math.Max(1, int.TryParse(httpContext.Request.Query["page"], out var p) ? p : 1);
@@ -458,7 +458,7 @@ public static class AdminVerificationAndAuditEndpoints
                 syntheticEventId, httpContext, actorFactory, policy, services, cancellationToken);
         }
 
-        var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
+        var (actor, error) = await AdminGovernanceHttp.ResolveAdminActorAsync(httpContext, actorFactory, cancellationToken);
         if (error is not null || actor is null) return error!;
 
         var row = await db.Set<AuditLogEvent>().AsNoTracking().SingleOrDefaultAsync(e => e.Id == auditEventId, cancellationToken);

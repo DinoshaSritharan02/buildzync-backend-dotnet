@@ -26,7 +26,7 @@ public static class AdminGovernanceOperationalEndpoints
         app.MapGet("/v1/admin/verification-queue", GetVerificationQueue)
             .WithName("GetAdminVerificationQueue")
             .WithTags("AdminGovernance")
-            .WithSummary("Pending verification case count (metadata only — no evidence payloads).");
+            .WithSummary("Pending verification case count (metadata only â€” no evidence payloads).");
 
         app.MapGet("/v1/admin/users", ListUsers)
             .WithName("ListAdminUsers")
@@ -196,6 +196,7 @@ public static class AdminGovernanceOperationalEndpoints
             .WithTags("AdminGovernance")
             .WithSummary("Load one immutable Admin audit event by id (metadata only).");
 
+        // /v1/admin/audit-logs is owned by MapAdminVerificationAndAuditEndpoints (EF ledger + synthetic fallback).
         return app;
     }
 
@@ -213,7 +214,7 @@ public static class AdminGovernanceOperationalEndpoints
                 httpContext, actorFactory, db, cancellationToken);
         }
 
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services, cancellationToken: cancellationToken);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -240,7 +241,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -264,7 +265,7 @@ public static class AdminGovernanceOperationalEndpoints
                 httpContext, actorFactory, db, cancellationToken);
         }
 
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services, cancellationToken: cancellationToken);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -281,7 +282,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -300,7 +301,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(
             httpContext, actorFactory, services, requireWrite: true);
         if (gate.Error is not null)
             return gate.Error;
@@ -336,7 +337,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(
             httpContext, actorFactory, services, requireWrite: true);
         if (gate.Error is not null)
             return gate.Error;
@@ -370,7 +371,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -387,7 +388,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -406,7 +407,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(
             httpContext, actorFactory, services, requireWrite: true);
         if (gate.Error is not null)
             return gate.Error;
@@ -442,7 +443,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(
             httpContext, actorFactory, services, requireWrite: true);
         if (gate.Error is not null)
             return gate.Error;
@@ -488,7 +489,7 @@ public static class AdminGovernanceOperationalEndpoints
                 httpContext, actorFactory, db, cancellationToken);
         }
 
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services, cancellationToken: cancellationToken);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -523,7 +524,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -541,7 +542,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -594,7 +595,7 @@ public static class AdminGovernanceOperationalEndpoints
                 httpContext, actorFactory, db, cancellationToken);
         }
 
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services, cancellationToken: cancellationToken);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -611,7 +612,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -637,8 +638,8 @@ public static class AdminGovernanceOperationalEndpoints
         }
 
         var request = await httpContext.Request.ReadFromJsonAsync<AdminAnnouncementCreateRequest>(cancellationToken);
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(
-            httpContext, actorFactory, services, requireWrite: true);
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(
+            httpContext, actorFactory, services, requireWrite: true, cancellationToken: cancellationToken);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -675,7 +676,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(
             httpContext, actorFactory, services, requireWrite: true);
         if (gate.Error is not null)
             return gate.Error;
@@ -716,7 +717,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(
             httpContext, actorFactory, services, requireWrite: true);
         if (gate.Error is not null)
             return gate.Error;
@@ -746,7 +747,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(
             httpContext, actorFactory, services, requireWrite: true);
         if (gate.Error is not null)
             return gate.Error;
@@ -782,7 +783,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(
             httpContext, actorFactory, services, requireWrite: true);
         if (gate.Error is not null)
             return gate.Error;
@@ -815,7 +816,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -836,7 +837,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(
             httpContext, actorFactory, services, requireWrite: true);
         if (gate.Error is not null)
             return gate.Error;
@@ -893,7 +894,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -925,7 +926,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(
             httpContext, actorFactory, services, requireWrite: true);
         if (gate.Error is not null)
             return gate.Error;
@@ -985,7 +986,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(
             httpContext, actorFactory, services, requireWrite: true);
         if (gate.Error is not null)
             return gate.Error;
@@ -1019,7 +1020,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(
             httpContext, actorFactory, services, requireWrite: true);
         if (gate.Error is not null)
             return gate.Error;
@@ -1050,7 +1051,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -1083,7 +1084,7 @@ public static class AdminGovernanceOperationalEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = AdminGovernanceHttp.ResolveAdminWorkspace(httpContext, actorFactory, services);
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
 

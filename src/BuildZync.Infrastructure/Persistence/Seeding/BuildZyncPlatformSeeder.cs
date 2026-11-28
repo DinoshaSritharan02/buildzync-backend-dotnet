@@ -253,6 +253,13 @@ public static class BuildZyncPlatformSeeder
         var newUsers = users.Where(u => !existingIds.Contains(u.Id) && !existingEmails.Contains(u.Email.ToLower())).ToList();
         if (newUsers.Count > 0)
         {
+            // Break circular FK (users.organisation_id -> organisations.id <-> organisations.owner_pm_user_id -> users.id):
+            // insert users with OrganisationId = null first, then link organisations after SeedOrganisationsAndPortfoliosAsync.
+            foreach (var user in newUsers)
+            {
+                user.OrganisationId = null;
+            }
+
             db.Users.AddRange(newUsers);
             await db.SaveChangesAsync(ct);
         }
@@ -445,6 +452,39 @@ public static class BuildZyncPlatformSeeder
         }
 
         var allOrgIds = (await db.Organisations.Select(o => o.Id).ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
+        var userOrgMap = new Dictionary<string, string>(StringComparer.Ordinal)
+        {
+            ["usr_pm_crest_01"] = "org_lanka_crest_01",
+            ["usr_sup_sunil_01"] = "org_lanka_crest_01",
+            ["usr_sup_mahesh_02"] = "org_lanka_crest_01",
+            ["usr_pm_serendib_02"] = "org_serendib_villas_02",
+            ["usr_sup_kavinda_03"] = "org_serendib_villas_02",
+            ["usr_pm_southern_03"] = "org_southern_heritage_03",
+            ["usr_sup_nimal_04"] = "org_southern_heritage_03",
+            ["usr_pm_metro_04"] = "org_metro_steel_04",
+            ["usr_pm_ceylon_05"] = "org_ceylon_sustainable_05",
+            ["usr_pm_highland_06"] = "org_highland_structural_06",
+            ["usr_pm_jaffna_07"] = "org_jaffna_peninsula_07",
+            ["usr_pm_matara_08"] = "org_matara_coastal_08",
+            ["usr_pm_kurunegala_09"] = "org_wayamba_estates_09",
+            ["usr_pm_flagged_10"] = "org_kandy_suspended_10"
+        };
+        var unlinkedUsers = await db.Users
+            .Where(u => userOrgMap.Keys.Contains(u.Id) && u.OrganisationId == null)
+            .ToListAsync(ct);
+        var attachedUsers = false;
+        foreach (var user in unlinkedUsers)
+        {
+            if (userOrgMap.TryGetValue(user.Id, out var targetOrgId) && allOrgIds.Contains(targetOrgId))
+            {
+                user.OrganisationId = targetOrgId;
+                attachedUsers = true;
+            }
+        }
+        if (attachedUsers)
+        {
+            await db.SaveChangesAsync(ct);
+        }
         var existingMemIds = (await db.Set<OrganisationMembership>().Select(m => m.Id).ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
         var memberships = new[]
         {

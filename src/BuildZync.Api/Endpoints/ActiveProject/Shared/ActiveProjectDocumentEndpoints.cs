@@ -1,4 +1,4 @@
-﻿using BuildZync.Application.Abstractions;
+using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.Documents;
 using BuildZync.Contracts.Modules.Documents;
 using BuildZync.Domain.Common;
@@ -98,7 +98,7 @@ public static class ActiveProjectDocumentEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -147,7 +147,7 @@ public static class ActiveProjectDocumentEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -198,7 +198,7 @@ public static class ActiveProjectDocumentEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -265,7 +265,7 @@ public static class ActiveProjectDocumentEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -326,7 +326,7 @@ public static class ActiveProjectDocumentEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -375,7 +375,7 @@ public static class ActiveProjectDocumentEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -424,7 +424,7 @@ public static class ActiveProjectDocumentEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -475,7 +475,7 @@ public static class ActiveProjectDocumentEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -527,7 +527,7 @@ public static class ActiveProjectDocumentEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -599,7 +599,7 @@ public static class ActiveProjectDocumentEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -646,7 +646,7 @@ public static class ActiveProjectDocumentEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;

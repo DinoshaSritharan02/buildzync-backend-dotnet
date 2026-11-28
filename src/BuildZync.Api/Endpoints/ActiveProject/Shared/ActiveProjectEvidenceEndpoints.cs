@@ -62,7 +62,7 @@ public static class ActiveProjectEvidenceEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var actorGate = SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
+        var actorGate = await SyntheticActorEndpointGate.ResolveActorAsync(httpContext, actorFactory);
         if (actorGate.Error is not null)
             return actorGate.Error;
 
@@ -119,7 +119,7 @@ public static class ActiveProjectEvidenceEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var actorGate = SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
+        var actorGate = await SyntheticActorEndpointGate.ResolveActorAsync(httpContext, actorFactory);
         if (actorGate.Error is not null)
             return actorGate.Error;
 
@@ -154,7 +154,7 @@ public static class ActiveProjectEvidenceEndpoints
         CancellationToken cancellationToken)
     {
         _ = assetId; // register path uses assetId; intent is authoritative until complete minting
-        var actorGate = SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
+        var actorGate = await SyntheticActorEndpointGate.ResolveActorAsync(httpContext, actorFactory);
         if (actorGate.Error is not null)
             return actorGate.Error;
 
@@ -213,7 +213,7 @@ public static class ActiveProjectEvidenceEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -292,7 +292,7 @@ public static class ActiveProjectEvidenceEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var gate = SyntheticActorEndpointGate.ResolveActorAndProjectClient(
+        var gate = await SyntheticActorEndpointGate.ResolveActorAndProjectClientAsync(
             httpContext, actorFactory, services);
         if (gate.Error is not null)
             return gate.Error;
@@ -358,7 +358,7 @@ public static class ActiveProjectEvidenceEndpoints
         IServiceProvider services,
         CancellationToken cancellationToken)
     {
-        var actorGate = SyntheticActorEndpointGate.ResolveActor(httpContext, actorFactory);
+        var actorGate = await SyntheticActorEndpointGate.ResolveActorAsync(httpContext, actorFactory);
         if (actorGate.Error is not null)
             return actorGate.Error;
 
