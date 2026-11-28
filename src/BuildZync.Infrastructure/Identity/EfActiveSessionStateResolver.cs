@@ -24,6 +24,20 @@ public sealed class EfActiveSessionStateResolver(BuildZyncDbContext dbContext) :
         }
 
         var now = DateTimeOffset.UtcNow;
+        DateTimeOffset? familyStartedAt = null;
+        if (user.AccountCategory == AccountCategories.PlatformAdmin)
+        {
+            familyStartedAt = await dbContext.Set<AuthSession>()
+                .AsNoTracking()
+                .Where(session => session.UserId == user.Id && session.FamilyId == sessionFamilyId)
+                .Select(session => (DateTimeOffset?)session.CreatedAt)
+                .MinAsync(cancellationToken);
+            if (familyStartedAt is null)
+            {
+                return null;
+            }
+        }
+
         var familyIsActive = await dbContext.Set<AuthSession>()
             .AsNoTracking()
             .AnyAsync(session =>
@@ -36,8 +50,8 @@ public sealed class EfActiveSessionStateResolver(BuildZyncDbContext dbContext) :
                 && (user.AccountCategory != AccountCategories.PlatformAdmin
                     || (user.MfaEnabled
                         && session.MfaVerifiedAt != null
-                        && session.MfaVerifiedAt <= session.CreatedAt
-                        && session.CreatedAt - session.MfaVerifiedAt <= TimeSpan.FromMinutes(5))),
+                        && session.MfaVerifiedAt <= familyStartedAt!.Value
+                        && familyStartedAt.Value - session.MfaVerifiedAt <= TimeSpan.FromMinutes(5))),
                 cancellationToken);
 
         return familyIsActive ? new ActiveSessionState(user.AccountCategory) : null;

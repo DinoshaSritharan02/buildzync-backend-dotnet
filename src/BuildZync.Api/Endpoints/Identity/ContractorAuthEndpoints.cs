@@ -1,5 +1,7 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
+using System.Text;
+using BuildZync.Application.Identity.GoogleOidc;
 using BuildZync.Application.Identity.Onboarding;
 using BuildZync.Application.Identity.Sessions;
 using BuildZync.Contracts;
@@ -7,9 +9,11 @@ using BuildZync.Contracts.Modules.Identity;
 using BuildZync.Domain.Modules.Identity;
 using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Infrastructure.Identity;
+using BuildZync.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -58,6 +62,28 @@ public static class ContractorAuthEndpoints
             .WithSummary("List safely redacted external identity links for the current authenticated user")
             .Produces<IReadOnlyList<LinkedExternalIdentityDto>>(StatusCodes.Status200OK)
             .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
+            .RequireCors("BuildZyncSessionBrowser");
+
+        endpoints.MapPost("/v1/me/linked-identities/google/attempts", CreateMyGoogleLinkAttempt)
+            .RequireAuthorization()
+            .WithName("CreateMyGoogleLinkAttempt")
+            .WithSummary("Start a bounded Google OIDC attempt to link Google to an authenticated Owner or Contractor account")
+            .Produces<GoogleAttemptReceipt>(StatusCodes.Status201Created)
+            .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
+            .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
+            .Produces<ApiProblem>(StatusCodes.Status403Forbidden)
+            .RequireCors("BuildZyncSessionBrowser");
+
+        endpoints.MapPost("/v1/me/linked-identities/google/complete", CompleteMyGoogleLink)
+            .RequireAuthorization()
+            .WithName("CompleteMyGoogleLink")
+            .WithSummary("Verify a Google proof against a bound link attempt and link issuer+subject without auto-merging")
+            .Produces<LinkedExternalIdentityDto>(StatusCodes.Status200OK)
+            .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
+            .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
+            .Produces<ApiProblem>(StatusCodes.Status403Forbidden)
+            .Produces<ApiProblem>(StatusCodes.Status409Conflict)
+            .Produces<ApiProblem>(StatusCodes.Status503ServiceUnavailable)
             .RequireCors("BuildZyncSessionBrowser");
 
         endpoints.MapDelete("/v1/me/linked-identities/{identityId}", DeleteMyLinkedIdentity)
@@ -340,6 +366,205 @@ public static class ContractorAuthEndpoints
         }
 
         return Results.NoContent();
+    }
+
+    private static async Task<IResult> CreateMyGoogleLinkAttempt(
+        HttpContext context,
+        GoogleLinkAttemptRequest? request,
+        IActiveSessionStateResolver stateResolver,
+        BuildZyncDbContext db,
+        IContractorPasswordHasher passwordHasher,
+        GoogleOidcOptions options,
+        IOidcLoginAttemptStore attemptStore,
+        CancellationToken cancellationToken)
+    {
+        SessionEndpoints.NoStore(context.Response);
+        var userId = await ResolveValidatedUserIdAsync(context, stateResolver, cancellationToken);
+        if (userId is null)
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status401Unauthorized, "Authentication required", "A valid BuildZync session is required.");
+        }
+
+        if (request is null || string.IsNullOrWhiteSpace(request.ClientPlatform))
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Invalid request", "ClientPlatform is required.");
+        }
+
+        var user = await db.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Id == userId, cancellationToken);
+        if (user is null)
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status401Unauthorized, "Account unavailable", "Canonical account could not be resolved.");
+        }
+
+        if (user.AccountCategory is not (AccountCategories.ProjectOwner or AccountCategories.ContractorPm))
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status403Forbidden, "Linking forbidden", "Only Owner and Contractor PM accounts can self-link Google identity.");
+        }
+
+        var stepUpSecret = !string.IsNullOrWhiteSpace(request.CurrentPassword)
+            ? request.CurrentPassword
+            : request.RecentAuthProof;
+        if (!string.IsNullOrWhiteSpace(stepUpSecret)
+            && !string.IsNullOrWhiteSpace(user.PasswordHash)
+            && !passwordHasher.VerifyPassword(stepUpSecret, user.PasswordHash))
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status401Unauthorized, "Step-up verification failed", "Current password verification failed.");
+        }
+
+        var requestedCategory = user.AccountCategory == AccountCategories.ContractorPm
+            ? GoogleWireCategories.ContractorPm
+            : GoogleWireCategories.Owner;
+        var lifetime = TimeSpan.FromSeconds(options.AttemptLifetimeSeconds > 0 ? options.AttemptLifetimeSeconds : 300);
+        var audience = options.ResolveAudience(request.ClientPlatform);
+        if (!OidcLoginAttemptFactory.TryCreate(
+                request.ClientPlatform,
+                requestedCategory,
+                audience,
+                DateTimeOffset.UtcNow,
+                lifetime,
+                out var attempt,
+                out var rejection))
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Invalid link attempt", rejection.ToString());
+        }
+
+        attemptStore.Add(attempt!);
+        return Results.Created(
+            $"/v1/me/linked-identities/google/attempts/{attempt!.AttemptId}",
+            new GoogleAttemptReceipt(attempt.AttemptId, attempt.State, attempt.Nonce, attempt.ExpiresAt, OidcLoginAttemptFactory.AuthorizationUrl));
+    }
+
+    private static async Task<IResult> CompleteMyGoogleLink(
+        HttpContext context,
+        GoogleLinkCompleteRequest? request,
+        IActiveSessionStateResolver stateResolver,
+        BuildZyncDbContext db,
+        IOidcLoginAttemptStore attemptStore,
+        IGoogleIdTokenAuthenticator authenticator,
+        CancellationToken cancellationToken)
+    {
+        SessionEndpoints.NoStore(context.Response);
+        var userId = await ResolveValidatedUserIdAsync(context, stateResolver, cancellationToken);
+        if (userId is null)
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status401Unauthorized, "Authentication required", "A valid BuildZync session is required.");
+        }
+
+        if (request is null || string.IsNullOrWhiteSpace(request.AttemptId) || string.IsNullOrWhiteSpace(request.State))
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Invalid link request", "AttemptId and State are required.");
+        }
+
+        var hasIdToken = !string.IsNullOrWhiteSpace(request.Proof?.IdToken);
+        var hasCode = !string.IsNullOrWhiteSpace(request.Proof?.Code);
+        if (request.Proof is null || (!hasIdToken && !hasCode) || (hasIdToken && hasCode))
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Invalid link request", "Provide exactly one supported proof value.");
+        }
+
+        if (hasCode)
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status403Forbidden, "Code flow not approved", GoogleBindingRejection.CodeFlowNotApproved.ToString());
+        }
+
+        var user = await db.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Id == userId, cancellationToken);
+        if (user is null)
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status401Unauthorized, "Account unavailable", "Canonical account could not be resolved.");
+        }
+
+        if (user.AccountCategory is not (AccountCategories.ProjectOwner or AccountCategories.ContractorPm))
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status403Forbidden, "Linking forbidden", "Only Owner and Contractor PM accounts can self-link Google identity.");
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var attempt = attemptStore.Find(request.AttemptId);
+        if (attempt is null || attempt.Consumed || now >= attempt.ExpiresAt)
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Invalid attempt", "Google linking attempt is missing, expired, or already used.");
+        }
+
+        if (!string.Equals(attempt.ClientPlatform, request.ClientPlatform, StringComparison.Ordinal)
+            || !SecretDigest.MatchesSecretOrSha256Hex(attempt.State, request.State))
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Invalid attempt", "Google linking state or client platform mismatch.");
+        }
+
+        var validation = await authenticator.ValidateAsync(
+            request.Proof.IdToken!,
+            attempt.ExpectedAudience,
+            attempt.Nonce,
+            now,
+            cancellationToken);
+        if (!validation.Accepted || validation.Subject is null)
+        {
+            var failureStatus = validation.Failure switch
+            {
+                GoogleIdTokenFailure.SigningKeysUnavailable => StatusCodes.Status503ServiceUnavailable,
+                GoogleIdTokenFailure.InvalidIssuer or GoogleIdTokenFailure.InvalidAudience or GoogleIdTokenFailure.Expired or GoogleIdTokenFailure.InvalidSignature or GoogleIdTokenFailure.UnsupportedAlgorithm => StatusCodes.Status401Unauthorized,
+                _ => StatusCodes.Status400BadRequest
+            };
+            return SessionEndpoints.Problem(failureStatus, "Google proof rejected", validation.Failure.ToString());
+        }
+
+        var subject = validation.Subject;
+        var fingerprint = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(request.Proof.IdToken!)));
+        if (!attemptStore.TryConsumeAtomic(
+                attempt.AttemptId,
+                fingerprint,
+                now,
+                subject.Issuer,
+                subject.Subject,
+                subject.Email,
+                subject.EmailVerified))
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Replay rejected", "Google linking attempt or proof was already consumed.");
+        }
+
+        var subjectConflict = await db.Set<UserExternalIdentity>()
+            .AsNoTracking()
+            .AnyAsync(x => x.Issuer == subject.Issuer && x.Subject == subject.Subject, cancellationToken);
+        if (subjectConflict)
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status409Conflict, "Google identity conflict", "This Google identity is already linked.");
+        }
+
+        var userAlreadyLinked = await db.Set<UserExternalIdentity>()
+            .AsNoTracking()
+            .AnyAsync(x => x.UserId == user.Id && x.ProviderCode == "google" && x.LinkStatus == "Active", cancellationToken);
+        if (userAlreadyLinked)
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status409Conflict, "Google identity conflict", "An active Google identity is already linked to this account.");
+        }
+
+        var identity = new UserExternalIdentity
+        {
+            Id = "idn_" + Guid.NewGuid().ToString("N"),
+            UserId = user.Id,
+            ProviderCode = "google",
+            Issuer = subject.Issuer,
+            Subject = subject.Subject,
+            EmailAtLink = subject.Email,
+            EmailVerifiedAtLink = subject.EmailVerified,
+            LinkMethod = "authenticated_link",
+            LinkedByUserId = user.Id,
+            LinkedAt = now,
+            LastAuthenticatedAt = now,
+            LinkStatus = "Active"
+        };
+
+        await db.Set<UserExternalIdentity>().AddAsync(identity, cancellationToken);
+        await db.SaveChangesAsync(cancellationToken);
+
+        return Results.Ok(new LinkedExternalIdentityDto(
+            identity.Id,
+            identity.ProviderCode,
+            identity.EmailAtLink,
+            identity.LinkMethod,
+            identity.LinkStatus,
+            identity.LinkedAt,
+            identity.LastAuthenticatedAt));
     }
 
     private static async Task<IResult> RegisterContractor(

@@ -14,6 +14,8 @@ using BuildZync.Domain.Modules.Identity;
 using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Infrastructure.Identity;
 using BuildZync.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -1132,5 +1134,297 @@ public sealed class ContractorRegistrationIntegrationTests
         var activeRow = Assert.Single(dirAfter!.Supervisors);
         Assert.Equal("Active", activeRow.Status);
         Assert.NotNull(activeRow.UserId);
+    }
+
+    [Fact]
+    public async Task AdminMfa_WritesRedactedAuditEvents_BlocksResendOnThrottledOrConsumedChallenge_AndRejectsNonAdminGovernance()
+    {
+        using var rsa = RSA.Create(3072);
+        var otpSink = new CapturingOtpSink();
+        var dbName = "AdminMfaAudit_" + Guid.NewGuid().ToString("N");
+        await using var factory = CreateFactory(dbName, otpSink, approveSessionIssuance: true, rsa);
+        using var client = factory.CreateClient();
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+            var hasher = scope.ServiceProvider.GetRequiredService<IContractorPasswordHasher>();
+            db.Users.AddRange(
+                new User
+                {
+                    Id = "usr_admin_audit_1",
+                    FullName = "Audit Security Admin",
+                    Email = "audit.admin@buildzync.lk",
+                    Phone = "+94 77 100 9000",
+                    PasswordHash = hasher.HashPassword("AdminAuditPass123!"),
+                    AccountCategory = AccountCategories.PlatformAdmin,
+                    AccountState = AccountStates.Active,
+                    MfaEnabled = true,
+                    TokenVersion = 1,
+                    RegisteredAt = DateTimeOffset.UtcNow
+                },
+                new User
+                {
+                    Id = "usr_owner_neg_1",
+                    FullName = "NonAdmin Owner",
+                    Email = "owner.neg@buildzync.lk",
+                    Phone = "+94 77 100 9001",
+                    PasswordHash = hasher.HashPassword("OwnerNegPass123!"),
+                    AccountCategory = AccountCategories.ProjectOwner,
+                    AccountState = AccountStates.Active,
+                    TokenVersion = 1,
+                    RegisteredAt = DateTimeOffset.UtcNow
+                });
+            await db.SaveChangesAsync();
+        }
+
+        // 1. Failed password is audited without secret disclosure
+        using var badSignIn = await client.PostAsJsonAsync(
+            "/v1/auth/sign-in",
+            new ContractorSignInRequest("audit.admin@buildzync.lk", "WrongAdminPass!"));
+        Assert.Equal(HttpStatusCode.Unauthorized, badSignIn.StatusCode);
+
+        // 2. Valid credentials issue MFA challenge #1
+        using var signIn1 = await client.PostAsJsonAsync(
+            "/v1/auth/sign-in",
+            new ContractorSignInRequest("audit.admin@buildzync.lk", "AdminAuditPass123!"));
+        Assert.Equal(HttpStatusCode.OK, signIn1.StatusCode);
+        var ch1 = (await signIn1.Content.ReadFromJsonAsync<AdminMfaChallengeResponse>())!;
+        var ch1Otp = otpSink.LastCode!;
+
+        // 3. Five wrong MFA codes throttle ch1 -> resend must also reject (429) rather than resetting attempts
+        var wrongCode = ch1Otp == "000000" ? "111111" : "000000";
+        for (var i = 1; i <= 5; i++)
+        {
+            using var failMfa = await client.PostAsJsonAsync(
+                "/v1/auth/mfa/verify",
+                new ContractorVerifyOtpRequest(ChallengeId: ch1.ChallengeId, Code: wrongCode));
+            Assert.Equal(i < 5 ? HttpStatusCode.Unauthorized : HttpStatusCode.TooManyRequests, failMfa.StatusCode);
+        }
+
+        using var resendThrottled = await client.PostAsJsonAsync(
+            "/v1/auth/mfa/verify",
+            new ContractorVerifyOtpRequest(ChallengeId: ch1.ChallengeId, Action: "resend"));
+        Assert.Equal(HttpStatusCode.TooManyRequests, resendThrottled.StatusCode);
+
+        // 4. Fresh sign-in -> valid MFA verify -> resend on consumed challenge rejects
+        using var signIn2 = await client.PostAsJsonAsync(
+            "/v1/auth/sign-in",
+            new ContractorSignInRequest("audit.admin@buildzync.lk", "AdminAuditPass123!"));
+        Assert.Equal(HttpStatusCode.OK, signIn2.StatusCode);
+        var ch2 = (await signIn2.Content.ReadFromJsonAsync<AdminMfaChallengeResponse>())!;
+        var ch2Otp = otpSink.LastCode!;
+
+        using var verifyOk = await client.PostAsJsonAsync(
+            "/v1/auth/mfa/verify",
+            new ContractorVerifyOtpRequest(ChallengeId: ch2.ChallengeId, Code: ch2Otp));
+        Assert.Equal(HttpStatusCode.OK, verifyOk.StatusCode);
+        var adminSession = (await verifyOk.Content.ReadFromJsonAsync<AdminSessionContextResponse>())!;
+
+        using var resendConsumed = await client.PostAsJsonAsync(
+            "/v1/auth/mfa/verify",
+            new ContractorVerifyOtpRequest(ChallengeId: ch2.ChallengeId, Action: "resend"));
+        Assert.Equal(HttpStatusCode.Unauthorized, resendConsumed.StatusCode);
+
+        // 5. Verified Admin reads audit logs and confirms redacted MFA events without secret leakage
+        using var auditReq = new HttpRequestMessage(HttpMethod.Get, "/v1/admin/audit-logs");
+        auditReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", adminSession.AccessToken);
+        using var auditResp = await client.SendAsync(auditReq);
+        Assert.Equal(HttpStatusCode.OK, auditResp.StatusCode);
+        var auditJson = await auditResp.Content.ReadAsStringAsync();
+        Assert.Contains("AdminSignInRejected", auditJson, StringComparison.Ordinal);
+        Assert.Contains("AdminMfaChallengeIssued", auditJson, StringComparison.Ordinal);
+        Assert.Contains("AdminMfaRejected", auditJson, StringComparison.Ordinal);
+        Assert.Contains("AdminMfaResendRejected", auditJson, StringComparison.Ordinal);
+        Assert.Contains("AdminMfaVerified", auditJson, StringComparison.Ordinal);
+        Assert.DoesNotContain(ch1Otp, auditJson, StringComparison.Ordinal);
+        Assert.DoesNotContain(ch2Otp, auditJson, StringComparison.Ordinal);
+        Assert.DoesNotContain("AdminAuditPass123!", auditJson, StringComparison.Ordinal);
+
+        // 6. Owner JWT is forbidden from Admin governance audit and dashboard routes (403)
+        using var ownerSignIn = await client.PostAsJsonAsync(
+            "/v1/auth/sign-in",
+            new ContractorSignInRequest("owner.neg@buildzync.lk", "OwnerNegPass123!", "FlutterOwner"));
+        Assert.Equal(HttpStatusCode.OK, ownerSignIn.StatusCode);
+        var ownerToken = (await ownerSignIn.Content.ReadFromJsonAsync<MobileOwnerSessionResponse>())!.AccessToken;
+
+        using var ownerAuditReq = new HttpRequestMessage(HttpMethod.Get, "/v1/admin/audit-logs");
+        ownerAuditReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerToken);
+        using var ownerAuditResp = await client.SendAsync(ownerAuditReq);
+        Assert.Equal(HttpStatusCode.Forbidden, ownerAuditResp.StatusCode);
+
+        using var ownerDashReq = new HttpRequestMessage(HttpMethod.Get, "/v1/admin/dashboard");
+        ownerDashReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerToken);
+        using var ownerDashResp = await client.SendAsync(ownerDashReq);
+        Assert.Equal(HttpStatusCode.Forbidden, ownerDashResp.StatusCode);
+    }
+
+    [Fact]
+    public async Task AuthenticatedOwner_LinksGoogleIdentityExplicitly_AndRejectsDuplicateSubjectAcrossAccounts()
+    {
+        using var sessionRsa = RSA.Create(3072);
+        using var googleRsa = RSA.Create(2048);
+        var otpSink = new CapturingOtpSink();
+        var dbName = "GoogleExplicitLink_" + Guid.NewGuid().ToString("N");
+        const string ownerAudience = "flutter-owner-link-test.apps.googleusercontent.com";
+
+        await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting($"ConnectionStrings:{BuildZyncConnection.Name}", ModelOnlyConnectionString);
+            builder.UseSetting("BuildZync:GoogleOidc:Issuer", "https://accounts.google.com");
+            builder.UseSetting("BuildZync:GoogleOidc:OwnerFlutterAudience", ownerAudience);
+            builder.UseSetting("BuildZync:GoogleOidc:UseInMemoryAttemptStore", "true");
+            builder.UseEnvironment("Development");
+            builder.ConfigureLogging(logging => logging.ClearProviders());
+            builder.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<DbContextOptions<BuildZyncDbContext>>();
+                services.RemoveAll<BuildZyncDbContext>();
+                services.AddScoped(_ => new BuildZyncDbContext(
+                    new DbContextOptionsBuilder<BuildZyncDbContext>().UseInMemoryDatabase(dbName).Options));
+                services.RemoveAll<IOtpNotificationSink>();
+                services.AddSingleton<IOtpNotificationSink>(otpSink);
+                services.RemoveAll<IGoogleIdTokenAuthenticator>();
+                services.AddSingleton<IGoogleIdTokenAuthenticator>(
+                    new IdentityModelGoogleIdTokenAuthenticator(["https://accounts.google.com"], [googleRsa]));
+                var gate = new TestSessionIssuanceGate(true);
+                services.RemoveAll<ISessionIssuanceGate>();
+                services.AddSingleton<ISessionIssuanceGate>(gate);
+                var keyProvider = new StaticTestKeyProvider(sessionRsa);
+                services.RemoveAll<IBuildZyncSigningKeyProvider>();
+                services.AddSingleton<IBuildZyncSigningKeyProvider>(keyProvider);
+                services.AddBuildZyncJwtBearerAuthentication(Issuer, keyProvider);
+                services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, o => o.RequireHttpsMetadata = false);
+                services.PostConfigure<AuthenticationOptions>(o =>
+                {
+                    o.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
+                    o.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
+                });
+                services.RemoveAll<BuildZyncAccessTokenIssuer>();
+                services.AddSingleton(new BuildZyncAccessTokenIssuer(Issuer, keyProvider, gate));
+            });
+        });
+
+        using var client = factory.CreateClient();
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+            var hasher = scope.ServiceProvider.GetRequiredService<IContractorPasswordHasher>();
+            db.Users.AddRange(
+                new User
+                {
+                    Id = "usr_link_owner_1",
+                    FullName = "Owner One",
+                    Email = "owner1.link@buildzync.lk",
+                    Phone = "+94771110011",
+                    PasswordHash = hasher.HashPassword("LinkPass123!"),
+                    AccountCategory = AccountCategories.ProjectOwner,
+                    AccountState = AccountStates.Active,
+                    TokenVersion = 1,
+                    RegisteredAt = DateTimeOffset.UtcNow
+                },
+                new User
+                {
+                    Id = "usr_link_owner_2",
+                    FullName = "Owner Two",
+                    Email = "owner2.link@buildzync.lk",
+                    Phone = "+94771110022",
+                    PasswordHash = hasher.HashPassword("LinkPass123!"),
+                    AccountCategory = AccountCategories.ProjectOwner,
+                    AccountState = AccountStates.Active,
+                    TokenVersion = 1,
+                    RegisteredAt = DateTimeOffset.UtcNow
+                });
+            await db.SaveChangesAsync();
+        }
+
+        // Sign in Owner 1
+        using var signIn1 = await client.PostAsJsonAsync(
+            "/v1/auth/sign-in",
+            new ContractorSignInRequest("owner1.link@buildzync.lk", "LinkPass123!", "FlutterOwner"));
+        Assert.Equal(HttpStatusCode.OK, signIn1.StatusCode);
+        var token1 = (await signIn1.Content.ReadFromJsonAsync<MobileOwnerSessionResponse>())!.AccessToken;
+
+        // Wrong step-up password fails 401
+        using var badStepUpReq = new HttpRequestMessage(HttpMethod.Post, "/v1/me/linked-identities/google/attempts")
+        {
+            Content = JsonContent.Create(new GoogleLinkAttemptRequest("FlutterOwner", CurrentPassword: "WrongPassword"))
+        };
+        badStepUpReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token1);
+        using var badStepUpResp = await client.SendAsync(badStepUpReq);
+        Assert.Equal(HttpStatusCode.Unauthorized, badStepUpResp.StatusCode);
+
+        // Valid link attempt -> 201
+        using var attempt1Req = new HttpRequestMessage(HttpMethod.Post, "/v1/me/linked-identities/google/attempts")
+        {
+            Content = JsonContent.Create(new GoogleLinkAttemptRequest("FlutterOwner", CurrentPassword: "LinkPass123!"))
+        };
+        attempt1Req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token1);
+        using var attempt1Resp = await client.SendAsync(attempt1Req);
+        Assert.Equal(HttpStatusCode.Created, attempt1Resp.StatusCode);
+        var receipt1 = (await attempt1Resp.Content.ReadFromJsonAsync<GoogleAttemptReceipt>())!;
+
+        var now = DateTimeOffset.UtcNow;
+        var idToken1 = GoogleIdTokenFixtureSigner.CreateToken(
+            googleRsa,
+            "https://accounts.google.com",
+            ownerAudience,
+            "google-sub-shared-conflict",
+            receipt1.Nonce,
+            "owner1.gmail@gmail.com",
+            now.AddSeconds(-5),
+            now.AddMinutes(10));
+
+        using var complete1Req = new HttpRequestMessage(HttpMethod.Post, "/v1/me/linked-identities/google/complete")
+        {
+            Content = JsonContent.Create(new GoogleLinkCompleteRequest(
+                receipt1.AttemptId,
+                receipt1.State,
+                "FlutterOwner",
+                new GoogleProofDto(IdToken: idToken1)))
+        };
+        complete1Req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token1);
+        using var complete1Resp = await client.SendAsync(complete1Req);
+        Assert.Equal(HttpStatusCode.OK, complete1Resp.StatusCode);
+        var linkedDto = (await complete1Resp.Content.ReadFromJsonAsync<LinkedExternalIdentityDto>())!;
+        Assert.Equal("google", linkedDto.ProviderCode);
+        Assert.Equal("authenticated_link", linkedDto.LinkMethod);
+        Assert.Equal("Active", linkedDto.LinkStatus);
+
+        // Sign in Owner 2 and attempt to link the same Google subject -> 409 Conflict
+        using var signIn2 = await client.PostAsJsonAsync(
+            "/v1/auth/sign-in",
+            new ContractorSignInRequest("owner2.link@buildzync.lk", "LinkPass123!", "FlutterOwner"));
+        var token2 = (await signIn2.Content.ReadFromJsonAsync<MobileOwnerSessionResponse>())!.AccessToken;
+
+        using var attempt2Req = new HttpRequestMessage(HttpMethod.Post, "/v1/me/linked-identities/google/attempts")
+        {
+            Content = JsonContent.Create(new GoogleLinkAttemptRequest("FlutterOwner", CurrentPassword: "LinkPass123!"))
+        };
+        attempt2Req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token2);
+        using var attempt2Resp = await client.SendAsync(attempt2Req);
+        var receipt2 = (await attempt2Resp.Content.ReadFromJsonAsync<GoogleAttemptReceipt>())!;
+
+        var idToken2 = GoogleIdTokenFixtureSigner.CreateToken(
+            googleRsa,
+            "https://accounts.google.com",
+            ownerAudience,
+            "google-sub-shared-conflict",
+            receipt2.Nonce,
+            "owner2.gmail@gmail.com",
+            now.AddSeconds(-5),
+            now.AddMinutes(10));
+
+        using var complete2Req = new HttpRequestMessage(HttpMethod.Post, "/v1/me/linked-identities/google/complete")
+        {
+            Content = JsonContent.Create(new GoogleLinkCompleteRequest(
+                receipt2.AttemptId,
+                receipt2.State,
+                "FlutterOwner",
+                new GoogleProofDto(IdToken: idToken2)))
+        };
+        complete2Req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token2);
+        using var complete2Resp = await client.SendAsync(complete2Req);
+        Assert.Equal(HttpStatusCode.Conflict, complete2Resp.StatusCode);
     }
 }

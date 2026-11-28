@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
 using System.Text.Json;
@@ -9,6 +10,8 @@ using BuildZync.Application.Identity.Sessions;
 using BuildZync.Domain.Modules.Identity;
 using BuildZync.Infrastructure.Identity;
 using BuildZync.Infrastructure.Persistence;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.AspNetCore.TestHost;
@@ -607,5 +610,139 @@ public sealed class SignedSessionRefreshIntegrationTests
             ServerVerifiedMfaAt: now.AddMinutes(-1)));
         Assert.False(adminLimitExceeded.Success);
         Assert.Equal(SessionCreationRejection.ActiveFamilyLimitReached, adminLimitExceeded.Rejection);
+    }
+
+    [Fact]
+    public async Task Admin_mfa_session_survives_refresh_beyond_five_minutes_and_allows_second_refresh_and_audit_read()
+    {
+        using var rsa = RSA.Create(3072);
+        var keyProvider = new StaticTestKeyProvider(rsa);
+        var issuanceGate = new TestHostSessionIssuanceGate();
+        var issuer = new BuildZyncAccessTokenIssuer(Issuer, keyProvider, issuanceGate);
+        const string adminAllowedOrigin = "https://admin.example.test";
+
+        var now = DateTimeOffset.UtcNow;
+        var adminUserId = "usr_admin_refresh_test";
+        var familyId = "fam_admin_refresh_test";
+        var rawInitialRefreshToken = Convert.ToHexString(RandomNumberGenerator.GetBytes(32));
+        var dbName = "AdminMfaRefreshContinuation_" + Guid.NewGuid().ToString("N");
+
+        var seedOptions = new DbContextOptionsBuilder<BuildZyncDbContext>()
+            .UseInMemoryDatabase(dbName)
+            .Options;
+        await using (var seedDb = new BuildZyncDbContext(seedOptions))
+        {
+            seedDb.Users.Add(new User
+            {
+                Id = adminUserId,
+                FullName = "Admin Refresh Continuity",
+                Email = "admin.refresh@buildzync.test",
+                Phone = "+94771234999",
+                AccountCategory = AccountCategories.PlatformAdmin,
+                AccountState = AccountStates.Active,
+                MfaEnabled = true,
+                TokenVersion = 1,
+                RegisteredAt = now.AddDays(-10)
+            });
+            var initialCreatedAt = now.AddMinutes(-20);
+            seedDb.Set<AuthSession>().Add(new AuthSession
+            {
+                Id = "ses_admin_refresh_initial",
+                UserId = adminUserId,
+                FamilyId = familyId,
+                RefreshTokenHash = SecretDigest.Sha256Hex(rawInitialRefreshToken),
+                CreatedAt = initialCreatedAt,
+                ExpiresAt = now.AddMinutes(10),
+                FamilyExpiresAt = initialCreatedAt.AddHours(8),
+                UserTokenVersion = 1,
+                MfaVerifiedAt = initialCreatedAt.AddSeconds(-30),
+                ClientLabel = "PlatformAdminMfa"
+            });
+            await seedDb.SaveChangesAsync();
+        }
+
+        await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting($"ConnectionStrings:{BuildZyncConnection.Name}", ModelOnlyConnectionString);
+            builder.UseSetting("BuildZync:Session:AllowedOrigins:0", adminAllowedOrigin);
+            builder.UseEnvironment("Development");
+            builder.ConfigureLogging(logging => logging.ClearProviders());
+            builder.ConfigureTestServices(services =>
+            {
+                services.RemoveAll<DbContextOptions<BuildZyncDbContext>>();
+                services.RemoveAll<BuildZyncDbContext>();
+                services.AddScoped(_ => new BuildZyncDbContext(
+                    new DbContextOptionsBuilder<BuildZyncDbContext>().UseInMemoryDatabase(dbName).Options));
+                services.RemoveAll<IRefreshSessionWorkspace>();
+                services.AddScoped<IRefreshSessionWorkspace, EfRefreshSessionWorkspace>();
+                services.RemoveAll<ISessionManagementWorkspace>();
+                services.AddScoped<ISessionManagementWorkspace, EfSessionManagementWorkspace>();
+                services.RemoveAll<IActiveSessionStateResolver>();
+                services.AddScoped<IActiveSessionStateResolver, EfActiveSessionStateResolver>();
+                services.RemoveAll<ISessionIssuanceGate>();
+                services.AddSingleton<ISessionIssuanceGate>(issuanceGate);
+                services.RemoveAll<IBuildZyncSigningKeyProvider>();
+                services.AddSingleton<IBuildZyncSigningKeyProvider>(keyProvider);
+                services.AddBuildZyncJwtBearerAuthentication(Issuer, keyProvider);
+                services.PostConfigure<JwtBearerOptions>(JwtBearerDefaults.AuthenticationScheme, o => o.RequireHttpsMetadata = false);
+                services.PostConfigure<AuthenticationOptions>(o =>
+                {
+                    o.DefaultAuthenticateScheme = JwtBearerDefaults.AuthenticationScheme;
+                    o.DefaultChallengeScheme = JwtBearerDefaults.AuthenticationScheme;
+                });
+                services.RemoveAll<BuildZyncAccessTokenIssuer>();
+                services.AddSingleton(issuer);
+            });
+        });
+
+        using var client = factory.CreateClient();
+
+        using var csrfReq = new HttpRequestMessage(HttpMethod.Get, "/v1/auth/session/csrf");
+        csrfReq.Headers.TryAddWithoutValidation("Origin", adminAllowedOrigin);
+        using var csrfResp = await client.SendAsync(csrfReq);
+        Assert.Equal(HttpStatusCode.OK, csrfResp.StatusCode);
+        var csrf = (await csrfResp.Content.ReadFromJsonAsync<CsrfBootstrapResponse>())!.CsrfToken;
+
+        // 1. First Admin refresh (> 20 minutes after MFA verification)
+        using var refresh1Req = new HttpRequestMessage(HttpMethod.Post, "/v1/auth/session/refresh");
+        refresh1Req.Headers.TryAddWithoutValidation("Origin", adminAllowedOrigin);
+        refresh1Req.Headers.TryAddWithoutValidation("X-CSRF-Token", csrf);
+        refresh1Req.Headers.TryAddWithoutValidation("Cookie", $"{SessionEndpoints.AdminRefreshCookie}={rawInitialRefreshToken}; {SessionEndpoints.CsrfCookieName}={csrf}");
+        using var refresh1Resp = await client.SendAsync(refresh1Req);
+        Assert.Equal(HttpStatusCode.OK, refresh1Resp.StatusCode);
+
+        var body1 = await refresh1Resp.Content.ReadFromJsonAsync<AdminBrowserRefreshSessionResponse>();
+        Assert.NotNull(body1);
+        Assert.True(body1!.MfaVerified);
+        Assert.Equal(AccountCategories.PlatformAdmin, body1.Role);
+        var setCookie1 = Assert.Single(refresh1Resp.Headers.GetValues("Set-Cookie"), c => c.StartsWith(SessionEndpoints.AdminRefreshCookie + "=", StringComparison.Ordinal));
+        var rotatedToken1 = ExtractCookieValue(setCookie1, SessionEndpoints.AdminRefreshCookie);
+
+        // 2. Protected Admin endpoints (/v1/admin/audit-logs and /v1/admin/dashboard) accept refreshed JWT + preserved MfaVerifiedAt
+        using var auditReq = new HttpRequestMessage(HttpMethod.Get, "/v1/admin/audit-logs");
+        auditReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", body1.AccessToken);
+        using var auditResp = await client.SendAsync(auditReq);
+        Assert.Equal(HttpStatusCode.OK, auditResp.StatusCode);
+
+        using var dashReq = new HttpRequestMessage(HttpMethod.Get, "/v1/admin/dashboard");
+        dashReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", body1.AccessToken);
+        using var dashResp = await client.SendAsync(dashReq);
+        Assert.Equal(HttpStatusCode.OK, dashResp.StatusCode);
+
+        // 3. Second Admin refresh succeeds using rotated cookie
+        using var refresh2Req = new HttpRequestMessage(HttpMethod.Post, "/v1/auth/session/refresh");
+        refresh2Req.Headers.TryAddWithoutValidation("Origin", adminAllowedOrigin);
+        refresh2Req.Headers.TryAddWithoutValidation("X-CSRF-Token", csrf);
+        refresh2Req.Headers.TryAddWithoutValidation("Cookie", $"{SessionEndpoints.AdminRefreshCookie}={rotatedToken1}; {SessionEndpoints.CsrfCookieName}={csrf}");
+        using var refresh2Resp = await client.SendAsync(refresh2Req);
+        Assert.Equal(HttpStatusCode.OK, refresh2Resp.StatusCode);
+    }
+
+    private static string ExtractCookieValue(string setCookieHeader, string cookieName)
+    {
+        var prefix = cookieName + "=";
+        var segment = setCookieHeader.Split(';')[0];
+        Assert.StartsWith(prefix, segment, StringComparison.Ordinal);
+        return segment[prefix.Length..];
     }
 }

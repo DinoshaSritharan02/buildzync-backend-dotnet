@@ -16,8 +16,10 @@ using BuildZync.Domain.Modules.Administration;
 using BuildZync.Domain.Modules.Advisory;
 using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Domain.Modules.Projects;
+using BuildZync.Domain.Modules.Projects.OwnerDraft;
 using BuildZync.Domain.Modules.Tender;
 using BuildZync.Domain.Modules.Tender.PrivateInvitation;
+using BuildZync.Domain.Modules.Tender.Quotations;
 using BuildZync.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -61,7 +63,8 @@ public sealed record OwnerScopeDraftAiRequest(
     IReadOnlyList<string>? Preferences = null,
     string? TimelineNote = null,
     string? TargetBudgetSummary = null,
-    string? ClientOwnerUserId = null);
+    string? ClientOwnerUserId = null,
+    string? Locale = null);
 
 public sealed record OwnerBudgetSanityAiRequest(
     string? ProjectId = null,
@@ -162,6 +165,7 @@ public static class M2CoreEndpoints
     private static async Task<IResult> ListOwnerProjects(
         HttpContext http,
         OwnerDraftApplicationService drafts,
+        BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
         var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
@@ -171,7 +175,17 @@ public static class M2CoreEndpoints
             return ProblemResult(gate.Failure, http.TraceIdentifier);
         }
 
-        return JsonResult(StatusCodes.Status200OK, new { items = projects.Select(M2ResponseMaps.Project).ToArray() });
+        var statusFilter = http.Request.Query["status"].FirstOrDefault()?.Trim();
+        if (string.Equals(statusFilter, "DRAFT", StringComparison.OrdinalIgnoreCase))
+        {
+            var draftItems = projects
+                .Where(p => string.Equals(p.Status, OwnerDraftRules.StoredDraftStatus, StringComparison.Ordinal))
+                .Select(M2ResponseMaps.Project)
+                .ToArray();
+            return JsonResult(StatusCodes.Status200OK, new { items = draftItems });
+        }
+
+        return await OwnerWorkspaceEndpoints.BuildOwnerProjectsResultAsync(resolved.Actor!, db, statusFilter, cancellationToken);
     }
 
     private static async Task<IResult> ListProjectAttachments(
@@ -764,6 +778,7 @@ public static class M2CoreEndpoints
         string tenderId,
         HttpContext http,
         QuotationApplicationService service,
+        IQuotationStore quoteStore,
         CancellationToken cancellationToken)
     {
         var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
@@ -773,10 +788,14 @@ public static class M2CoreEndpoints
             return ProblemResult(outcome.Failure, http.TraceIdentifier);
         }
 
-        return JsonResult(StatusCodes.Status200OK, new
+        var items = new List<QuotationDetail>(outcome.History.Count);
+        foreach (var quotation in outcome.History)
         {
-            items = outcome.History.Select(q => M2ResponseMaps.Quotation(q, [])).ToArray()
-        });
+            var lines = await quoteStore.ListLinesAsync(quotation.Id, cancellationToken);
+            items.Add(M2ResponseMaps.Quotation(quotation, lines));
+        }
+
+        return JsonResult(StatusCodes.Status200OK, new { items });
     }
 
     private static async Task<IResult> EditQuotationDraft(
@@ -1034,7 +1053,7 @@ public static class M2CoreEndpoints
                 req.WorkAreas,
                 req.Preferences,
                 req.TimelineNote,
-                req.TargetBudgetSummary,
+                req.Locale,
                 req.ClientOwnerUserId),
             quota: null,
             cancellationToken);
@@ -1061,6 +1080,8 @@ public static class M2CoreEndpoints
     private static async Task<IResult> VaultIngestDocument(
         HttpContext http,
         CompanyVaultService vaultService,
+        ICompanyVaultStore vaultStore,
+        IInvitationClock clock,
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
@@ -1070,25 +1091,45 @@ public static class M2CoreEndpoints
         var (ok, req) = await ReadJsonAsync<CompanyVaultIngestRequest>(http.Request, cancellationToken);
         if (!ok || req is null) return ProblemResult("invalid-metadata", http.TraceIdentifier);
 
-        var result = await vaultService.PlanIngestionAsync(
-            resolved.Actor,
-            new VaultIngestInput(req.FileAssetId, req.DocumentTitle, req.DocType, req.MimeType, req.ClientOrganisationId),
-            cancellationToken);
-        if (!result.Succeeded || result.Plan is null)
+        var now = clock.UtcNow;
+        var invitationActor = new InvitationActor(
+            resolved.Actor.UserId,
+            resolved.Actor.Role switch
+            {
+                ActorRole.Owner => BuildZync.Domain.Modules.Identity.AccountCategories.ProjectOwner,
+                ActorRole.ContractorPm => BuildZync.Domain.Modules.Identity.AccountCategories.ContractorPm,
+                ActorRole.SiteSupervisor => BuildZync.Domain.Modules.Identity.AccountCategories.SiteSupervisor,
+                ActorRole.PlatformAdmin => BuildZync.Domain.Modules.Identity.AccountCategories.PlatformAdmin,
+                _ => "Unknown"
+            },
+            true);
+        var memberships = await vaultStore.ListMembershipsAsync(resolved.Actor.UserId, cancellationToken);
+        var activeOrgIds = PrivateInvitationRules.ActivePmOrgIds(resolved.Actor.UserId, memberships);
+        var orgEntity = activeOrgIds.Count == 1
+            ? await vaultStore.FindOrganisationAsync(activeOrgIds[0], cancellationToken)
+            : null;
+        if (!CompanyVaultRules.TryResolveOrg(
+                invitationActor,
+                memberships,
+                orgEntity is null ? [] : [orgEntity],
+                req.ClientOrganisationId,
+                DateOnly.FromDateTime(now.UtcDateTime),
+                out var resolvedOrgId,
+                out var orgFailure,
+                out var orgMessage))
         {
-            return AdvisoryOutcomeToResult(false, result.Failure, result, http.TraceIdentifier);
+            return AdvisoryOutcomeToResult(false, orgFailure, VaultIngestOutcome.Fail(orgFailure!, orgMessage!), http.TraceIdentifier);
         }
 
-        // Persist company knowledge doc inside the resolved company vault (create vault if missing for org)
-        var now = DateTimeOffset.UtcNow;
+        // Ensure an Active CompanyAiVault row exists for eligible organisations before PlanIngestionAsync runs.
         var vault = await db.Set<CompanyAiVault>()
-            .FirstOrDefaultAsync(v => v.OrgId == result.Plan.OrgId && v.Status == "Active", cancellationToken);
+            .FirstOrDefaultAsync(v => v.OrgId == resolvedOrgId && v.Status == "Active", cancellationToken);
         if (vault is null)
         {
             vault = new CompanyAiVault
             {
-                Id = result.Plan.VaultId,
-                OrgId = result.Plan.OrgId,
+                Id = "vlt_" + resolvedOrgId,
+                OrgId = resolvedOrgId!,
                 VaultName = "Company Knowledge Vault",
                 Status = "Active",
                 CreatedAt = now,
@@ -1096,6 +1137,15 @@ public static class M2CoreEndpoints
             };
             db.Set<CompanyAiVault>().Add(vault);
             await db.SaveChangesAsync(cancellationToken);
+        }
+
+        var result = await vaultService.PlanIngestionAsync(
+            resolved.Actor,
+            new VaultIngestInput(req.FileAssetId, req.DocumentTitle, req.DocType, req.MimeType, req.ClientOrganisationId),
+            cancellationToken);
+        if (!result.Succeeded || result.Plan is null)
+        {
+            return AdvisoryOutcomeToResult(false, result.Failure, result, http.TraceIdentifier);
         }
 
         var doc = new CompanyAiKnowledgeDoc
@@ -1177,6 +1227,12 @@ public static class M2CoreEndpoints
 
         if (actor.Role == ActorRole.Owner && string.Equals(project.OwnerUserId, actor.UserId, StringComparison.Ordinal))
         {
+            if (!string.Equals(quote.Status, QuotationStatuses.Submitted, StringComparison.Ordinal)
+                || quote.SubmittedAt is null)
+            {
+                return (false, null, null);
+            }
+
             var org = await db.Organisations.AsNoTracking().SingleOrDefaultAsync(o => o.Id == quote.OrgId, cancellationToken);
             return (org is not null, quote, org?.OwnerPmUserId);
         }
@@ -1333,8 +1389,12 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
+        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
+        if (resolved.Actor.Role != ActorRole.Owner) return ProblemResult("wrong-role", http.TraceIdentifier);
+
         var round = await db.Set<TenderRound>().AsNoTracking()
-            .Where(r => r.ProjectId == projectId && r.Status == "Open")
+            .Where(r => r.ProjectId == projectId && r.OwnerUserId == resolved.Actor.UserId && r.Status == "Open")
             .OrderByDescending(r => r.CreatedAt)
             .FirstOrDefaultAsync(cancellationToken);
         return round is null
@@ -1400,6 +1460,17 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
+        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
+        if (resolved.Actor.Role != ActorRole.Owner) return ProblemResult("wrong-role", http.TraceIdentifier);
+
+        var project = await db.Projects.AsNoTracking()
+            .SingleOrDefaultAsync(p => p.Id == projectId && p.OwnerUserId == resolved.Actor.UserId, cancellationToken);
+        if (project is null)
+        {
+            return ProblemResult("not-found", http.TraceIdentifier);
+        }
+
         var latestRoundId = await db.Set<TenderRound>().AsNoTracking()
             .Where(r => r.ProjectId == projectId)
             .OrderByDescending(r => r.CreatedAt)
@@ -1424,7 +1495,12 @@ public static class M2CoreEndpoints
         if (resolved.Actor.Role != ActorRole.Owner) return ProblemResult("wrong-role", http.TraceIdentifier);
 
         var quote = await db.Set<Quotation>().SingleOrDefaultAsync(q => q.Id == quotationId, cancellationToken);
-        if (quote is null) return ProblemResult("not-found", http.TraceIdentifier);
+        if (quote is null
+            || !string.Equals(quote.Status, QuotationStatuses.Submitted, StringComparison.Ordinal)
+            || quote.SubmittedAt is null)
+        {
+            return ProblemResult("not-found", http.TraceIdentifier);
+        }
 
         var project = await db.Projects.AsNoTracking().SingleOrDefaultAsync(p => p.Id == quote.ProjectId, cancellationToken);
         if (project is null || !string.Equals(project.OwnerUserId, resolved.Actor.UserId, StringComparison.Ordinal))
