@@ -17,6 +17,12 @@ public static class SyntheticDocumentFixture
     public static readonly Guid PublishedRevisionId =
         Guid.Parse("e4444444-4444-4444-8444-444444444444");
 
+    public static readonly Guid MunicipalPermitDocumentId =
+        Guid.Parse("e7777777-7777-4777-8777-777777777777");
+
+    public static readonly Guid MunicipalPermitRevisionId =
+        Guid.Parse("e8888888-8888-4888-8888-888888888888");
+
     public static readonly DateTimeOffset SeedAt =
         DateTimeOffset.Parse("2026-11-20T10:00:00Z");
 
@@ -81,6 +87,38 @@ public static class SyntheticDocumentFixture
         DocumentPublicationState.Published,
         PublishedByPmUserId: SyntheticFixtureIds.ContractorPmUserId,
         PublishedAt: SeedAt.AddHours(1),
+        AcknowledgedByOwnerAt: null,
+        SeedAt);
+
+    public static ProjectDocument MunicipalPermitDocument { get; } = new(
+        MunicipalPermitDocumentId,
+        SyntheticFixtureIds.ProjectId,
+        DocumentCategory.MunicipalPermit,
+        "CMC Building Permit",
+        "PERMIT-CMC-01",
+        "Rev-01",
+        DocumentLifecycleStatus.Current,
+        SyntheticFixtureIds.ContractorPmUserId,
+        RequiresOwnerAcknowledgement: false,
+        AcknowledgedByOwnerAt: null,
+        OwnerPublicationStatus.Internal,
+        SeedAt,
+        SeedAt);
+
+    public static DocumentRevision MunicipalPermitRevision { get; } = new(
+        MunicipalPermitRevisionId,
+        MunicipalPermitDocumentId,
+        SyntheticFixtureIds.ProjectId,
+        "Rev-01",
+        Guid.Parse("e9999999-9999-4999-8999-999999999999"),
+        "org/proj/docs/cmc-permit.pdf",
+        "application/pdf",
+        8_000,
+        SyntheticFixtureIds.ContractorPmUserId,
+        DocumentReviewState.Reviewed,
+        DocumentPublicationState.Internal,
+        PublishedByPmUserId: null,
+        PublishedAt: null,
         AcknowledgedByOwnerAt: null,
         SeedAt);
 }

@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Contracts.Modules.PlanningQuality;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.PlanningQuality.Execution;
@@ -17,42 +17,50 @@ public static class ActiveProjectTaskExecutionEndpoints
                 "/v1/contractor/projects/{projectId:guid}/tasks/{taskId:guid}/assign",
                 AssignTask)
             .WithName("AssignTask")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM assigns a task to a supervisor (exact row version).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/tasks/{taskId:guid}/unassign",
                 UnassignTask)
             .WithName("UnassignTask")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM clears task assignee when not InProgress/ReadyForInspection.");
 
         app.MapPost(
                 "/v1/supervisor/projects/{projectId:guid}/tasks/{taskId:guid}/start",
                 StartTask)
             .WithName("StartTask")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Supervisor")
             .WithSummary("Supervisor starts a NotStarted assigned task → InProgress.");
 
         app.MapPost(
                 "/v1/supervisor/projects/{projectId:guid}/tasks/{taskId:guid}/progress",
                 UpdateProgress)
             .WithName("UpdateTaskProgress")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Supervisor")
             .WithSummary("Supervisor updates completion_pct (no identical double-count).");
+
+        app.MapMethods(
+                "/v1/supervisor/projects/{projectId:guid}/tasks/{taskId:guid}",
+                ["PATCH"],
+                UpdateProgress)
+            .WithName("PatchSupervisorTaskProgress")
+            .WithTags("ActiveProject-Supervisor")
+            .WithSummary("Supervisor progress update (register synonym of /progress).");
 
         app.MapGet(
                 "/v1/projects/{projectId:guid}/milestones/{milestoneId:guid}/execution",
                 GetMilestoneExecution)
             .WithName("GetMilestoneExecution")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Read-only milestone execution state.");
 
         app.MapGet(
                 "/v1/projects/{projectId:guid}/tasks/{taskId:guid}/execution",
                 GetTaskExecution)
             .WithName("GetTaskExecution")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Read-only task execution progress vs lifecycle state.");
 
         return app;

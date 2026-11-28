@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.FieldOperations;
 using BuildZync.Contracts.Modules.FieldOperations;
 using BuildZync.Domain.Common;
@@ -16,75 +16,90 @@ public static class ActiveProjectWorkforceEndpoints
     {
         app.MapGet("/v1/contractor/workforce", ListWorkforce)
             .WithName("ListContractorWorkforce")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("List organisation workforce members (records only — no login).");
 
         app.MapGet(
                 "/v1/contractor/workforce/{memberId:guid}",
                 GetWorkforceMember)
             .WithName("GetContractorWorkforceMember")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("Get one workforce member (no wage leak on this projection).");
 
         app.MapPost("/v1/contractor/workforce", RegisterWorkforce)
             .WithName("RegisterContractorWorkforce")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM registers a workforce member record (no BuildZync account).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/workforce-allocations",
                 AllocateWorkforce)
             .WithName("AllocateWorkforceDay")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("Supervisor/PM allocates a workforce member to a project day (no login).");
 
         app.MapGet(
                 "/v1/contractor/projects/{projectId:guid}/workforce-allocations",
                 ListAllocations)
             .WithName("ListWorkforceAllocations")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM/Supervisor lists day allocations for a project (optional date filter).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/machinery-rentals",
                 RegisterMachinery)
             .WithName("RegisterMachineryRental")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM registers active-on-site plant hire for the day ledger.");
 
         app.MapGet(
                 "/v1/contractor/projects/{projectId:guid}/machinery-rentals",
                 ListMachinery)
             .WithName("ListMachineryRentals")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM lists machinery hire rows for the project (firm-private rates).");
+
+        // Register v2.3 synonym paths (same handlers as machinery-rentals).
+        app.MapPost(
+                "/v1/contractor/projects/{projectId:guid}/machinery",
+                RegisterMachinery)
+            .WithName("RegisterMachinery")
+            .WithTags("ActiveProject-Contractor")
+            .WithSummary("PM books plant hire (register synonym of machinery-rentals).");
+
+        app.MapGet(
+                "/v1/contractor/projects/{projectId:guid}/machinery",
+                ListMachinery)
+            .WithName("ListMachinery")
+            .WithTags("ActiveProject-Contractor")
+            .WithSummary("PM lists plant hire (register synonym of machinery-rentals).");
 
         app.MapGet(
                 "/v1/contractor/projects/{projectId:guid}/machinery-rentals/{rentalId:guid}",
                 GetMachinery)
             .WithName("GetMachineryRental")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM loads one machinery hire row (firm-private rates).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/machinery-rentals/{rentalId:guid}/demobilise",
                 DemobiliseMachinery)
             .WithName("DemobiliseMachineryRental")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM demobilises plant hire so same-day ledger excludes hire accrual.");
 
         app.MapPut(
                 "/v1/contractor/workforce/{memberId:guid}/labour-rate",
                 UpsertLabourRate)
             .WithName("UpsertWorkforceLabourRate")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM upserts a private daily wage (never Owner-projected).");
 
         app.MapGet(
                 "/v1/contractor/projects/{projectId:guid}/labour-cost-summary",
                 GetLabourCostSummary)
             .WithName("GetLabourCostSummary")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM day labour/machinery ledger with private wages (redacted from Owner).");
 
         return app;

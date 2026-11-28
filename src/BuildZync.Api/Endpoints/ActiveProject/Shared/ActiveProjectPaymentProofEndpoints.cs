@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.Finance;
 using BuildZync.Contracts.Modules.Finance;
 using BuildZync.Domain.Common;
@@ -19,59 +19,136 @@ public static class ActiveProjectPaymentProofEndpoints
                 "/v1/owner/projects/{projectId:guid}/claims/{claimId:guid}/bank-remittance",
                 SubmitBankRemittance)
             .WithName("SubmitBankRemittance")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Owner")
             .WithSummary("Owner submits external remittance proof (proof ≠ PM receipt).");
 
         app.MapGet(
                 "/v1/contractor/projects/{projectId:guid}/claims/{claimId:guid}/remittance",
                 ListRemittance)
             .WithName("ListClaimRemittance")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM lists remittance proofs for a claim (ObjectKeys stripped).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/claims/{claimId:guid}/verify-remittance",
                 VerifyRemittance)
             .WithName("VerifyClaimRemittance")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM attests received funds against a PendingPm remittance proof.");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/claims/{claimId:guid}/dispute-remittance",
                 DisputeRemittance)
             .WithName("DisputeClaimRemittance")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM disputes a PendingPm remittance proof (notes required; proof ≠ receipt).");
+
+        app.MapPost(
+                "/v1/contractor/projects/{projectId:guid}/claims/{claimId:guid}/dispute",
+                DisputeRemittance)
+            .WithName("DisputeClaim")
+            .WithTags("ActiveProject-Contractor")
+            .WithSummary("PM flags remittance discrepancy (register synonym of dispute-remittance).");
 
         app.MapPost(
                 "/v1/contractor/projects/{projectId:guid}/claims/{claimId:guid}/reconcile",
                 ReconcileClaim)
             .WithName("ReconcileClaimPayments")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM reconciles claim after verified receipts+allocations cover total (proof alone never reconciles).");
 
         app.MapGet(
                 "/v1/contractor/projects/{projectId:guid}/claims/{claimId:guid}/payment-allocations",
                 ListPaymentAllocations)
             .WithName("ListClaimPaymentAllocations")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM lists verified remittance allocations against a claim.");
 
         app.MapGet(
                 "/v1/contractor/projects/{projectId:guid}/payment-events",
                 ListContractorPaymentEvents)
             .WithName("ListContractorPaymentEvents")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Contractor")
             .WithSummary("PM lists project remittance proofs, allocations, and payment events.");
 
         app.MapGet(
                 "/v1/owner/projects/{projectId:guid}/payment-events",
                 ListOwnerPaymentEvents)
             .WithName("ListOwnerPaymentEvents")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Owner")
             .WithSummary("Owner lists external payment proofs and Contractor verification status.");
 
+        // Register v2.3 synonym paths (claimId required in body — no project-level invent).
+        app.MapPost(
+                "/v1/owner/projects/{projectId:guid}/payment-events/sent",
+                SubmitPaymentEventSent)
+            .WithName("SubmitPaymentEventSent")
+            .WithTags("ActiveProject-Owner")
+            .WithSummary("Owner records external payment sent (register synonym; claimId required).");
+
+        app.MapPost(
+                "/v1/contractor/projects/{projectId:guid}/payment-events/received",
+                SubmitPaymentEventReceived)
+            .WithName("SubmitPaymentEventReceived")
+            .WithTags("ActiveProject-Contractor")
+            .WithSummary("PM records bank-confirmed credit (register synonym; claimId required).");
+
         return app;
+    }
+
+    private static Task<IResult> SubmitPaymentEventSent(
+        Guid projectId,
+        PaymentEventSentRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        PaymentProofProjectionPolicy projection,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        if (request is null || request.ClaimId == Guid.Empty)
+            return Task.FromResult(BadRequest("claimId is required on payment-events/sent."));
+
+        return SubmitBankRemittance(
+            projectId,
+            request.ClaimId,
+            new BankRemittanceRequest(
+                request.PaymentRef,
+                request.PaymentMethod,
+                request.BankName,
+                request.AmountPaidMinorUnits,
+                request.PaymentDate,
+                request.SlipObjectKey),
+            httpContext,
+            actorFactory,
+            projection,
+            services,
+            cancellationToken);
+    }
+
+    private static Task<IResult> SubmitPaymentEventReceived(
+        Guid projectId,
+        PaymentEventReceivedRequest? request,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        PaymentProofProjectionPolicy projection,
+        IServiceProvider services,
+        CancellationToken cancellationToken)
+    {
+        if (request is null || request.ClaimId == Guid.Empty)
+            return Task.FromResult(BadRequest("claimId is required on payment-events/received."));
+
+        return VerifyRemittance(
+            projectId,
+            request.ClaimId,
+            new VerifyRemittanceRequest(
+                request.PaymentRecordId,
+                request.ReceivedAmountMinorUnits,
+                request.Notes),
+            httpContext,
+            actorFactory,
+            projection,
+            services,
+            cancellationToken);
     }
 
     private static async Task<IResult> SubmitBankRemittance(

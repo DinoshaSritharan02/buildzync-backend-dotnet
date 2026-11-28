@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Contracts.Modules.FieldOperations;
 using BuildZync.Contracts.Modules.PlanningQuality;
 using BuildZync.Domain.Common;
@@ -19,36 +19,36 @@ public static class ActiveProjectEvidenceEndpoints
     {
         app.MapPost("/v1/files/upload-sessions", CreateUploadSession)
             .WithName("CreateEvidenceUploadSession")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Create a private evidence upload intent (Supervisor/PM).");
 
         app.MapPost("/v1/files/{assetId:guid}/complete", CompleteUpload)
             .WithName("CompleteEvidenceUpload")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Complete a Pending upload intent; assetId is placeholder until complete returns the real id.");
 
         app.MapPost("/v1/files/upload-sessions/{intentId:guid}/retry", RetryUploadSession)
             .WithName("RetryEvidenceUploadSession")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Retry a Pending/Failed upload intent (never creates task evidence).");
 
         app.MapPost(
                 "/v1/supervisor/projects/{projectId:guid}/tasks/{taskId:guid}/complete",
                 CompleteTask)
             .WithName("CompleteSupervisorTask")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Supervisor")
             .WithSummary("Supervisor submits task evidence and moves task to ReadyForInspection.");
 
         app.MapPost(
                 "/v1/owner/projects/{projectId:guid}/milestones/{milestoneId:guid}/accept",
                 AcceptMilestone)
             .WithName("AcceptMilestone")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Owner")
             .WithSummary("Owner accepts a milestone UnderReview (exact row version).");
 
         app.MapPost("/v1/files/{assetId:guid}/download-grants", CreateDownloadGrant)
             .WithName("CreateEvidenceDownloadGrant")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Issue a short-lived authorised download grant (no public URLs / object keys).");
 
         return app;

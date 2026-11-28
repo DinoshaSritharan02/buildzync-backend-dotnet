@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.HandoverReviews;
 using BuildZync.Application.TestSupport;
 using BuildZync.Contracts.Modules.HandoverReviews;
@@ -22,14 +22,14 @@ public static class ActiveProjectCompletionEndpoints
                 "/v1/projects/{projectId:guid}/complete-readiness",
                 GetCompleteReadiness)
             .WithName("GetProjectCompleteReadiness")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Evaluate COMPLETE gates without mutating (milestone/issue/finance codes).");
 
         app.MapPost(
                 "/v1/projects/{projectId:guid}/complete",
                 CompleteProject)
             .WithName("CompleteProject")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("PM/Owner COMPLETE after Owner-accepted handover; no premature COMPLETE.");
 
         return app;

@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.Communications;
 using BuildZync.Contracts.Modules.Communications;
 using BuildZync.Domain.Common;
@@ -16,48 +16,87 @@ public static class ActiveProjectChatEndpoints
     {
         app.MapGet("/v1/projects/{projectId:guid}/chat/threads", ListThreads)
             .WithName("ListChatThreads")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("List chat threads visible to the calling role (membership required).");
 
         app.MapGet(
                 "/v1/projects/{projectId:guid}/chat/threads/{threadId:guid}",
                 GetThread)
             .WithName("GetChatThread")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Get one chat thread when the actor is a member.");
 
         app.MapPost("/v1/projects/{projectId:guid}/chat/threads", OpenThread)
             .WithName("OpenChatThread")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Open a project chat thread and join as the creating member.");
 
         app.MapPost(
                 "/v1/projects/{projectId:guid}/chat/threads/{threadId:guid}/join",
                 JoinThread)
             .WithName("JoinChatThread")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Join an existing thread when role visibility allows.");
 
         app.MapGet(
                 "/v1/projects/{projectId:guid}/chat/threads/{threadId:guid}/messages",
                 ListMessages)
             .WithName("ListChatMessages")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("List ordered append-only messages for a thread the actor can access.");
 
         app.MapPost(
                 "/v1/projects/{projectId:guid}/chat/threads/{threadId:guid}/messages",
                 PostMessage)
             .WithName("PostChatMessage")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Post an append-only message (prior rows are never mutated).");
 
         app.MapPost(
                 "/v1/projects/{projectId:guid}/chat/threads/{threadId:guid}/messages/{messageId:guid}/revisions",
                 ReviseMessage)
             .WithName("ReviseChatMessage")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Append a revision row; original message body stays immutable.");
+
+        // Register v2.3 synonym paths (same handlers as chat/threads*).
+        app.MapGet("/v1/projects/{projectId:guid}/conversations", ListThreads)
+            .WithName("ListProjectConversations")
+            .WithTags("ActiveProject-Shared")
+            .WithSummary("List project channel threads (register synonym of chat/threads).");
+
+        app.MapGet(
+                "/v1/projects/{projectId:guid}/conversations/{threadId:guid}",
+                GetThread)
+            .WithName("GetProjectConversation")
+            .WithTags("ActiveProject-Shared")
+            .WithSummary("Get one conversation thread (register synonym of chat/threads/{id}).");
+
+        app.MapPost("/v1/projects/{projectId:guid}/conversations", OpenThread)
+            .WithName("OpenProjectConversation")
+            .WithTags("ActiveProject-Shared")
+            .WithSummary("Open a project conversation (register synonym of chat/threads).");
+
+        app.MapPost(
+                "/v1/projects/{projectId:guid}/conversations/{threadId:guid}/join",
+                JoinThread)
+            .WithName("JoinProjectConversation")
+            .WithTags("ActiveProject-Shared")
+            .WithSummary("Join a conversation thread (register synonym of chat/threads/{id}/join).");
+
+        app.MapGet(
+                "/v1/projects/{projectId:guid}/conversations/{threadId:guid}/messages",
+                ListMessages)
+            .WithName("ListConversationMessages")
+            .WithTags("ActiveProject-Shared")
+            .WithSummary("Fetch conversation messages (register synonym of chat messages).");
+
+        app.MapPost(
+                "/v1/projects/{projectId:guid}/conversations/{threadId:guid}/messages",
+                PostMessage)
+            .WithName("PostConversationMessage")
+            .WithTags("ActiveProject-Shared")
+            .WithSummary("Post conversation message (register synonym of chat messages).");
 
         return app;
     }

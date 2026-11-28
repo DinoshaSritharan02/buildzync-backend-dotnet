@@ -1,4 +1,4 @@
-using BuildZync.Application.Abstractions;
+﻿using BuildZync.Application.Abstractions;
 using BuildZync.Contracts.Modules.AdminGovernance;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.AdminGovernance;
@@ -13,7 +13,7 @@ public static class ActiveProjectAnnouncementEndpoints
     {
         app.MapGet("/v1/announcements/active", ListActiveAnnouncements)
             .WithName("ListActiveAnnouncements")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithSummary("Retrieve currently active platform announcements for the caller audience.");
 
         return app;

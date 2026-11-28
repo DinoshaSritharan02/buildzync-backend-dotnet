@@ -1,16 +1,19 @@
-using BuildZync.Domain.Modules.ActiveProject;
+﻿using BuildZync.Domain.Modules.ActiveProject;
 
 namespace BuildZync.Api.Endpoints.ActiveProject;
 
 /// <summary>
 /// M0-08 Active Project API route groups. Handlers remain 501 until feature contracts freeze.
+/// Live handlers are filed under role folders (<c>Owner</c>, <c>Contractor</c>, <c>Supervisor</c>,
+/// <c>Admin</c>, <c>Shared</c>). OpenAPI tags use <c>ActiveProject-Owner|Contractor|Supervisor|Admin|Shared</c>
+/// from the route prefix so Swagger groups by actor.
 /// </summary>
 public static class ActiveProjectEndpointExtensions
 {
     public static IEndpointRouteBuilder MapActiveProjectSkeletonEndpoints(this IEndpointRouteBuilder app)
     {
         var active = app.MapGroup("/v1/active")
-            .WithTags("ActiveProject")
+            .WithTags("ActiveProject-Shared")
             .WithDescription($"Dev2 Active Project modules: {string.Join(", ", ActiveProjectModuleCatalog.ModuleNames)}");
 
         active.MapGet("/modules", () => Results.Ok(new

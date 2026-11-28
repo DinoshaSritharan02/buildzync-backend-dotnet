@@ -56,8 +56,11 @@ public class ActiveProjectDocumentEndpointTests
 
         var docs = JsonSerializer.Deserialize<List<DocumentSummaryDto>>(body, JsonOptions);
         Assert.NotNull(docs);
-        Assert.Equal(2, docs!.Count);
+        // Internal + Published + MunicipalPermit (compliance seed; still PM-visible Internal).
+        Assert.Equal(3, docs!.Count);
         Assert.Contains(docs, d => d.DocumentId == SyntheticDocumentFixture.InternalDocumentId);
+        Assert.Contains(docs, d => d.DocumentId == SyntheticDocumentFixture.PublishedDocumentId);
+        Assert.Contains(docs, d => d.DocumentId == SyntheticDocumentFixture.MunicipalPermitDocumentId);
     }
 
     [Fact]
