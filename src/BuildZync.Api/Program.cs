@@ -8,6 +8,7 @@ using BuildZync.Api.Endpoints.Tender;
 using BuildZync.Application.Identity.Sessions;
 using Microsoft.AspNetCore.Authentication;
 using BuildZync.Api.Authentication;
+using BuildZync.Api.OpenApi;
 using BuildZync.Infrastructure.Identity;
 using BuildZync.Application.DependencyInjection;
 using BuildZync.Infrastructure.DependencyInjection;
@@ -18,7 +19,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 var builder = WebApplication.CreateBuilder(args);
 
 // OpenAPI document generation
-builder.Services.AddOpenApi();
+builder.Services.AddBuildZyncOpenApi();
 
 // Use managed machine-store signing keys when configured. If neither issuer nor key set
 // is supplied, protected routes receive a fail-closed authentication scheme. Partial
@@ -157,16 +158,7 @@ await BuildZyncPlatformSeeder.SeedIfDevelopmentAsync(
 // OpenAPI + Swagger UI: Development only
 if (app.Environment.IsDevelopment())
 {
-    app.MapOpenApi();
-
-    app.UseSwaggerUI(options =>
-    {
-        options.SwaggerEndpoint(
-            "/openapi/v1.json",
-            "BuildZync API v1");
-
-        options.RoutePrefix = "swagger";
-    });
+    app.UseBuildZyncSwaggerUi();
 }
 
 // Existing endpoints
