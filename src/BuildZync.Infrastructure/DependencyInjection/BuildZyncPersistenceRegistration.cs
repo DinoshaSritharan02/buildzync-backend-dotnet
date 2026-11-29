@@ -98,11 +98,8 @@ public static class BuildZyncPersistenceRegistration
         services.AddScoped<IChatWorkspace, EfChatWorkspace>();
         services.AddScoped<IHandoverWorkspace, EfHandoverWorkspace>();
         services.AddScoped<IAdminGovernanceWorkspace, EfAdminGovernanceWorkspace>();
-<<<<<<< HEAD
-=======
         services.AddScoped<ITrilingualAiStore, EfTrilingualAiStore>();
         services.AddScoped<ITrilingualFieldAndChatAiService, TrilingualFieldAndChatAiService>();
->>>>>>> ced3ccb844e5ba92c191152b39f0490d89927d1a
         services.AddSingleton<IObjectStorageProvider, UnconfiguredObjectStorageProvider>();
         return services;
     }

@@ -819,11 +819,7 @@ public sealed class EfAgreementLifecycleService(
     public Task<ActivationConsumptionResult> TryConsumeActivationEventAsync(
         string eventId,
         CancellationToken cancellationToken = default) =>
-<<<<<<< HEAD
         ConsumeActivationEventAsync(eventId, defaultConsumer, cancellationToken);
-=======
-        ConsumeActivationEventAsync(eventId, consumer: null, cancellationToken);
->>>>>>> ced3ccb844e5ba92c191152b39f0490d89927d1a
 
     /// <summary>
     /// Validates outbox payload contract, project ACTIVE state, invokes optional downstream Dev2 consumer
