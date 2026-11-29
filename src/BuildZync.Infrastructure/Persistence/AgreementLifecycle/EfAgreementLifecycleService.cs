@@ -53,7 +53,8 @@ public sealed record ActivationConsumptionResult(
 
 public sealed class EfAgreementLifecycleService(
     BuildZyncDbContext db,
-    IActivationTransactionHook? transactionHook = null)
+    IActivationTransactionHook? transactionHook = null,
+    IActiveProjectActivationConsumer? defaultConsumer = null)
 {
     private readonly IActivationTransactionHook _hook = transactionHook ?? new NoOpActivationTransactionHook();
 
@@ -811,14 +812,14 @@ public sealed class EfAgreementLifecycleService(
             agreement,
             nextSnapshot,
             activationEvent,
-            string.Equals(project.Status, AgreementLifecyclePolicy.ActiveStatusLabel, StringComparison.Ordinal),
+            string.Equals(project.Status, AgreementLifecyclePolicy.ActiveStatusLabel, StringComparison.OrdinalIgnoreCase),
             signatures);
     }
 
     public Task<ActivationConsumptionResult> TryConsumeActivationEventAsync(
         string eventId,
         CancellationToken cancellationToken = default) =>
-        ConsumeActivationEventAsync(eventId, consumer: null, cancellationToken);
+        ConsumeActivationEventAsync(eventId, defaultConsumer, cancellationToken);
 
     /// <summary>
     /// Validates outbox payload contract, project ACTIVE state, invokes optional downstream Dev2 consumer

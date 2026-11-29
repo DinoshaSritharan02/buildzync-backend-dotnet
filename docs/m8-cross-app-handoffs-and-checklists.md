@@ -37,10 +37,10 @@ Scope: Cross-repository contract compatibility audit and concrete handoff specs 
 ## 2. Dev2 Active Project Consumer Handoff (`M3-08` / `BZSTD-57`)
 
 1. **Contract**: `BuildZync.Application.Abstractions.ProjectActivationEventContractV1` + `IActiveProjectActivationConsumer`.
-2. **Entry Point**: `EfAgreementLifecycleService.ConsumeActivationEventAsync(string eventId, IActiveProjectActivationConsumer? consumer, CancellationToken)`.
+2. **Entry Point & DI Wiring**: Register Dev2 handler as `services.AddScoped<IActiveProjectActivationConsumer, ...>()` in `BuildZyncPersistenceRegistration`; `EfAgreementLifecycleService.TryConsumeActivationEventAsync(string eventId, CancellationToken)` automatically passes the DI-registered `IActiveProjectActivationConsumer?` into `ConsumeActivationEventAsync(...)`.
 3. **Guarantees**:
    - Validates `SchemaVersion == 1` and exact match between `PayloadJson` and outbox columns (`EventId`, `ProjectId`, `AgreementId`, `AgreementVersion`, `QuotationId`, `QuotationVersion`).
-   - Verifies `Project.Status == "Active"` before invoking consumer.
+   - Verifies `Project.Status` equals `Active` (case-insensitive, supporting both `"Active"` and seeded `"ACTIVE"`) before invoking consumer.
    - Invokes `consumer.HandleProjectActivatedAsync(...)` **at most once** inside the relational transaction; if `consumer` returns `Accepted == false` or throws, transaction rolls back and `PublishedAt` stays `null`.
    - Duplicate calls for an already-consumed `EventId` return `AlreadyConsumed = true`, increment `DeliveryAttempts`, and do **not** re-invoke `consumer`.
    - Use `ProjectActivationEventContractV1.TryMapProjectGuid(projectId, out var guid)` to map `prj_<32hex>` -> `Guid`.

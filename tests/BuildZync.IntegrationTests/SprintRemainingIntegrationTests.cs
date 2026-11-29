@@ -19,6 +19,7 @@ using BuildZync.Domain.Modules.Identity;
 using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Domain.Modules.Projects;
 using BuildZync.Domain.Modules.Tender;
+using BuildZync.Domain.Modules.Tender.AgreementLifecycle;
 using BuildZync.Infrastructure.Advisory;
 using BuildZync.Infrastructure.Ai.Rag;
 using BuildZync.Infrastructure.Identity;
@@ -515,6 +516,259 @@ public sealed class SprintRemainingIntegrationTests
             FileAccessClass.SupervisorInternal,
             TimeSpan.FromMinutes(5)));
         Assert.Equal(StorageProviderStatus.Unavailable, uploadUnconfigured.Status);
+    }
+
+    [Fact]
+    public async Task Full_draft_invite_quote_select_mutual_confirm_activates_project_and_consumes_single_outbox_via_http()
+    {
+        using var rsa = RSA.Create(3072);
+        var keyPem = rsa.ExportPkcs8PrivateKeyPem();
+        const string issuer = "https://sprint-m3-e2e.buildzync.test/auth";
+        var dbName = "sprint_full_m2_m3_" + Guid.NewGuid().ToString("N");
+        var spyConsumer = new SpyActivationConsumer();
+
+        await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseEnvironment("Testing");
+            builder.UseSetting($"ConnectionStrings:{BuildZyncConnection.Name}", ModelOnlyConnection);
+            builder.UseSetting(SyntheticFixtureEnvironment.EnableConfigKey, "false");
+            builder.ConfigureTestServices(services =>
+            {
+                var efInMemoryProvider = new ServiceCollection()
+                    .AddEntityFrameworkInMemoryDatabase()
+                    .BuildServiceProvider();
+                var dbOptions = new DbContextOptionsBuilder<BuildZyncDbContext>()
+                    .UseInMemoryDatabase(dbName)
+                    .UseInternalServiceProvider(efInMemoryProvider)
+                    .ConfigureWarnings(w => w.Ignore(InMemoryEventId.TransactionIgnoredWarning))
+                    .Options;
+
+                services.RemoveAll<DbContextOptions<BuildZyncDbContext>>();
+                services.RemoveAll<BuildZyncDbContext>();
+                for (var i = services.Count - 1; i >= 0; i--)
+                {
+                    if (services[i].ServiceType.FullName?.Contains("DbContextOptionsConfiguration", StringComparison.Ordinal) == true)
+                    {
+                        services.RemoveAt(i);
+                    }
+                }
+
+                services.AddSingleton(dbOptions);
+                services.AddScoped(sp => new BuildZyncDbContext(sp.GetRequiredService<DbContextOptions<BuildZyncDbContext>>()));
+
+                var keys = new DevelopmentUserSecretsSigningKeyProvider(keyPem);
+                var gate = new DevelopmentConfiguredSessionIssuanceGate(true);
+                services.RemoveAll<IBuildZyncSigningKeyProvider>();
+                services.RemoveAll<ISessionIssuanceGate>();
+                services.RemoveAll<BuildZyncAccessTokenIssuer>();
+                services.RemoveAll<IActiveProjectActivationConsumer>();
+                services.AddSingleton<IBuildZyncSigningKeyProvider>(keys);
+                services.AddSingleton<ISessionIssuanceGate>(gate);
+                services.AddSingleton(new BuildZyncAccessTokenIssuer(issuer, keys, gate));
+                services.AddSingleton<IActiveProjectActivationConsumer>(spyConsumer);
+                services.AddBuildZyncJwtBearerAuthentication(issuer, keys);
+            });
+        });
+
+        var liveNow = DateTimeOffset.UtcNow;
+        string ownerToken;
+        string pmToken;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+            var tokenIssuer = scope.ServiceProvider.GetRequiredService<BuildZyncAccessTokenIssuer>();
+
+            db.Users.AddRange(
+                new User
+                {
+                    Id = "usr_e2e_owner",
+                    FullName = "E2E Owner",
+                    Email = "e2e_owner@buildzync.test",
+                    Phone = "+94771110001",
+                    AccountCategory = AccountCategories.ProjectOwner,
+                    AccountState = AccountStates.Active,
+                    RegisteredAt = liveNow,
+                    TokenVersion = 1
+                },
+                new User
+                {
+                    Id = "usr_e2e_pm",
+                    FullName = "E2E PM",
+                    Email = "e2e_pm@buildzync.test",
+                    Phone = "+94771110002",
+                    AccountCategory = AccountCategories.ContractorPm,
+                    AccountState = AccountStates.Active,
+                    OrganisationId = "org_e2e_a",
+                    RegisteredAt = liveNow,
+                    TokenVersion = 1
+                });
+            db.Organisations.Add(new Organisation
+            {
+                Id = "org_e2e_a",
+                OwnerPmUserId = "usr_e2e_pm",
+                LegalName = "E2E Builders Pvt Ltd",
+                TradingName = "E2E Builders",
+                BusinessRegNo = "BRN-E2E-1",
+                CidaGrade = "C2",
+                LocationSummary = "Colombo",
+                HeadOfficeAddress = "Colombo 05",
+                ServiceCategories = ["Residential"],
+                ServiceDistricts = ["Colombo"],
+                VerificationState = "Verified",
+                CreatedAt = liveNow
+            });
+            db.Set<OrganisationMembership>().Add(new OrganisationMembership
+            {
+                Id = "mem_e2e_pm",
+                OrgId = "org_e2e_a",
+                UserId = "usr_e2e_pm",
+                MembershipRole = AccountCategories.ContractorPm,
+                Status = "Active",
+                JoinedAt = liveNow,
+                CreatedAt = liveNow
+            });
+            db.Set<AuthSession>().AddRange(
+                new AuthSession
+                {
+                    Id = "ses_e2e_owner",
+                    UserId = "usr_e2e_owner",
+                    FamilyId = "fam_e2e_owner",
+                    RefreshTokenHash = "hash_e2e_owner",
+                    UserTokenVersion = 1,
+                    CreatedAt = liveNow,
+                    ExpiresAt = liveNow.AddHours(2),
+                    FamilyExpiresAt = liveNow.AddDays(7)
+                },
+                new AuthSession
+                {
+                    Id = "ses_e2e_pm",
+                    UserId = "usr_e2e_pm",
+                    FamilyId = "fam_e2e_pm",
+                    RefreshTokenHash = "hash_e2e_pm",
+                    UserTokenVersion = 1,
+                    CreatedAt = liveNow,
+                    ExpiresAt = liveNow.AddHours(2),
+                    FamilyExpiresAt = liveNow.AddDays(7)
+                });
+            await db.SaveChangesAsync();
+
+            ownerToken = tokenIssuer.Issue(new TrustedSessionIdentity("usr_e2e_owner", AccountCategories.ProjectOwner, AccountStates.Active, "fam_e2e_owner", false), liveNow).Value;
+            pmToken = tokenIssuer.Issue(new TrustedSessionIdentity("usr_e2e_pm", AccountCategories.ContractorPm, AccountStates.Active, "fam_e2e_pm", false), liveNow).Value;
+        }
+
+        using var client = factory.CreateClient();
+
+        // 1. Draft
+        using var draftReq = new HttpRequestMessage(HttpMethod.Post, "/v1/owner/projects")
+        {
+            Content = JsonContent.Create(new { title = "Continuous E2E Villa", district = "Colombo", location = "Nawala", projectType = "Residential" })
+        };
+        draftReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerToken);
+        var draftResp = await client.SendAsync(draftReq);
+        Assert.Equal(HttpStatusCode.Created, draftResp.StatusCode);
+        var draftJson = await draftResp.Content.ReadFromJsonAsync<JsonElement>();
+        var projectId = draftJson.GetProperty("projectId").GetString()!;
+
+        // 2. Invite (DirectQuotation)
+        using var inviteReq = new HttpRequestMessage(HttpMethod.Post, $"/v1/owner/projects/{projectId}/tenders")
+        {
+            Content = JsonContent.Create(new
+            {
+                mode = "DirectQuotation",
+                contractorOrgIds = new[] { "org_e2e_a" },
+                submissionDeadline = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(14)).ToString("yyyy-MM-dd")
+            })
+        };
+        inviteReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerToken);
+        var inviteResp = await client.SendAsync(inviteReq);
+        Assert.Equal(HttpStatusCode.Created, inviteResp.StatusCode);
+        var inviteJson = await inviteResp.Content.ReadFromJsonAsync<JsonElement>();
+        var tenderRoundId = inviteJson.GetProperty("tenderRoundId").GetString()!;
+        var invitationId = inviteJson.GetProperty("invitations")[0].GetProperty("invitationId").GetString()!;
+
+        // 3. Contractor Accept + Create Quote + Submit
+        using var acceptReq = new HttpRequestMessage(HttpMethod.Post, $"/v1/contractor/tenders/{invitationId}/accept");
+        acceptReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", pmToken);
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(acceptReq)).StatusCode);
+
+        using var quoteReq = new HttpRequestMessage(HttpMethod.Post, $"/v1/contractor/tenders/{invitationId}/quotes")
+        {
+            Content = JsonContent.Create(new
+            {
+                proposedDurationMonths = 10,
+                paymentTermsText = "Milestone 25/35/25/15",
+                validityDays = 60,
+                proposedStartDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(21)).ToString("yyyy-MM-dd"),
+                estimatedCompletionDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(321)).ToString("yyyy-MM-dd"),
+                boqLines = new object[]
+                {
+                    new { itemCode = "01", description = "Excavation", unit = "m3", quantity = "10", rateMinorUnits = "150000", amountMinorUnits = "1500000", isOptional = false, sortOrder = 1 }
+                }
+            })
+        };
+        quoteReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", pmToken);
+        var quoteResp = await client.SendAsync(quoteReq);
+        Assert.Equal(HttpStatusCode.Created, quoteResp.StatusCode);
+        var quoteJson = await quoteResp.Content.ReadFromJsonAsync<JsonElement>();
+        var quotationId = quoteJson.GetProperty("quotationId").GetString()!;
+        var quoteEtag = quoteResp.Headers.ETag!.Tag;
+
+        using var submitReq = new HttpRequestMessage(HttpMethod.Post, $"/v1/contractor/quotations/{quotationId}/submit");
+        submitReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", pmToken);
+        submitReq.Headers.TryAddWithoutValidation("If-Match", quoteEtag);
+        Assert.Equal(HttpStatusCode.OK, (await client.SendAsync(submitReq)).StatusCode);
+
+        // 4. Select exact version -> pre-active agreement v1
+        using var selectReq = new HttpRequestMessage(HttpMethod.Post, $"/v1/owner/projects/{projectId}/tenders/{tenderRoundId}/quotes/{quotationId}/select")
+        {
+            Content = JsonContent.Create(new { quotationVersion = 1, agreedContractSumMinorUnits = 1_500_000L })
+        };
+        selectReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerToken);
+        var selectResp = await client.SendAsync(selectReq);
+        Assert.Equal(HttpStatusCode.Created, selectResp.StatusCode);
+        var agrJson = await selectResp.Content.ReadFromJsonAsync<JsonElement>();
+        var agreementId = agrJson.GetProperty("agreementId").GetString()!;
+        var fingerprint = agrJson.GetProperty("fingerprint").GetString()!;
+        Assert.False(agrJson.GetProperty("isProjectActivated").GetBoolean());
+
+        // 5. Mutual confirmation (Contractor + Owner) -> Active + 1 Outbox event
+        using var pmSignReq = new HttpRequestMessage(HttpMethod.Post, $"/v1/contractor/agreements/{agreementId}/sign")
+        {
+            Content = JsonContent.Create(new { expectedVersion = 1, expectedFingerprint = fingerprint })
+        };
+        pmSignReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", pmToken);
+        var pmSignResp = await client.SendAsync(pmSignReq);
+        Assert.Equal(HttpStatusCode.OK, pmSignResp.StatusCode);
+        Assert.False((await pmSignResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("isProjectActivated").GetBoolean());
+
+        using var ownerSignReq = new HttpRequestMessage(HttpMethod.Post, $"/v1/owner/agreements/{agreementId}/sign")
+        {
+            Content = JsonContent.Create(new { expectedVersion = 1, expectedFingerprint = fingerprint })
+        };
+        ownerSignReq.Headers.Authorization = new AuthenticationHeaderValue("Bearer", ownerToken);
+        var ownerSignResp = await client.SendAsync(ownerSignReq);
+        Assert.Equal(HttpStatusCode.OK, ownerSignResp.StatusCode);
+        var activeJson = await ownerSignResp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(activeJson.GetProperty("isProjectActivated").GetBoolean());
+        var outboxEventId = activeJson.GetProperty("activationEvent").GetProperty("eventId").GetString()!;
+
+        // Verify persisted state + DI-resolved IActiveProjectActivationConsumer consumption & idempotent repeat
+        using var verifyScope = factory.Services.CreateScope();
+        var verifyDb = verifyScope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+        var project = await verifyDb.Projects.AsNoTracking().SingleAsync(p => p.Id == projectId);
+        Assert.Equal(AgreementLifecyclePolicy.ActiveStatusLabel, project.Status);
+        Assert.Equal("org_e2e_a", project.AwardedContractorOrgId);
+
+        var outboxRows = await verifyDb.Set<ProjectActivationOutboxEvent>().AsNoTracking().Where(e => e.ProjectId == projectId).ToListAsync();
+        Assert.Single(outboxRows);
+        Assert.DoesNotContain("boqLines", outboxRows[0].PayloadJson, StringComparison.Ordinal);
+
+        var lifecycle = verifyScope.ServiceProvider.GetRequiredService<EfAgreementLifecycleService>();
+        var c1 = await lifecycle.TryConsumeActivationEventAsync(outboxEventId);
+        var c2 = await lifecycle.TryConsumeActivationEventAsync(outboxEventId);
+        Assert.True(c1.Accepted && !c1.AlreadyConsumed);
+        Assert.True(c2.Accepted && c2.AlreadyConsumed);
+        Assert.Equal(1, spyConsumer.Calls);
     }
 
     private static WebApplicationFactory<Program> CreateHost(string environment, bool enableSynthetic) =>
