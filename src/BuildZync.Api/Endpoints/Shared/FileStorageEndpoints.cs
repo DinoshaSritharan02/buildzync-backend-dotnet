@@ -47,7 +47,8 @@ public static partial class FileStorageEndpoints
         "ContractorPrivate",
         "OwnerShared",
         "ProjectPrivate",
-        "VerificationEvidence"
+        "VerificationEvidence",
+        "ProfileAvatar"
     };
 
     private static readonly string PlaceholderSha256 = new('0', 64);
@@ -424,6 +425,11 @@ public static partial class FileStorageEndpoints
         BuildZyncDbContext db,
         CancellationToken ct)
     {
+        if (string.Equals(asset.AccessClass, "ProfileAvatar", StringComparison.Ordinal)
+            && string.Equals(asset.UploadedByUserId, actor.UserId, StringComparison.Ordinal))
+        {
+            return actor.Role != ActorRole.PlatformAdmin || actor.MfaVerified;
+        }
         if (actor.Role == ActorRole.PlatformAdmin)
         {
             return actor.MfaVerified && (asset.AccessClass is "VerificationEvidence" or "AdminReview"

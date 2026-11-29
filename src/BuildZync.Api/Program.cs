@@ -7,10 +7,14 @@ using BuildZync.Api.Endpoints.AiServices;
 using BuildZync.Api.Endpoints.Identity;
 using BuildZync.Api.Endpoints.Owner.Workspace;
 using BuildZync.Api.Endpoints.Shared;
+using BuildZync.Api.Endpoints.Shared.Ai;
 using BuildZync.Api.Endpoints.Tender;
+using BuildZync.Application.Features.AiServices;
+using BuildZync.Infrastructure.Ai.Providers;
 using BuildZync.Application.Identity.Sessions;
 using Microsoft.AspNetCore.Authentication;
 using BuildZync.Api.Authentication;
+using BuildZync.Api.OpenApi;
 using BuildZync.Infrastructure.Identity;
 using BuildZync.Application.DependencyInjection;
 using BuildZync.Infrastructure.DependencyInjection;
@@ -111,6 +115,8 @@ builder.Services.AddCors(options => options.AddPolicy("BuildZyncSessionBrowser",
 // BuildZync application, object storage (Cloudflare R2 presigned / local dev fallback), and database
 builder.Services.AddBuildZyncApplication();
 builder.Services.AddBuildZyncObjectStorage(builder.Configuration);
+builder.Services.Configure<GeminiOptions>(builder.Configuration.GetSection(GeminiOptions.SectionName));
+builder.Services.AddHttpClient<IGeminiApiClient, GeminiApiClient>();
 
 builder.Services.AddGoogleOidcAuthentication(
     builder.Configuration,
@@ -161,17 +167,7 @@ await BuildZyncPlatformSeeder.SeedIfDevelopmentAsync(
 // OpenAPI + Swagger UI: Development only
 if (app.Environment.IsDevelopment())
 {
-    app.MapOpenApi();
-
-    app.UseSwaggerUI(options =>
-    {
-        options.SwaggerEndpoint(
-            "/openapi/v1.json",
-            "BuildZync API v1");
-
-        options.RoutePrefix = "swagger";
-        options.EnablePersistAuthorization();
-    });
+    app.UseBuildZyncSwaggerUi();
 }
 
 // Infrastructure, Object Storage & Health
@@ -256,6 +252,7 @@ app.MapActiveProjectEvidenceEndpoints();
 app.MapActiveProjectChatEndpoints();
 app.MapActiveProjectAnnouncementEndpoints();
 app.MapActiveProjectCompletionEndpoints();
+app.MapTrilingualAiEndpoints();
 
 if (!app.Environment.IsDevelopment())
 {

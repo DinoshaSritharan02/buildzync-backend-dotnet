@@ -178,7 +178,8 @@ public sealed record ContractorAuthUserDto(
     string? PhoneNumber = null,
     string? District = null,
     string PreferredLanguage = "en",
-    string? UserCategory = null);
+    string? UserCategory = null,
+    string? AvatarUrl = null);
 
 public sealed record ContractorAuthSessionDto(
     string AccessToken,
