@@ -5,11 +5,26 @@ on:
   push:
     branches:
       - dev1
+      - new-dev01
       - develop
 
 jobs:
   build-and-test:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_DB: buildzync_ci_clean
+          POSTGRES_USER: buildzync_ci
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U buildzync_ci -d buildzync_ci_clean"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
@@ -19,8 +34,20 @@ jobs:
         run: dotnet restore BuildZync.sln
       - name: Build
         run: dotnet build BuildZync.sln --no-restore
+      - name: Install EF Core CLI
+        run: dotnet tool install --global dotnet-ef --version 10.0.3
+      - name: Verify no pending EF model changes
+        env:
+          ConnectionStrings__BuildZyncDb: "Host=127.0.0.1;Port=5432;Database=buildzync_ci_clean;Username=buildzync_ci"
+        run: dotnet ef migrations has-pending-model-changes --no-build --project src/BuildZync.Infrastructure --startup-project src/BuildZync.Api
+      - name: Apply ordered EF migrations to clean CI PostgreSQL and verify idempotent repeat
+        env:
+          ConnectionStrings__BuildZyncDb: "Host=127.0.0.1;Port=5432;Database=buildzync_ci_clean;Username=buildzync_ci"
+        run: |
+          dotnet ef database update --no-build --project src/BuildZync.Infrastructure --startup-project src/BuildZync.Api
+          dotnet ef database update --no-build --project src/BuildZync.Infrastructure --startup-project src/BuildZync.Api
       - name: Test
         run: dotnet test BuildZync.sln --no-build
 
-# This workflow does not connect to buildzync_dev, buildzync_migration_test, or buildzync_m0_fresh_test.
-# Architecture, health, and migration-governance tests use an in-process model connection only.
+# This workflow uses only its ephemeral CI postgres:18 container (buildzync_ci_clean).
+# It never connects to buildzync_dev, buildzync_migration_test, or buildzync_m0_fresh_test.

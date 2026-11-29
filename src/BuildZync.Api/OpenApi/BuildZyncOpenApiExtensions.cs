@@ -31,11 +31,13 @@ public static class BuildZyncOpenApiExtensions
         ("Contractor Operations & Staff", "PostgreSQL-backed Contractor PM dashboard, clients, staff/supervisors, project finance, variations, and reports."),
         ("Site Supervisor", "PostgreSQL-backed Site Supervisor field operations, workers, attendance, and daily reports."),
         ("Admin Portal (PostgreSQL)", "PostgreSQL-backed Platform Admin user/project directory, verification review, templates, policies, categories, and audit endpoints."),
-        ("ActiveProject-Owner", "Dev2 synthetic-fixture Owner active project routes (requires BuildZync:EnableSyntheticFixtures=true + X-BuildZync-UserId)."),
-        ("ActiveProject-Contractor", "Dev2 synthetic-fixture Contractor PM active project routes (requires BuildZync:EnableSyntheticFixtures=true + X-BuildZync-UserId)."),
-        ("ActiveProject-Supervisor", "Dev2 synthetic-fixture Site Supervisor active project routes (requires BuildZync:EnableSyntheticFixtures=true + X-BuildZync-UserId)."),
+        ("Shared - File Storage", "Presigned uploads, upload completion, download grants, and development local file storage endpoints."),
+        ("Shared - Active Project Workspace", "Shared PostgreSQL-backed Active Project endpoints (/v1/projects/{projectId}/* and /v1/announcements/active)."),
+        ("ActiveProject-Owner", "Owner active project routes and synthetic-fixture routes."),
+        ("ActiveProject-Contractor", "Contractor PM active project routes and synthetic-fixture routes."),
+        ("ActiveProject-Supervisor", "Site Supervisor active project routes and synthetic-fixture routes."),
         ("ActiveProject-Shared", "Dev2 Active Project M0 skeletons (/v1/active/*) and shared synthetic-fixture routes."),
-        ("AdminGovernance", "Dev2 synthetic-fixture Admin governance routes and /v1/admin/modules skeleton.")
+        ("AdminGovernance", "Admin governance skeleton routes (/v1/admin/modules).")
     ];
 
     public static IServiceCollection AddBuildZyncOpenApi(this IServiceCollection services)
@@ -79,6 +81,8 @@ public static class BuildZyncOpenApiExtensions
 
             options.AddOperationTransformer((operation, context, _) =>
             {
+                UnwrapNullableRequestBodySchema(operation);
+
                 var method = (context.Description.HttpMethod ?? "GET").ToUpperInvariant();
                 var rawPath = "/" + (context.Description.RelativePath ?? string.Empty).TrimStart('/');
                 var path = NormalizePath(rawPath);
@@ -95,7 +99,14 @@ public static class BuildZyncOpenApiExtensions
                     t.StartsWith("ActiveProject-", StringComparison.Ordinal) ||
                     string.Equals(t, "AdminGovernance", StringComparison.Ordinal));
 
-                if (!isDev2SyntheticTag)
+                if (path.Equals("/v1/admin/modules", StringComparison.OrdinalIgnoreCase))
+                {
+                    operation.Tags = new HashSet<OpenApiTagReference>
+                    {
+                        new("AdminGovernance", context.Document)
+                    };
+                }
+                else if (!isDev2SyntheticTag)
                 {
                     var functionalTag = ResolveFunctionalTag(path);
                     operation.Tags = new HashSet<OpenApiTagReference>
@@ -248,6 +259,17 @@ public static class BuildZyncOpenApiExtensions
             return "Admin Portal (PostgreSQL)";
         }
 
+        if (path.StartsWith("/v1/files/", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Shared - File Storage";
+        }
+
+        if (path.StartsWith("/v1/projects/", StringComparison.OrdinalIgnoreCase) ||
+            path.Equals("/v1/announcements/active", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Shared - Active Project Workspace";
+        }
+
         return "Platform Health";
     }
 
@@ -284,7 +306,8 @@ public static class BuildZyncOpenApiExtensions
                 AllowedRoles: activeRole);
         }
 
-        if (existingTagNames.Contains("AdminGovernance"))
+        if (existingTagNames.Contains("AdminGovernance") ||
+            path.Equals("/v1/admin/modules", StringComparison.OrdinalIgnoreCase))
         {
             if (path.Equals("/v1/admin/modules", StringComparison.OrdinalIgnoreCase))
             {
@@ -434,18 +457,35 @@ public static class BuildZyncOpenApiExtensions
                 : "**Authentication:** Public (no token required)");
         sb.AppendLine($"**Allowed Roles:** {authInfo.AllowedRoles}");
 
-        if (method == "GET" && path.Equals("/v1/admin/audit-logs", StringComparison.OrdinalIgnoreCase))
+        return sb.ToString().Trim();
+    }
+
+    private static void UnwrapNullableRequestBodySchema(OpenApiOperation operation)
+    {
+        if (operation.RequestBody?.Content is null)
         {
-            sb.AppendLine();
-            sb.AppendLine("> **Route Conflict Note:** `GET /v1/admin/audit-logs` is currently mapped in both `AdminVerificationAndAuditEndpoints` and `AdminGovernanceOperationalEndpoints`, which causes `AmbiguousMatchException` at runtime until resolved by Dev1/Dev2.");
-        }
-        else if (method == "GET" && path.Equals("/v1/owner/projects", StringComparison.OrdinalIgnoreCase))
-        {
-            sb.AppendLine();
-            sb.AppendLine("> **Route Overlap Note:** `GET /v1/owner/projects` is mapped in both `M2CoreEndpoints` and `OwnerWorkspaceEndpoints`.");
+            return;
         }
 
-        return sb.ToString().Trim();
+        foreach (var mediaType in operation.RequestBody.Content.Values)
+        {
+            if (mediaType.Schema is not OpenApiSchema schema || schema.OneOf is not { Count: 2 } oneOf)
+            {
+                continue;
+            }
+
+            // Minimal APIs with nullable body parameters (T? request) emit oneOf: [null, $ref],
+            // causing Swagger UI to render `null` instead of the DTO example JSON.
+            var hasNullBranch = oneOf.Any(static branch =>
+                branch is OpenApiSchema candidate && candidate.Type == JsonSchemaType.Null);
+            var nonNullBranch = oneOf.FirstOrDefault(static branch =>
+                branch is not OpenApiSchema candidate || candidate.Type != JsonSchemaType.Null);
+
+            if (hasNullBranch && nonNullBranch is not null)
+            {
+                mediaType.Schema = nonNullBranch;
+            }
+        }
     }
 
     private static string BuildSummary(string method, string path, string? endpointName)

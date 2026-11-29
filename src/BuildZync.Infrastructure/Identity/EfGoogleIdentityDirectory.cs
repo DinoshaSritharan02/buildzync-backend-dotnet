@@ -56,9 +56,15 @@ public sealed class EfGoogleIdentityDirectory : IGoogleIdentityDirectory
 
     public bool EmailIsUsedByUnlinkedAccount(string email, string issuer, string subject)
     {
+        var normalized = (email ?? string.Empty).Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            return false;
+        }
+
         var existingUser = _dbContext.Users
             .AsNoTracking()
-            .FirstOrDefault(u => u.Email == email);
+            .FirstOrDefault(u => u.Email.ToLower() == normalized);
 
         if (existingUser is null)
         {
