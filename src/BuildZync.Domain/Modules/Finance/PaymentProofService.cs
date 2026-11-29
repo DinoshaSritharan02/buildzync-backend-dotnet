@@ -306,6 +306,17 @@ public static class PaymentProofService
                 scope.Error!.Code, scope.Error.Message);
         }
 
+        if (claim.Status is not (
+            ClaimStatus.Approved or
+            ClaimStatus.Sent or
+            ClaimStatus.PartiallyPaid or
+            ClaimStatus.PartiallyReconciled) || claim.TotalClaimedMinorUnits <= 0)
+        {
+            return FinanceResult<(MilestoneClaim, ExternalPaymentEvent, IReadOnlyList<ExternalPaymentRecord>)>.Fail(
+                FinanceErrorCode.InvalidState,
+                "Only an Owner-approved claim with a positive total amount can be reconciled.");
+        }
+
         if (proofsForClaim.Any(p => p.PmVerificationStatus == PmVerificationStatus.PendingPm))
         {
             return FinanceResult<(MilestoneClaim, ExternalPaymentEvent, IReadOnlyList<ExternalPaymentRecord>)>.Fail(

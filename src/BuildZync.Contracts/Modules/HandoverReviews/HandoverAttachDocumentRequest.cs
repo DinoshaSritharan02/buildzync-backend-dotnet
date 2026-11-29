@@ -5,4 +5,5 @@ public sealed record HandoverAttachDocumentRequest(
     string DocumentRole,
     string ObjectKey,
     string MimeType,
-    long SizeBytes);
+    long SizeBytes,
+    Guid? FileAssetId = null);

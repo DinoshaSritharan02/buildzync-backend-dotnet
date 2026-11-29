@@ -39,11 +39,19 @@ public sealed record ReturnAgreementRequest(
     string Reason,
     long? ExpectedRowVersion = null);
 
+public sealed record AwardQuoteRequest(
+    string QuotationId,
+    int? QuotationVersion = null);
+
+public sealed record OwnerAmendmentRequest(
+    string? AmendmentReason = null,
+    string? Reason = null);
+
 public sealed record AnalyseBoqRiskRequest(string? UntrustedText = null);
 
 public sealed record CompareQuotationsAiRequest(IReadOnlyList<string>? QuotationVersionIds = null);
 
-public sealed record ExplainAgreementRequest(int ExpectedVersion);
+public sealed record ExplainAgreementRequest(int? ExpectedVersion = null, string? Locale = null);
 
 public static class AgreementLifecycleEndpoints
 {
@@ -54,21 +62,61 @@ public static class AgreementLifecycleEndpoints
         ArgumentNullException.ThrowIfNull(endpoints);
 
         endpoints.MapPost("/v1/owner/projects/{projectId}/tenders/{tenderId}/quotes/{quotationId}/select", SelectQuotation)
+            .WithTags("Owner - Tender & Agreements")
             .RequireAuthorization();
         endpoints.MapPost("/v1/owner/projects/{projectId}/tenders/{tenderId}/quotes/{quotationId}/award", SelectQuotation)
+            .WithTags("Owner - Tender & Agreements")
+            .RequireAuthorization();
+        endpoints.MapPost("/v1/owner/projects/{projectId}/award-quote", AwardQuote)
+            .WithTags("Owner - Tender & Agreements")
             .RequireAuthorization();
 
-        endpoints.MapGet("/v1/agreements/{agreementId}", ReadAgreement).RequireAuthorization();
-        endpoints.MapPost("/v1/owner/agreements/{agreementId}/revise", ReviseAgreement).RequireAuthorization();
-        endpoints.MapPost("/v1/contractor/agreements/{agreementId}/return", ReturnAgreement).RequireAuthorization();
-        endpoints.MapPost("/v1/owner/agreements/{agreementId}/sign", ConfirmOwnerAgreement).RequireAuthorization();
-        endpoints.MapPost("/v1/contractor/agreements/{agreementId}/sign", ConfirmContractorAgreement).RequireAuthorization();
+        endpoints.MapGet("/v1/owner/projects/{projectId}/agreement", ReadOwnerAgreementByProject)
+            .WithTags("Owner - Tender & Agreements")
+            .RequireAuthorization();
+        endpoints.MapGet("/v1/contractor/tenders/{tenderId}/agreement", ReadContractorAgreementByTender)
+            .WithTags("Contractor - Tender & Agreements")
+            .RequireAuthorization()
+            .RequireCors("BuildZyncSessionBrowser");
+        endpoints.MapGet("/v1/agreements/{agreementId}", ReadAgreement)
+            .WithTags("Shared - Tender & Public")
+            .RequireAuthorization()
+            .RequireCors("BuildZyncSessionBrowser");
+        endpoints.MapPost("/v1/owner/agreements/{agreementId}/revise", ReviseAgreement)
+            .WithTags("Owner - Tender & Agreements")
+            .RequireAuthorization();
+        endpoints.MapPost("/v1/owner/agreements/{agreementId}/amendment-request", RequestOwnerAmendment)
+            .WithTags("Owner - Tender & Agreements")
+            .RequireAuthorization();
+        endpoints.MapPost("/v1/contractor/agreements/{agreementId}/return", ReturnAgreement)
+            .WithTags("Contractor - Tender & Agreements")
+            .RequireAuthorization()
+            .RequireCors("BuildZyncSessionBrowser");
+        endpoints.MapPost("/v1/owner/agreements/{agreementId}/sign", ConfirmOwnerAgreement)
+            .WithTags("Owner - Tender & Agreements")
+            .RequireAuthorization();
+        endpoints.MapPost("/v1/contractor/agreements/{agreementId}/sign", ConfirmContractorAgreement)
+            .WithTags("Contractor - Tender & Agreements")
+            .RequireAuthorization()
+            .RequireCors("BuildZyncSessionBrowser");
+        endpoints.MapPost("/v1/agreements/{agreementId}/activate", ActivateAgreement)
+            .WithTags("Shared - Tender & Public")
+            .RequireAuthorization()
+            .RequireCors("BuildZyncSessionBrowser");
 
         // M3-06 Advisory AI (04 Quotation Comparison, 05 BOQ Risk, 06 Agreement Explanation)
-        endpoints.MapPost("/v1/owner/projects/{projectId}/ai/compare-quotations", CompareQuotationsAi).RequireAuthorization();
-        endpoints.MapPost("/v1/owner/quotations/{quotationId}/ai/boq-risks", AnalyseBoqRisksAi).RequireAuthorization();
-        endpoints.MapPost("/v1/agreements/{agreementId}/ai/explain", ExplainAgreementAi).RequireAuthorization();
-        endpoints.MapPost("/v1/owner/agreements/{agreementId}/ai/explain", ExplainAgreementAi).RequireAuthorization();
+        endpoints.MapPost("/v1/owner/projects/{projectId}/ai/compare-quotations", CompareQuotationsAi)
+            .WithTags("Owner - Advisory")
+            .RequireAuthorization();
+        endpoints.MapPost("/v1/owner/quotations/{quotationId}/ai/boq-risks", AnalyseBoqRisksAi)
+            .WithTags("Owner - Advisory")
+            .RequireAuthorization();
+        endpoints.MapPost("/v1/agreements/{agreementId}/ai/explain", ExplainAgreementAi)
+            .WithTags("Shared - Tender & Public")
+            .RequireAuthorization();
+        endpoints.MapPost("/v1/owner/agreements/{agreementId}/ai/explain", ExplainAgreementAi)
+            .WithTags("Owner - Advisory")
+            .RequireAuthorization();
 
         return endpoints;
     }
@@ -79,6 +127,7 @@ public static class AgreementLifecycleEndpoints
         string quotationId,
         HttpContext http,
         EfAgreementLifecycleService service,
+        BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
         var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
@@ -102,24 +151,119 @@ public static class AgreementLifecycleEndpoints
             http.TraceIdentifier,
             cancellationToken);
 
-        return MapOutcome(outcome, http.TraceIdentifier, createdStatus: StatusCodes.Status201Created);
+        return await MapOutcomeAsync(outcome, db, http.TraceIdentifier, cancellationToken, createdStatus: StatusCodes.Status201Created);
+    }
+
+    private static async Task<IResult> AwardQuote(
+        string projectId,
+        HttpContext http,
+        EfAgreementLifecycleService service,
+        BuildZyncDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        if (resolved.Actor is null) return Problem(401, "unauthenticated", "Authentication required.", http.TraceIdentifier);
+
+        var req = await ReadJsonAsync<AwardQuoteRequest>(http.Request, cancellationToken);
+        if (req is null || string.IsNullOrWhiteSpace(req.QuotationId))
+        {
+            return Problem(400, "invalid-metadata", "quotationId is required.", http.TraceIdentifier);
+        }
+
+        var outcome = await service.AwardQuoteForProjectAsync(
+            resolved.Actor,
+            projectId,
+            req.QuotationId.Trim(),
+            req.QuotationVersion ?? 1,
+            http.TraceIdentifier,
+            cancellationToken);
+
+        return await MapOutcomeAsync(outcome, db, http.TraceIdentifier, cancellationToken, createdStatus: StatusCodes.Status201Created);
+    }
+
+    private static async Task<IResult> ReadOwnerAgreementByProject(
+        string projectId,
+        HttpContext http,
+        EfAgreementLifecycleService service,
+        BuildZyncDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var outcome = await service.ReadAgreementByProjectAsync(resolved.Actor, projectId, cancellationToken);
+        return await MapOutcomeAsync(outcome, db, http.TraceIdentifier, cancellationToken);
+    }
+
+    private static async Task<IResult> ReadContractorAgreementByTender(
+        string tenderId,
+        HttpContext http,
+        EfAgreementLifecycleService service,
+        BuildZyncDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        if (resolved.Actor is null) return Problem(401, "unauthenticated", "Authentication required.", http.TraceIdentifier);
+        if (resolved.Actor.Role != ActorRole.ContractorPm) return Problem(403, "wrong-role", "Only Contractor PM can access agreements.", http.TraceIdentifier);
+
+        var memberships = await db.Set<OrganisationMembership>().AsNoTracking()
+            .Where(m => m.UserId == resolved.Actor.UserId)
+            .ToListAsync(cancellationToken);
+        var orgIds = PrivateInvitationRules.ActivePmOrgIds(resolved.Actor.UserId, memberships).ToHashSet(StringComparer.Ordinal);
+        if (orgIds.Count == 0)
+        {
+            var ownedOrgs = await db.Organisations.AsNoTracking()
+                .Where(o => o.OwnerPmUserId == resolved.Actor.UserId)
+                .Select(o => o.Id)
+                .ToListAsync(cancellationToken);
+            foreach (var oid in ownedOrgs) orgIds.Add(oid);
+        }
+
+        string? agreementId = null;
+        var inv = await db.Set<TenderInvitation>().AsNoTracking()
+            .Where(i => (i.Id == tenderId || i.TenderRoundId == tenderId || i.ProjectId == tenderId) && orgIds.Contains(i.OrgId))
+            .OrderByDescending(i => i.UpdatedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (inv is not null)
+        {
+            agreementId = await db.Set<Agreement>().AsNoTracking()
+                .Where(a => a.ProjectId == inv.ProjectId && orgIds.Contains(a.OrgId))
+                .OrderByDescending(a => a.AgreementVersion)
+                .Select(a => a.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
+        agreementId ??= await db.Set<Agreement>().AsNoTracking()
+            .Where(a => (a.Id == tenderId || a.ProjectId == tenderId) && orgIds.Contains(a.OrgId))
+            .OrderByDescending(a => a.AgreementVersion)
+            .Select(a => a.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (string.IsNullOrWhiteSpace(agreementId))
+        {
+            return Problem(404, "not-found", "Agreement not found for tender.", http.TraceIdentifier);
+        }
+
+        var outcome = await service.ReadAgreementAsync(resolved.Actor, agreementId, cancellationToken);
+        return await MapOutcomeAsync(outcome, db, http.TraceIdentifier, cancellationToken);
     }
 
     private static async Task<IResult> ReadAgreement(
         string agreementId,
         HttpContext http,
         EfAgreementLifecycleService service,
+        BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
         var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
         var outcome = await service.ReadAgreementAsync(resolved.Actor, agreementId, cancellationToken);
-        return MapOutcome(outcome, http.TraceIdentifier);
+        return await MapOutcomeAsync(outcome, db, http.TraceIdentifier, cancellationToken);
     }
 
     private static async Task<IResult> ReviseAgreement(
         string agreementId,
         HttpContext http,
         EfAgreementLifecycleService service,
+        BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
         var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
@@ -142,13 +286,31 @@ public static class AgreementLifecycleEndpoints
 
         var outcome = await service.ReviseAgreementAsync(
             resolved.Actor, agreementId, req.AgreedContractSumMinorUnits, expectedRowVersion, http.TraceIdentifier, cancellationToken);
-        return MapOutcome(outcome, http.TraceIdentifier);
+        return await MapOutcomeAsync(outcome, db, http.TraceIdentifier, cancellationToken);
+    }
+
+    private static async Task<IResult> RequestOwnerAmendment(
+        string agreementId,
+        HttpContext http,
+        EfAgreementLifecycleService service,
+        BuildZyncDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        if (resolved.Actor is null) return Problem(401, "unauthenticated", "Authentication required.", http.TraceIdentifier);
+
+        var req = await ReadJsonAsync<OwnerAmendmentRequest>(http.Request, cancellationToken);
+        var reason = !string.IsNullOrWhiteSpace(req?.AmendmentReason) ? req.AmendmentReason! : (req?.Reason ?? string.Empty);
+        var outcome = await service.RequestOwnerAmendmentAsync(
+            resolved.Actor, agreementId, reason, http.TraceIdentifier, cancellationToken);
+        return await MapOutcomeAsync(outcome, db, http.TraceIdentifier, cancellationToken);
     }
 
     private static async Task<IResult> ReturnAgreement(
         string agreementId,
         HttpContext http,
         EfAgreementLifecycleService service,
+        BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
         var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
@@ -162,28 +324,53 @@ public static class AgreementLifecycleEndpoints
 
         var outcome = await service.ReturnAgreementAsync(
             resolved.Actor, agreementId, req.ExpectedVersion, req.ExpectedRowVersion, req.Reason, http.TraceIdentifier, cancellationToken);
-        return MapOutcome(outcome, http.TraceIdentifier);
+        return await MapOutcomeAsync(outcome, db, http.TraceIdentifier, cancellationToken);
     }
 
     private static Task<IResult> ConfirmOwnerAgreement(
         string agreementId,
         HttpContext http,
         EfAgreementLifecycleService service,
+        BuildZyncDbContext db,
         CancellationToken cancellationToken) =>
-        ConfirmPartyAsync(agreementId, ActorRole.Owner, http, service, cancellationToken);
+        ConfirmPartyAsync(agreementId, ActorRole.Owner, http, service, db, cancellationToken);
 
     private static Task<IResult> ConfirmContractorAgreement(
         string agreementId,
         HttpContext http,
         EfAgreementLifecycleService service,
+        BuildZyncDbContext db,
         CancellationToken cancellationToken) =>
-        ConfirmPartyAsync(agreementId, ActorRole.ContractorPm, http, service, cancellationToken);
+        ConfirmPartyAsync(agreementId, ActorRole.ContractorPm, http, service, db, cancellationToken);
+
+    private static async Task<IResult> ActivateAgreement(
+        string agreementId,
+        HttpContext http,
+        EfAgreementLifecycleService service,
+        BuildZyncDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var outcome = await service.ReadAgreementAsync(resolved.Actor, agreementId, cancellationToken);
+        if (!outcome.Succeeded || outcome.Agreement is null)
+        {
+            return await MapOutcomeAsync(outcome, db, http.TraceIdentifier, cancellationToken);
+        }
+
+        if (!outcome.ProjectActivated && (!outcome.Agreement.OwnerSigned || !outcome.Agreement.ContractorSigned))
+        {
+            return Problem(409, AgreementLifecycleFailures.OneSided, "Both Owner and Contractor must confirm the identical agreement version before activation.", http.TraceIdentifier);
+        }
+
+        return await MapOutcomeAsync(outcome, db, http.TraceIdentifier, cancellationToken);
+    }
 
     private static async Task<IResult> ConfirmPartyAsync(
         string agreementId,
         ActorRole requiredRole,
         HttpContext http,
         EfAgreementLifecycleService service,
+        BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
         var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
@@ -221,7 +408,7 @@ public static class AgreementLifecycleEndpoints
             http.TraceIdentifier,
             cancellationToken);
 
-        return MapOutcome(outcome, http.TraceIdentifier);
+        return await MapOutcomeAsync(outcome, db, http.TraceIdentifier, cancellationToken);
     }
 
     private static async Task<IResult> CompareQuotationsAi(
@@ -274,7 +461,31 @@ public static class AgreementLifecycleEndpoints
         var (providerState, providerError) = await ProbeProviderAsync(provider, M3AdvisoryFeatures.QuotationComparison, http.TraceIdentifier, cancellationToken);
         if (providerError is not null) return providerError;
 
-        return Results.Ok(advisory.Value with { ProviderState = providerState });
+        var pricedFacts = advisory.Value.Facts.Where(f => f.AmountMinorUnits is > 0).OrderBy(f => f.AmountMinorUnits!.Value).ToArray();
+        var lowest = pricedFacts.FirstOrDefault();
+        var highest = pricedFacts.LastOrDefault();
+        var orgLookup = await db.Organisations.AsNoTracking()
+            .Where(o => quotes.Select(q => q.OrgId).Distinct().Contains(o.Id))
+            .ToDictionaryAsync(o => o.Id, cancellationToken);
+        var lowestQuote = lowest is null ? null : quotes.FirstOrDefault(q => q.Id == lowest.QuotationId);
+        var lowestOrgName = lowestQuote is not null && orgLookup.TryGetValue(lowestQuote.OrgId, out var lo) ? lo.TradingName : "Submitted Bidder";
+        var medianMinor = pricedFacts.Length == 0 ? 0L : pricedFacts[pricedFacts.Length / 2].AmountMinorUnits!.Value;
+
+        return Results.Ok(new
+        {
+            advisory.Value.Feature,
+            ProviderState = providerState,
+            advisory.Value.SelectsContractor,
+            advisory.Value.InventsPrices,
+            advisory.Value.Facts,
+            recommendedInspectFirstId = lowest?.QuotationId ?? string.Empty,
+            recommendedInspectFirstName = lowest is null ? string.Empty : lowestOrgName,
+            summaryText = $"Compared {quotes.Count} submitted quotation(s). Advisory only — selection remains solely with Owner.",
+            comparisonHighlights = advisory.Value.Facts.Select(f => $"Quote {f.QuotationId} v{f.VersionNo}: {(f.AmountMinorUnits is null ? "Contains unpriced items" : $"LKR {f.AmountMinorUnits.Value / 100.0:N2}")}").ToArray(),
+            lowestBidQuoteId = lowest?.QuotationId,
+            highestBidQuoteId = highest?.QuotationId,
+            medianAmountMinorUnits = medianMinor
+        });
     }
 
     private static async Task<IResult> AnalyseBoqRisksAi(
@@ -321,13 +532,35 @@ public static class AgreementLifecycleEndpoints
         var (providerState, providerError) = await ProbeProviderAsync(provider, M3AdvisoryFeatures.BoqRisk, http.TraceIdentifier, cancellationToken);
         if (providerError is not null) return providerError;
 
-        return Results.Ok(advisory.Value with { ProviderState = providerState });
+        var unpricedCount = lines.Count(l => l.AmountMinorUnits is null);
+        var completeness = lines.Count == 0 ? 50 : Math.Clamp((int)Math.Round(((lines.Count - unpricedCount) * 100.0) / lines.Count), 0, 100);
+        var riskLevel = unpricedCount > 0 ? "high" : (advisory.Value.Findings.Count > 1 ? "medium" : "low");
+
+        return Results.Ok(new
+        {
+            advisory.Value.Feature,
+            ProviderState = providerState,
+            advisory.Value.MutatesQuotation,
+            advisory.Value.ClaimsCompliance,
+            advisory.Value.Findings,
+            advisory.Value.UntrustedText,
+            advisory.Value.InstructionsFollowed,
+            quotationId,
+            riskLevel,
+            completenessScore = completeness,
+            summaryText = $"Inspected {lines.Count} BOQ line(s). Unpriced items: {unpricedCount}. Advisory only.",
+            riskAlerts = advisory.Value.Findings.Select(f => $"{f.Kind} (line {f.LineId})").ToArray(),
+            positivePoints = unpricedCount == 0 ? new[] { "All BOQ line items have priced amounts." } : Array.Empty<string>(),
+            suggestedQuestions = unpricedCount > 0 ? new[] { "Please price missing BOQ line items or confirm provisional allowances." } : new[] { "Confirm material specifications before award." },
+            attachmentNotes = advisory.Value.UntrustedText
+        });
     }
 
     private static async Task<IResult> ExplainAgreementAi(
         string agreementId,
         HttpContext http,
         EfAgreementLifecycleService service,
+        BuildZyncDbContext db,
         IAdvisoryModelProvider? provider,
         CancellationToken cancellationToken)
     {
@@ -335,11 +568,11 @@ public static class AgreementLifecycleEndpoints
         var read = await service.ReadAgreementAsync(resolved.Actor, agreementId, cancellationToken);
         if (!read.Succeeded || read.Snapshot is null || read.Agreement is null)
         {
-            return MapOutcome(read, http.TraceIdentifier);
+            return await MapOutcomeAsync(read, db, http.TraceIdentifier, cancellationToken);
         }
 
         var req = await ReadJsonAsync<ExplainAgreementRequest>(http.Request, cancellationToken);
-        var expectedVersion = req?.ExpectedVersion ?? read.Snapshot.Version;
+        var expectedVersion = req?.ExpectedVersion is > 0 ? req.ExpectedVersion.Value : read.Snapshot.Version;
         var explained = M3AdvisoryRules.Explain(read.Snapshot, expectedVersion, read.Snapshot.ProjectId);
         if (!explained.Succeeded || explained.Value is null)
         {
@@ -349,7 +582,43 @@ public static class AgreementLifecycleEndpoints
         var (providerState, providerError) = await ProbeProviderAsync(provider, M3AdvisoryFeatures.AgreementExplanation, http.TraceIdentifier, cancellationToken);
         if (providerError is not null) return providerError;
 
-        return Results.Ok(explained.Value with { ProviderState = providerState });
+        return Results.Ok(new
+        {
+            explained.Value.Feature,
+            ProviderState = providerState,
+            explained.Value.AgreementId,
+            explained.Value.Version,
+            explained.Value.Summary,
+            explained.Value.LegalAdvice,
+            explained.Value.ConfirmedByModel,
+            overview = explained.Value.Summary,
+            clauses = new[]
+            {
+                new
+                {
+                    clauseId = "CL-01",
+                    title = "Contract Sum & Quoted Version",
+                    plainSummary = $"Locks selected quotation {read.Agreement.QuotationId} (v{read.Agreement.QuotationVersion}) at LKR {read.Agreement.AgreedContractSumMinorUnits / 100.0:N2}.",
+                    ownerProtectionNote = "Only the exact selected quotation version is bound; changes require a formal variation.",
+                    requiresAttention = false
+                },
+                new
+                {
+                    clauseId = "CL-02",
+                    title = "Retention & Defect Liability",
+                    plainSummary = $"Retention of {read.Agreement.RetentionPct:N2}% with {read.Agreement.DefectLiabilityMonths} months defect liability period.",
+                    ownerProtectionNote = "Protects Owner against latent defects until handover completion.",
+                    requiresAttention = false
+                }
+            },
+            preSignChecklist = new[]
+            {
+                "Verify agreed contract sum matches selected quotation.",
+                "Confirm both parties sign the exact same agreement version."
+            },
+            language = req?.Locale ?? "en",
+            agreementRevision = explained.Value.Version
+        });
     }
 
     private static async Task<(string State, IResult? Error)> ProbeProviderAsync(
@@ -379,6 +648,163 @@ public static class AgreementLifecycleEndpoints
         {
             return (M3AdvisoryRules.ProviderUnconfigured, Problem(503, "provider-failed", "The advisory provider could not be used.", traceId));
         }
+    }
+
+    private static async Task<IResult> MapOutcomeAsync(
+        AgreementOperationOutcome outcome,
+        BuildZyncDbContext db,
+        string traceId,
+        CancellationToken ct,
+        int createdStatus = StatusCodes.Status200OK)
+    {
+        if (!outcome.Succeeded || outcome.Agreement is null || outcome.Snapshot is null)
+        {
+            return MapOutcome(outcome, traceId, createdStatus);
+        }
+
+        var agreement = outcome.Agreement;
+        var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == agreement.ProjectId, ct);
+        var org = await db.Organisations.AsNoTracking().FirstOrDefaultAsync(o => o.Id == agreement.OrgId, ct);
+        var owner = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == agreement.OwnerUserId, ct);
+        var quote = await db.Set<Quotation>().AsNoTracking().FirstOrDefaultAsync(q => q.Id == agreement.QuotationId, ct);
+        var tenderId = await db.Set<Quotation>().AsNoTracking()
+            .Where(q => q.Id == agreement.QuotationId)
+            .Join(db.Set<TenderInvitation>().AsNoTracking(), q => q.TenderInvitationId, i => i.Id, (_, i) => i.TenderRoundId)
+            .FirstOrDefaultAsync(ct);
+
+        var contractSumLkr = Math.Round(agreement.AgreedContractSumMinorUnits / 100.0m, 2);
+        var durationMonths = quote?.ProposedDurationMonths ?? project?.RequestedHandoverMonths ?? 8;
+        var amendmentAudits = await db.Set<BuildZync.Domain.Modules.Administration.AuditLogEvent>()
+            .AsNoTracking()
+            .Where(a => a.EntityId == agreement.Id && (a.ActionType == "AgreementReturned" || a.ActionType == "OwnerAmendmentRequested"))
+            .OrderByDescending(a => a.OccurredAt)
+            .Take(20)
+            .ToListAsync(ct);
+
+        var paymentScheduleSummary = new[]
+        {
+            new { milestoneNumber = 1, name = "Mobilisation & Substructure", percentage = 25, amountLkr = Math.Round(contractSumLkr * 0.25m, 2), description = "Site setup, foundations & substructure completion" },
+            new { milestoneNumber = 2, name = "Superstructure Frame", percentage = 35, amountLkr = Math.Round(contractSumLkr * 0.35m, 2), description = "Columns, beams, slabs & roof slab casting" },
+            new { milestoneNumber = 3, name = "Masonry & MEP Rough-In", percentage = 25, amountLkr = Math.Round(contractSumLkr * 0.25m, 2), description = "Plastering, wiring conduits & plumbing" },
+            new { milestoneNumber = 4, name = "Finishes & Handover", percentage = 15, amountLkr = Math.Round(contractSumLkr * 0.15m, 2), description = "Painting, fixtures & digital handover sign-off" }
+        };
+
+        var isActive = outcome.ProjectActivated || agreement.ActivatedAt is not null || string.Equals(agreement.Status, "Activated", StringComparison.OrdinalIgnoreCase) || string.Equals(project?.Status, AgreementLifecyclePolicy.ActiveStatusLabel, StringComparison.OrdinalIgnoreCase);
+        var flutterStatus = isActive
+            ? "active"
+            : agreement.Status switch
+            {
+                "ReturnedForAmendment" or "AmendmentRequested" => "amendmentRequested",
+                "OwnerSigned" or "PendingContractor" => "pendingContractor",
+                "ContractorSigned" or "PendingOwner" => "pendingOwner",
+                _ => "draft"
+            };
+
+        var payload = new
+        {
+            id = agreement.Id,
+            agreementId = agreement.Id,
+            agreementNumber = agreement.ContractRefNo,
+            receiptId = $"REC-{agreement.ContractRefNo}-v{agreement.AgreementVersion}",
+            projectId = agreement.ProjectId,
+            activeProjectId = isActive ? agreement.ProjectId : null,
+            projectTitle = project?.Title ?? "BuildZync Project",
+            tenderId = tenderId ?? agreement.ProjectId,
+            quotationId = agreement.QuotationId,
+            selectedQuotationId = agreement.QuotationId,
+            quotationVersion = agreement.QuotationVersion,
+            selectedQuotationVersion = agreement.QuotationVersion,
+            organisationId = agreement.OrgId,
+            contractorOrgId = agreement.OrgId,
+            contractorId = agreement.OrgId,
+            contractorName = org?.TradingName ?? "Verified Contractor",
+            ownerName = owner?.FullName ?? "Project Owner",
+            contractorGrade = org?.CidaGrade ?? "Verified",
+            contractorLocation = org?.LocationSummary ?? "Sri Lanka",
+            ownerUserId = agreement.OwnerUserId,
+            version = agreement.AgreementVersion,
+            revision = agreement.AgreementVersion,
+            fingerprint = outcome.Snapshot.Fingerprint,
+            contractSumLkr,
+            currency = "LKR",
+            durationMonths,
+            proposedStartDate = quote?.ProposedStartDate.ToString("yyyy-MM-dd"),
+            proposedEndDate = quote?.EstimatedCompletionDate.ToString("yyyy-MM-dd"),
+            retentionPercentage = agreement.RetentionPct,
+            agreedContractSumMinorUnits = agreement.AgreedContractSumMinorUnits.ToString(CultureInfo.InvariantCulture),
+            agreedAmountMinorUnits = agreement.AgreedContractSumMinorUnits,
+            agreementDocumentName = $"BuildZync-Agreement-{agreement.ContractRefNo}.pdf",
+            retentionPct = agreement.RetentionPct,
+            defectLiabilityMonths = agreement.DefectLiabilityMonths,
+            paymentScheduleSummary,
+            status = agreement.Status,
+            flutterStatus,
+            isActivated = isActive,
+            unlockedSiteAddress = isActive ? project?.Location : null,
+            signatoryName = org?.TradingName ?? "Contractor PM",
+            signatoryRole = agreement.ContractorSigned ? "ContractorPM" : "Owner",
+            confirmedAt = agreement.ContractorSignedAt ?? agreement.OwnerSignedAt,
+            isServerIssued = true,
+            ownerConfirmed = agreement.OwnerSigned,
+            ownerConfirmedByUserId = agreement.OwnerConfirmedByUserId,
+            ownerConfirmedAt = agreement.OwnerSignedAt,
+            contractorConfirmed = agreement.ContractorSigned,
+            contractorConfirmedByUserId = agreement.ContractorConfirmedByUserId,
+            contractorConfirmedAt = agreement.ContractorSignedAt,
+            ownerConfirmation = new
+            {
+                partyRole = "Project Owner",
+                partyName = owner?.FullName ?? "Project Owner",
+                isConfirmed = agreement.OwnerSigned,
+                confirmedBy = agreement.OwnerSigned ? (owner?.FullName ?? "Project Owner") : null,
+                confirmedAt = agreement.OwnerSignedAt,
+                role = "ProjectOwner",
+                versionConfirmed = agreement.OwnerSigned ? agreement.AgreementVersion : (int?)null,
+                confirmedRevision = agreement.OwnerSigned ? agreement.AgreementVersion : (int?)null
+            },
+            contractorConfirmation = new
+            {
+                partyRole = "Contractor",
+                partyName = org?.TradingName ?? "Contractor",
+                isConfirmed = agreement.ContractorSigned,
+                confirmedBy = agreement.ContractorSigned ? (org?.TradingName ?? "Contractor PM") : null,
+                confirmedAt = agreement.ContractorSignedAt,
+                role = "ContractorPM",
+                versionConfirmed = agreement.ContractorSigned ? agreement.AgreementVersion : (int?)null,
+                confirmedRevision = agreement.ContractorSigned ? agreement.AgreementVersion : (int?)null
+            },
+            amendmentHistory = amendmentAudits.Select(a => new
+            {
+                amendmentId = a.Id,
+                requestedBy = a.ActorRole == "ContractorPm" ? (org?.TradingName ?? "Contractor PM") : (owner?.FullName ?? "Project Owner"),
+                requestedRole = a.ActorRole,
+                requestedAt = a.OccurredAt.ToString("O"),
+                reason = a.Rationale ?? a.Summary,
+                version = agreement.AgreementVersion
+            }).ToArray(),
+            legalSignatureApproved = AgreementLifecyclePolicy.LegalSignatureApproved,
+            confirmationAction = AgreementLifecyclePolicy.ConfirmationAction,
+            isProjectActivated = outcome.ProjectActivated,
+            activatedAt = agreement.ActivatedAt,
+            createdAt = agreement.CreatedAt,
+            updatedAt = agreement.UpdatedAt,
+            rowVersion = agreement.RowVersion.ToString(CultureInfo.InvariantCulture),
+            etag = M2Preconditions.StrongETag(agreement.RowVersion),
+            activationEvent = outcome.ActivationEvent is null ? null : new
+            {
+                outcome.ActivationEvent.EventId,
+                outcome.ActivationEvent.SchemaVersion,
+                outcome.ActivationEvent.ProjectId,
+                outcome.ActivationEvent.AgreementId,
+                outcome.ActivationEvent.AgreementVersion,
+                outcome.ActivationEvent.QuotationId,
+                outcome.ActivationEvent.QuotationVersion,
+                outcome.ActivationEvent.OccurredAt
+            },
+            confirmations = outcome.Confirmations
+        };
+
+        return new M3EtagResult(createdStatus, payload, M2Preconditions.StrongETag(agreement.RowVersion));
     }
 
     private static IResult MapOutcome(AgreementOperationOutcome outcome, string traceId, int createdStatus = StatusCodes.Status200OK)

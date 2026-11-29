@@ -987,6 +987,9 @@ public sealed class EfClaimWorkspace(BuildZyncDbContext db) : IClaimWorkspace
                 existing.ApprovedAt = claim.ApprovedAt;
                 existing.RejectionReason = claim.RejectionReason;
                 existing.ApprovedByOwnerUserId = approvedBy;
+                existing.BaseAmountMinorUnits = claim.BaseAmountMinorUnits;
+                existing.VariationAmountMinorUnits = claim.VariationAmountMinorUnits;
+                existing.UnforeseenAmountMinorUnits = claim.UnforeseenAmountMinorUnits;
                 existing.TotalClaimedMinorUnits = claim.TotalClaimedMinorUnits;
                 existing.RowVersion = claim.RowVersion;
             }

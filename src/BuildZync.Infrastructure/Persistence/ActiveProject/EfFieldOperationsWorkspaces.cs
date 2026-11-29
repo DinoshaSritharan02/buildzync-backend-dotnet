@@ -128,6 +128,7 @@ public sealed class EfDailyReportWorkspace(BuildZyncDbContext db) : IDailyReport
                 existing.SafetyIncidents = report.SafetyIncidents ?? "None";
                 existing.Status = report.Status.ToString();
                 existing.VersionNo = report.VersionNo;
+                existing.Photos = $$$"""{"rowVersion":{{{report.RowVersion}}}}""";
                 existing.ReviewedByPmUserId = reviewedBy;
                 existing.ReviewedAt = report.ReviewedAt;
                 existing.PublishedByPmUserId = publishedBy;
@@ -153,7 +154,7 @@ public sealed class EfDailyReportWorkspace(BuildZyncDbContext db) : IDailyReport
                 DeliveriesReceived = report.DeliveriesReceived,
                 DelaysOrStoppages = report.DelaysOrStoppages,
                 SafetyIncidents = report.SafetyIncidents ?? "None",
-                Photos = "[]",
+                Photos = $$$"""{"rowVersion":{{{report.RowVersion}}}}""",
                 Status = report.Status.ToString(),
                 PmApprovedAt = report.SubmittedAt,
                 CreatedAt = report.CreatedAt,
@@ -192,7 +193,7 @@ public sealed class EfDailyReportWorkspace(BuildZyncDbContext db) : IDailyReport
             DelaysOrStoppages: row.DelaysOrStoppages,
             SafetyIncidents: row.SafetyIncidents,
             SubmittedAt: row.Status == "Draft" ? null : (row.PmApprovedAt ?? row.CreatedAt),
-            RowVersion: row.VersionNo,
+            RowVersion: ExtractRowVersion(row.Photos, row.VersionNo),
             ReviewedByPmUserId: string.IsNullOrWhiteSpace(row.ReviewedByPmUserId)
                 ? null
                 : DbIdCodec.ToGuid(row.ReviewedByPmUserId),
@@ -202,6 +203,26 @@ public sealed class EfDailyReportWorkspace(BuildZyncDbContext db) : IDailyReport
                 : DbIdCodec.ToGuid(row.PublishedByPmUserId),
             PublishedAt: row.PublishedAt,
             ReturnReason: row.ReturnReason);
+    }
+
+    private static long ExtractRowVersion(string? photosJson, int fallbackVersion)
+    {
+        if (!string.IsNullOrWhiteSpace(photosJson) && photosJson.TrimStart().StartsWith('{'))
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(photosJson);
+                if (doc.RootElement.TryGetProperty("rowVersion", out var rv) && rv.TryGetInt64(out var parsed) && parsed >= 1)
+                {
+                    return parsed;
+                }
+            }
+            catch (System.Text.Json.JsonException)
+            {
+            }
+        }
+
+        return fallbackVersion;
     }
 }
 

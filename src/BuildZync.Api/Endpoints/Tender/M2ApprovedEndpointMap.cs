@@ -17,16 +17,28 @@ public static class M2ApprovedEndpointMap
     {
         ArgumentNullException.ThrowIfNull(endpoints);
         EnsureUnmounted();
-        endpoints.MapPost("/v1/owner/projects", M2ApprovedHandlers.CreateProject).RequireAuthorization();
-        endpoints.MapGet("/v1/owner/projects/{projectId}", M2ApprovedHandlers.ReadProject).RequireAuthorization();
-        endpoints.MapPatch("/v1/owner/projects/{projectId}", M2ApprovedHandlers.EditProject).RequireAuthorization();
-        endpoints.MapGet("/v1/public/contractors", M2ApprovedHandlers.SearchDirectory);
-        endpoints.MapGet(
-            "/v1/owner/projects/{projectId}/tenders/{tenderId}/bids-comparison",
-            M2ApprovedHandlers.CompareBids).RequireAuthorization();
-        endpoints.MapPost("/v1/contractor/tenders/{tenderId}/decline", M2ApprovedHandlers.DeclineInvitation)
+        var routes = endpoints.MapGroup("").RequireCors("BuildZyncSessionBrowser");
+        routes.MapPost("/v1/owner/projects", M2ApprovedHandlers.CreateProject)
+            .WithTags("Owner - Tender & Agreements")
             .RequireAuthorization();
-        endpoints.MapPost("/v1/contractor/tenders/{tenderId}/accept", M2ApprovedHandlers.AcceptInvitation)
+        routes.MapGet("/v1/owner/projects/{projectId}", M2ApprovedHandlers.ReadProject)
+            .WithTags("Owner - Tender & Agreements")
+            .RequireAuthorization();
+        routes.MapPatch("/v1/owner/projects/{projectId}", M2ApprovedHandlers.EditProject)
+            .WithTags("Owner - Tender & Agreements")
+            .RequireAuthorization();
+        routes.MapGet("/v1/public/contractors", M2ApprovedHandlers.SearchDirectory)
+            .WithTags("Shared - Tender & Public");
+        routes.MapGet(
+            "/v1/owner/projects/{projectId}/tenders/{tenderId}/bids-comparison",
+            M2ApprovedHandlers.CompareBids)
+            .WithTags("Owner - Tender & Agreements")
+            .RequireAuthorization();
+        routes.MapPost("/v1/contractor/tenders/{tenderId}/decline", M2ApprovedHandlers.DeclineInvitation)
+            .WithTags("Contractor - Tender & Agreements")
+            .RequireAuthorization();
+        routes.MapPost("/v1/contractor/tenders/{tenderId}/accept", M2ApprovedHandlers.AcceptInvitation)
+            .WithTags("Contractor - Tender & Agreements")
             .RequireAuthorization();
         return endpoints;
     }

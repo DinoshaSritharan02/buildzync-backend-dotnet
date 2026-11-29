@@ -96,4 +96,144 @@ public readonly record struct LkrMinorUnits
             return false;
         }
     }
+
+    public static bool TrySubtract(LkrMinorUnits left, LkrMinorUnits right, out LkrMinorUnits difference, out string? error)
+    {
+        try
+        {
+            checked
+            {
+                difference = new LkrMinorUnits(left.Value - right.Value);
+            }
+
+            error = null;
+            return true;
+        }
+        catch (OverflowException)
+        {
+            difference = default;
+            error = "Minor-unit subtraction is outside signed 64-bit range.";
+            return false;
+        }
+    }
+
+    public static bool TrySum(IEnumerable<LkrMinorUnits> amounts, out LkrMinorUnits total, out string? error)
+    {
+        ArgumentNullException.ThrowIfNull(amounts);
+        long running = 0;
+        foreach (var item in amounts)
+        {
+            try
+            {
+                checked
+                {
+                    running += item.Value;
+                }
+            }
+            catch (OverflowException)
+            {
+                total = default;
+                error = "Minor-unit sum is outside signed 64-bit range.";
+                return false;
+            }
+        }
+
+        total = new LkrMinorUnits(running);
+        error = null;
+        return true;
+    }
+
+    /// <summary>
+    /// Computes exact line total when <paramref name="quantity"/> * <paramref name="unitRateMinorUnits"/>
+    /// produces an exact whole minor unit with zero fractional remainder. Rejects rounding while
+    /// <see cref="RoundingPolicyApproved"/> is false.
+    /// </summary>
+    public static bool TryMultiplyQuantityExact(
+        decimal quantity,
+        long unitRateMinorUnits,
+        out LkrMinorUnits amount,
+        out string? error)
+    {
+        if (quantity < 0 || unitRateMinorUnits < 0)
+        {
+            amount = default;
+            error = "Quantity and unit rate must be non-negative.";
+            return false;
+        }
+
+        decimal raw;
+        try
+        {
+            raw = decimal.Multiply(quantity, unitRateMinorUnits);
+        }
+        catch (OverflowException)
+        {
+            amount = default;
+            error = "Monetary line total overflows decimal precision.";
+            return false;
+        }
+
+        var truncated = decimal.Truncate(raw);
+        if (raw != truncated)
+        {
+            amount = default;
+            var roundingApproved = RoundingPolicyApproved;
+            error = roundingApproved
+                ? "Fractional minor units require explicit approved rounding mode."
+                : "OPEN_POLICY: Fractional minor-unit rounding is blocked until RoundingPolicyApproved is true.";
+            return false;
+        }
+
+        if (truncated > long.MaxValue)
+        {
+            amount = default;
+            error = "Monetary line total exceeds signed 64-bit minor units.";
+            return false;
+        }
+
+        amount = new LkrMinorUnits((long)truncated);
+        error = null;
+        return true;
+    }
+
+    /// <summary>
+    /// Fail-closed tax computation boundary while <see cref="TaxPolicyApproved"/> is false.
+    /// </summary>
+    public static bool TryCalculateTax(LkrMinorUnits baseAmount, decimal ratePercent, out LkrMinorUnits taxAmount, out string? error)
+    {
+        _ = baseAmount;
+        _ = ratePercent;
+        taxAmount = default;
+        var taxApproved = TaxPolicyApproved;
+        if (!taxApproved)
+        {
+            error = "OPEN_POLICY: Tax computation is disabled until TaxPolicyApproved is true.";
+            return false;
+        }
+
+        error = "Tax rule implementation requires approved policy specification.";
+        return false;
+    }
+
+    /// <summary>
+    /// Fail-closed rounding boundary while <see cref="RoundingPolicyApproved"/> is false.
+    /// </summary>
+    public static bool TryRound(decimal rawMinorUnits, out LkrMinorUnits rounded, out string? error)
+    {
+        if (rawMinorUnits == decimal.Truncate(rawMinorUnits)
+            && rawMinorUnits >= long.MinValue
+            && rawMinorUnits <= long.MaxValue)
+        {
+            rounded = new LkrMinorUnits((long)rawMinorUnits);
+            error = null;
+            return true;
+        }
+
+        rounded = default;
+        var roundingApproved = RoundingPolicyApproved;
+        error = roundingApproved
+            ? "Explicit approved rounding rule required."
+            : "OPEN_POLICY: Fractional rounding is disabled until RoundingPolicyApproved is true.";
+        return false;
+    }
 }
