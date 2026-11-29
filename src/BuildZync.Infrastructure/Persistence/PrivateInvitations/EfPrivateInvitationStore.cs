@@ -67,6 +67,29 @@ public sealed class EfPrivateInvitationStore(BuildZyncDbContext db) : IPrivateIn
         string expectedStatus,
         CancellationToken cancellationToken)
     {
+        if (!db.Database.IsRelational())
+        {
+            var current = await db.Set<TenderInvitation>()
+                .FirstOrDefaultAsync(invitation => invitation.Id == updated.Id
+                    && invitation.Status == expectedStatus
+                    && invitation.SubmittedQuotationId == null
+                    && invitation.ProjectId == updated.ProjectId
+                    && invitation.TenderRoundId == updated.TenderRoundId
+                    && invitation.OrgId == updated.OrgId,
+                    cancellationToken);
+            if (current is null)
+            {
+                return false;
+            }
+
+            current.Status = updated.Status;
+            current.AcceptedAt = updated.AcceptedAt;
+            current.DeclinedReason = updated.DeclinedReason;
+            current.UpdatedAt = updated.UpdatedAt;
+            await db.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+
         var changed = await db.Set<TenderInvitation>()
             .Where(invitation => invitation.Id == updated.Id
                 && invitation.Status == expectedStatus
@@ -92,8 +115,14 @@ public sealed class EfPrivateInvitationStore(BuildZyncDbContext db) : IPrivateIn
         var invitationIds = invitations.Select(invitation => invitation.Id).ToArray();
         var tenderRefs = invitations.Select(invitation => invitation.TenderRefNo).ToArray();
         var organisationIds = invitations.Select(invitation => invitation.OrgId).ToArray();
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        await LockProjectAsync(round.ProjectId, cancellationToken);
+        var isRelational = db.Database.IsRelational();
+        await using var transaction = isRelational
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        if (isRelational)
+        {
+            await LockProjectAsync(round.ProjectId, cancellationToken);
+        }
         if (await ProjectFirmTakenAsync(round.ProjectId, organisationIds, cancellationToken))
         {
             return InvitationPersistenceResult.DuplicateFirm;
@@ -109,7 +138,10 @@ public sealed class EfPrivateInvitationStore(BuildZyncDbContext db) : IPrivateIn
         try
         {
             await db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
             return InvitationPersistenceResult.Stored;
         }
         catch (DbUpdateException)
@@ -120,7 +152,10 @@ public sealed class EfPrivateInvitationStore(BuildZyncDbContext db) : IPrivateIn
                 db.Entry(invitation).State = EntityState.Detached;
             }
 
-            await transaction.RollbackAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
             if (await ProjectFirmTakenAsync(round.ProjectId, organisationIds, cancellationToken))
             {
                 return InvitationPersistenceResult.DuplicateFirm;
