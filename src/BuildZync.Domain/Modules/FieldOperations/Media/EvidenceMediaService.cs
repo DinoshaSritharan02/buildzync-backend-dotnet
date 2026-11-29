@@ -76,13 +76,12 @@ public static class EvidenceMediaService
                 $"Intent '{intent.Id}' is {intent.Status}; expected Pending.");
         }
 
-        if (string.IsNullOrWhiteSpace(objectKey) ||
-            objectKey.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
-            objectKey.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        var validatedKey = ValidatePrivateObjectKey(objectKey);
+        if (!validatedKey.IsSuccess)
         {
             return MediaResult<(MediaUploadIntent, FileAsset)>.Fail(
-                MediaErrorCode.PublicUrlForbidden,
-                "object_key must be a private storage key, not a public URL.");
+                validatedKey.Error!.Code,
+                validatedKey.Error.Message);
         }
 
         var asset = new FileAsset(
@@ -90,7 +89,7 @@ public static class EvidenceMediaService
             intent.ProjectId,
             organisationId,
             intent.UploadedByUserId,
-            objectKey,
+            validatedKey.Value!,
             intent.IntendedMimeType,
             intent.IntendedSizeBytes,
             sha256,
@@ -105,6 +104,163 @@ public static class EvidenceMediaService
         };
 
         return MediaResult<(MediaUploadIntent, FileAsset)>.Ok((completed, asset));
+    }
+
+    /// <summary>
+    /// Idempotent completion supporting retries only when object_key and SHA-256 exactly match
+    /// an already-completed asset for the intent; rejects namespace violations or conflicting hashes.
+    /// </summary>
+    public static MediaResult<(MediaUploadIntent Intent, FileAsset Asset, bool WasReplay)> CompleteUploadIdempotent(
+        MediaUploadIntent intent,
+        FileAsset? existingAsset,
+        string objectKey,
+        string sha256,
+        FileAccessClass accessClass,
+        Guid? organisationId,
+        DateTimeOffset completedAt,
+        Guid? fileAssetId = null)
+    {
+        var keyCheck = ValidateNamespacedObjectKey(objectKey, intent.ProjectId, organisationId, accessClass);
+        if (!keyCheck.IsSuccess)
+        {
+            return MediaResult<(MediaUploadIntent, FileAsset, bool)>.Fail(
+                keyCheck.Error!.Code,
+                keyCheck.Error.Message);
+        }
+
+        var shaCheck = ValidateSha256Hex(sha256);
+        if (!shaCheck.IsSuccess)
+        {
+            return MediaResult<(MediaUploadIntent, FileAsset, bool)>.Fail(
+                shaCheck.Error!.Code,
+                shaCheck.Error.Message);
+        }
+
+        if (intent.Status == MediaUploadIntentStatus.Completed && existingAsset is not null)
+        {
+            var sameAsset = intent.CompletedFileAssetId == existingAsset.Id
+                && string.Equals(existingAsset.ObjectKey, keyCheck.Value, StringComparison.Ordinal)
+                && string.Equals(existingAsset.Sha256, shaCheck.Value, StringComparison.OrdinalIgnoreCase)
+                && existingAsset.AccessClass == accessClass;
+
+            if (!sameAsset)
+            {
+                return MediaResult<(MediaUploadIntent, FileAsset, bool)>.Fail(
+                    MediaErrorCode.IntentNotPending,
+                    $"Intent '{intent.Id}' is already Completed with conflicting metadata.");
+            }
+
+            return MediaResult<(MediaUploadIntent, FileAsset, bool)>.Ok((intent, existingAsset, true));
+        }
+
+        var completed = CompleteUpload(
+            intent,
+            keyCheck.Value!,
+            shaCheck.Value!,
+            accessClass,
+            organisationId,
+            completedAt,
+            fileAssetId);
+
+        return completed.IsSuccess
+            ? MediaResult<(MediaUploadIntent, FileAsset, bool)>.Ok((completed.Value!.Intent, completed.Value.Asset, false))
+            : MediaResult<(MediaUploadIntent, FileAsset, bool)>.Fail(completed.Error!.Code, completed.Error.Message);
+    }
+
+    public static MediaResult<string> ValidatePrivateObjectKey(string? objectKey)
+    {
+        if (string.IsNullOrWhiteSpace(objectKey))
+        {
+            return MediaResult<string>.Fail(
+                MediaErrorCode.PublicUrlForbidden,
+                "object_key must be a private storage key, not empty or null.");
+        }
+
+        var trimmed = objectKey.Trim();
+        if (trimmed.Contains("://", StringComparison.Ordinal)
+            || trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith("javascript:", StringComparison.OrdinalIgnoreCase)
+            || trimmed.StartsWith('/'))
+        {
+            return MediaResult<string>.Fail(
+                MediaErrorCode.PublicUrlForbidden,
+                "object_key must be a relative private storage key, not a URL or scheme.");
+        }
+
+        if (trimmed.Contains('\\', StringComparison.Ordinal)
+            || trimmed.Contains('?', StringComparison.Ordinal)
+            || trimmed.Contains('#', StringComparison.Ordinal)
+            || trimmed.Any(char.IsControl)
+            || trimmed.Contains(' ', StringComparison.Ordinal))
+        {
+            return MediaResult<string>.Fail(
+                MediaErrorCode.PublicUrlForbidden,
+                "object_key contains illegal characters or query tokens.");
+        }
+
+        var segments = trimmed.Split('/');
+        if (segments.Any(static segment => segment.Length == 0 || segment is "." or ".."))
+        {
+            return MediaResult<string>.Fail(
+                MediaErrorCode.PublicUrlForbidden,
+                "object_key contains empty or path-traversal segments.");
+        }
+
+        return MediaResult<string>.Ok(trimmed);
+    }
+
+    public static MediaResult<string> ValidateNamespacedObjectKey(
+        string? objectKey,
+        Guid? projectId,
+        Guid? organisationId,
+        FileAccessClass accessClass)
+    {
+        var baseCheck = ValidatePrivateObjectKey(objectKey);
+        if (!baseCheck.IsSuccess)
+        {
+            return baseCheck;
+        }
+
+        var key = baseCheck.Value!;
+        var allowedPrefix = accessClass switch
+        {
+            FileAccessClass.ContractorPrivate when organisationId is Guid orgId && orgId != Guid.Empty =>
+                $"orgs/{orgId:N}/",
+            FileAccessClass.AdminGovernance =>
+                "admin/",
+            _ when projectId is Guid prjId && prjId != Guid.Empty =>
+                $"projects/{prjId:N}/",
+            _ => null
+        };
+
+        if (allowedPrefix is null || !key.StartsWith(allowedPrefix, StringComparison.Ordinal))
+        {
+            return MediaResult<string>.Fail(
+                MediaErrorCode.ActorNotInScope,
+                $"object_key '{key}' violates private namespace boundary.");
+        }
+
+        return MediaResult<string>.Ok(key);
+    }
+
+    public static MediaResult<string> ValidateSha256Hex(string? sha256)
+    {
+        if (string.IsNullOrWhiteSpace(sha256))
+        {
+            return MediaResult<string>.Fail(
+                MediaErrorCode.InvalidFileType,
+                "sha256 checksum is required.");
+        }
+
+        var trimmed = sha256.Trim().ToLowerInvariant();
+        if (trimmed.Length != 64 || trimmed.Any(static ch => !Uri.IsHexDigit(ch)))
+        {
+            return MediaResult<string>.Fail(
+                MediaErrorCode.InvalidFileType,
+                "sha256 must be a 64-character hexadecimal digest.");
+        }
+
+        return MediaResult<string>.Ok(trimmed);
     }
 
     public static MediaResult<TaskEvidence> SubmitTaskEvidence(

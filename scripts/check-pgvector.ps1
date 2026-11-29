@@ -175,16 +175,21 @@ function Invoke-ReadOnlyPsql {
     param([string]$ExecutablePath, [string[]]$ArgumentValues, [string]$SqlText, [string]$Password)
 
     $process = $null
+    $prevInputEncoding = [Console]::InputEncoding
     try {
         $quoted = @($ArgumentValues | ForEach-Object {
             if ($_ -match '[\s"]') { '"' + $_.Replace('"', '\"') + '"' } else { $_ }
         })
+        $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+        [Console]::InputEncoding = $utf8NoBom
         $start = New-Object System.Diagnostics.ProcessStartInfo
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true
         $start.RedirectStandardInput = $true
         $start.RedirectStandardOutput = $true
         $start.RedirectStandardError = $true
+        $start.StandardOutputEncoding = $utf8NoBom
+        $start.StandardErrorEncoding = $utf8NoBom
         $start.FileName = $ExecutablePath
         $start.Arguments = $quoted -join ' '
         $start.EnvironmentVariables['PGPASSWORD'] = $Password
@@ -193,8 +198,10 @@ function Invoke-ReadOnlyPsql {
         if (-not $process.Start()) { return $null }
         $outTask = $process.StandardOutput.ReadToEndAsync()
         $errTask = $process.StandardError.ReadToEndAsync()
-        $process.StandardInput.WriteLine($SqlText)
-        $process.StandardInput.Close()
+        $sqlBytes = $utf8NoBom.GetBytes($SqlText + "`n")
+        $process.StandardInput.BaseStream.Write($sqlBytes, 0, $sqlBytes.Length)
+        $process.StandardInput.BaseStream.Flush()
+        $process.StandardInput.BaseStream.Close()
         if (-not $process.WaitForExit(20000)) { try { $process.Kill() } catch {}; return $null }
         $stdout = $outTask.Result
         $stderr = $errTask.Result
@@ -203,6 +210,7 @@ function Invoke-ReadOnlyPsql {
     }
     catch { return $null }
     finally {
+        [Console]::InputEncoding = $prevInputEncoding
         if ($null -ne $process) {
             try { if (-not $process.HasExited) { $process.Kill() } } catch { }
             $process.Dispose()

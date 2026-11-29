@@ -1,6 +1,7 @@
 using System.Data;
 using System.Globalization;
 using System.Text.Json;
+using BuildZync.Application.Abstractions;
 using BuildZync.Application.Identity;
 using BuildZync.Domain.Modules.Administration;
 using BuildZync.Domain.Modules.Identity;
@@ -814,8 +815,18 @@ public sealed class EfAgreementLifecycleService(
             signatures);
     }
 
-    public async Task<ActivationConsumptionResult> TryConsumeActivationEventAsync(
+    public Task<ActivationConsumptionResult> TryConsumeActivationEventAsync(
         string eventId,
+        CancellationToken cancellationToken = default) =>
+        ConsumeActivationEventAsync(eventId, consumer: null, cancellationToken);
+
+    /// <summary>
+    /// Validates outbox payload contract, project ACTIVE state, invokes optional downstream Dev2 consumer
+    /// atomically once per eventId, and rejects/deduplicates replays idempotently (M3-08).
+    /// </summary>
+    public async Task<ActivationConsumptionResult> ConsumeActivationEventAsync(
+        string eventId,
+        IActiveProjectActivationConsumer? consumer,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(eventId))
@@ -836,7 +847,39 @@ public sealed class EfAgreementLifecycleService(
             return new ActivationConsumptionResult(false, false, null, null, 0, null, 0, "Activation event not found.");
         }
 
+        if (!ProjectActivationEventContractV1.TryDeserialize(outbox.PayloadJson, out var contract, out var payloadError)
+            || contract is null
+            || !string.Equals(contract.EventId, outbox.EventId, StringComparison.Ordinal)
+            || !string.Equals(contract.ProjectId, outbox.ProjectId, StringComparison.Ordinal)
+            || !string.Equals(contract.AgreementId, outbox.AgreementId, StringComparison.Ordinal)
+            || contract.AgreementVersion != outbox.AgreementVersion
+            || !string.Equals(contract.QuotationId, outbox.QuotationId, StringComparison.Ordinal)
+            || contract.QuotationVersion != outbox.QuotationVersion)
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return new ActivationConsumptionResult(false, false, outbox.ProjectId, outbox.AgreementId, outbox.AgreementVersion, outbox.QuotationId, outbox.QuotationVersion, payloadError ?? "Outbox payload contract mismatch.");
+        }
+
+        var project = await db.Projects.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == outbox.ProjectId, cancellationToken);
+        // Accept both Dev1 domain canonical ("Active") and Dev2 seeded uppercase ("ACTIVE") active states.
+        if (project is null || !string.Equals(project.Status, AgreementLifecyclePolicy.ActiveStatusLabel, StringComparison.OrdinalIgnoreCase))
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return new ActivationConsumptionResult(false, false, outbox.ProjectId, outbox.AgreementId, outbox.AgreementVersion, outbox.QuotationId, outbox.QuotationVersion, "Project is not in Active status.");
+        }
+
         var already = outbox.PublishedAt is not null;
+        if (!already && consumer is not null)
+        {
+            var decision = await consumer.HandleProjectActivatedAsync(contract, cancellationToken);
+            if (!decision.Accepted)
+            {
+                if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+                return new ActivationConsumptionResult(false, false, outbox.ProjectId, outbox.AgreementId, outbox.AgreementVersion, outbox.QuotationId, outbox.QuotationVersion, decision.ErrorReason ?? "Consumer rejected activation event.");
+            }
+        }
+
         outbox.DeliveryAttempts += 1;
         outbox.PublishedAt ??= now;
 
