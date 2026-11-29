@@ -1,0 +1,1617 @@
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using BuildZync.Application.Identity;
+using BuildZync.Api.Endpoints.Tender;
+using BuildZync.Domain.Modules.Administration;
+using BuildZync.Domain.Modules.Commercial;
+using BuildZync.Domain.Modules.Execution;
+using BuildZync.Domain.Modules.Identity;
+using BuildZync.Domain.Modules.Organisations;
+using BuildZync.Domain.Modules.Procurement;
+using BuildZync.Domain.Modules.Projects;
+using BuildZync.Domain.Modules.Tender;
+using BuildZync.Domain.Modules.Workforce;
+using BuildZync.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
+
+namespace BuildZync.Api.Endpoints.Tender;
+
+public sealed record StaffInviteCreateInput(string FullName, string Email, string Role, string[] AssignedProjectIds, string? Phone = null);
+public sealed record RevokeStaffInput(string Reason);
+public sealed record CreateExpenseInput(string Category, string Description, long AmountLkr, string PaymentMode, string PaidTo, string ExpenseDate, string? MilestoneId = null, string? VendorOrRecipient = null, string? ReceiptNumber = null);
+public sealed record CreateClaimInput(string Title, string? ClaimType = null, string? ClaimCategory = null, string? MilestoneId = null, long? BaseAmountLkr = null, long? PlannedBaseCostLkr = null, long? VariationAmountLkr = null, long? VariationExtraCostLkr = null, long? UnforeseenExtraCostLkr = null, string? ExtraCostReason = null, string? SupportingEvidenceTitle = null, bool IsDraft = false);
+public sealed record VerifyPaymentInput(long? AmountAcknowledgedLkr = null, long? ActualAmountLkr = null, string? Notes = null, string? VerificationNote = null);
+public sealed record CreateVariationInput(string Title, string? Description = null, long? CostImpactLkr = null, int? TimeImpactDays = null, int? ScheduleDays = null, string? Category = null, string? Justification = null, string? RelatedMilestoneId = null, string? SupportingDocumentRef = null, bool IsDraft = false);
+public sealed record ContractorChatSendInput(string? BodyText = null, string? Text = null, string? Channel = null, string? ThreadId = null);
+public sealed record RegisterSiteWorkerInput(string FullName, string Trade, string? Phone = null, long? DailyRateLkr = null);
+public sealed record MarkWorkerAttendanceInput(string WorkerId, string Date, string Status, string? AuditNote = null);
+public sealed record SubmitDailySiteReportInput(string ReportDate, string WeatherCondition, string SummaryOfWork, int LabourHeadcount, string? MachineryOnSite = null, string? DeliveriesReceived = null, string? DelaysOrStoppages = null, string? SafetyIncidents = null, string[]? Photos = null, string? SubmittedByName = null);
+
+/// <summary>
+/// PostgreSQL-backed Contractor PM & Site Supervisor endpoints covering dashboard aggregates,
+/// projects portfolio, client relationship directory, staff management, active finance, variations,
+/// documents, procurement, handover, chat, and daily site operations.
+/// </summary>
+public static class ContractorOperationsEndpoints
+{
+    public static IEndpointRouteBuilder MapContractorOperationsEndpoints(this IEndpointRouteBuilder app)
+    {
+        ArgumentNullException.ThrowIfNull(app);
+
+        var ops = app.MapGroup("")
+            .WithTags("Contractor - Operations")
+            .RequireCors("BuildZyncSessionBrowser");
+
+        ops.MapGet("/v1/contractor/dashboard", GetDashboard);
+        ops.MapGet("/v1/contractor/projects", ListProjects);
+        ops.MapGet("/v1/contractor/projects/{projectId}", GetProjectWorkspace);
+
+        ops.MapGet("/v1/contractor/clients/kpis", GetClientKpis);
+        ops.MapGet("/v1/contractor/clients/{clientKey}/finance", GetClientFinance);
+        ops.MapGet("/v1/contractor/clients/{clientKey}", GetClientDetail);
+        ops.MapGet("/v1/contractor/clients", ListClients);
+
+        ops.MapGet("/v1/contractor/staff", ListStaffDirectory);
+        ops.MapPost("/v1/contractor/staff/invitations", InviteStaffMember);
+        ops.MapPost("/v1/contractor/staff/invitations/{invitationId}/resend", ResendStaffInvitation);
+        ops.MapPost("/v1/contractor/staff/assignments/{assignmentId}/revoke", RevokeStaffAssignment);
+
+        ops.MapGet("/v1/contractor/projects/{projectId}/finance", GetProjectFinance);
+        ops.MapPost("/v1/contractor/projects/{projectId}/expenses", LogContractorExpense);
+        ops.MapPost("/v1/contractor/payments/{paymentId}/verify", VerifyExternalPayment);
+
+        ops.MapGet("/v1/contractor/projects/{projectId}/variations", ListProjectVariations);
+        ops.MapGet("/v1/contractor/projects/{projectId}/documents", ListProjectDocuments);
+        ops.MapGet("/v1/contractor/projects/{projectId}/procurement", GetProjectProcurement);
+        ops.MapGet("/v1/contractor/projects/{projectId}/handover", GetProjectHandover);
+        ops.MapGet("/v1/contractor/projects/{projectId}/chat", ListProjectChat);
+        ops.MapPost("/v1/contractor/projects/{projectId}/chat/messages", SendProjectChatMessage);
+        ops.MapGet("/v1/contractor/notifications", ListContractorNotifications);
+        ops.MapPost("/v1/contractor/notifications/{notificationId}/read", MarkContractorNotificationRead);
+        ops.MapPost("/v1/contractor/notifications/read-all", MarkAllContractorNotificationsRead);
+        ops.MapGet("/v1/contractor/reports/audit-logs", ListOrgAuditEvents);
+
+        return app;
+    }
+
+    internal static async Task<(ActorContext? Actor, string? OrgId, IResult? Error)> ResolveContractorAsync(
+        HttpContext http,
+        BuildZyncDbContext db,
+        CancellationToken ct,
+        bool pmOnly = false)
+    {
+        var resolved = await M2SessionActor.ResolveAsync(http, ct);
+        if (!resolved.Authenticated || resolved.Actor is null)
+        {
+            return (null, null, Results.Unauthorized());
+        }
+        if (resolved.Actor.Role != ActorRole.ContractorPm && resolved.Actor.Role != ActorRole.SiteSupervisor)
+        {
+            return (null, null, Results.Forbid());
+        }
+        if (pmOnly && resolved.Actor.Role != ActorRole.ContractorPm)
+        {
+            return (null, null, Results.Forbid());
+        }
+
+        var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == resolved.Actor.UserId, ct);
+        var orgId = user?.OrganisationId;
+        if (string.IsNullOrWhiteSpace(orgId))
+        {
+            orgId = await db.Organisations.AsNoTracking()
+                .Where(o => o.OwnerPmUserId == resolved.Actor.UserId)
+                .Select(o => o.Id)
+                .FirstOrDefaultAsync(ct);
+        }
+
+        return (resolved.Actor, orgId, null);
+    }
+
+    private static async Task<IResult> GetDashboard(HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
+        if (error is not null || actor is null) return error!;
+        if (string.IsNullOrWhiteSpace(orgId))
+        {
+            return Results.Ok(new { projects = Array.Empty<object>(), ownerLinkedCount = 0, awaitingCount = 0, openTendersCount = 0, pendingAgreementsCount = 0, activeStaffCount = 0, openIssuesCount = 0, actionQueueCount = 0 });
+        }
+
+        var projects = await db.Projects.AsNoTracking()
+            .Where(p => p.AwardedContractorOrgId == orgId && (p.Status == "ACTIVE" || p.Status == "HANDOVER" || p.Status == "COMPLETED"))
+            .OrderByDescending(p => p.UpdatedAt)
+            .ToListAsync(ct);
+
+        if (actor.Role == ActorRole.SiteSupervisor)
+        {
+            var assignedProjIds = (await db.Set<StaffAssignment>().AsNoTracking()
+                .Where(sa => sa.UserId == actor.UserId && sa.IsActive)
+                .Select(sa => sa.ProjectId)
+                .ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
+            projects = projects.Where(p => assignedProjIds.Contains(p.Id)).ToList();
+        }
+
+        var projIds = projects.Select(p => p.Id).ToArray();
+        var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => projIds.Contains(t.ProjectId)).ToListAsync(ct);
+
+        var openTendersCount = await db.Set<TenderInvitation>().AsNoTracking()
+            .CountAsync(i => i.OrgId == orgId && (i.Status == "Invited" || i.Status == "Accepted"), ct);
+        var pendingAgreementsCount = await db.Set<Agreement>().AsNoTracking()
+            .CountAsync(a => a.OrgId == orgId && a.Status != "Activated", ct);
+        var activeStaffCount = await db.Set<StaffAssignment>().AsNoTracking()
+            .CountAsync(sa => sa.OrgId == orgId && sa.IsActive, ct);
+        var openIssuesCount = tasks.Count(t => t.OwnerIssueStatus == "Flagged");
+
+        var projectDtos = projects.Select(p =>
+        {
+            var pTasks = tasks.Where(t => t.ProjectId == p.Id).ToList();
+            var reported = pTasks.Count > 0 ? (int)Math.Round(pTasks.Average(t => t.CompletionPct)) : (p.Status == "COMPLETED" ? 100 : 25);
+            var accepted = pTasks.Count > 0 ? (int)Math.Round(pTasks.Where(t => t.OwnerAccepted).Sum(t => 100.0) / pTasks.Count) : (p.Status == "COMPLETED" ? 100 : 15);
+            return new
+            {
+                id = p.Id,
+                title = p.Title,
+                district = p.District,
+                originType = p.OriginType == "ContractorOriginated" ? "ContractorOriginated" : "OwnerProject",
+                status = p.Status == "COMPLETED" ? "Completed" : "Active",
+                reportedProgress = reported,
+                acceptedProgress = accepted,
+                contractAmount = $"LKR {p.ApprovedContractMinorUnits / 100_000_000.0:0.00}M",
+                targetDate = (p.ExpectedCompletionDate ?? DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(6))).ToString("dd MMM yyyy"),
+                coverImage = "/assets/images/Project 4tos/2058710d-574f-48eb-b61c-d06277e5a9fe.webp"
+            };
+        }).ToArray();
+
+        return Results.Ok(new
+        {
+            projects = projectDtos,
+            ownerLinkedCount = projects.Count(p => p.OwnerUserId is not null),
+            awaitingCount = pendingAgreementsCount,
+            openTendersCount,
+            pendingAgreementsCount,
+            activeStaffCount,
+            openIssuesCount,
+            actionQueueCount = openTendersCount + pendingAgreementsCount + openIssuesCount
+        });
+    }
+
+    private static async Task<IResult> ListProjects(HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
+        if (error is not null || actor is null) return error!;
+        if (string.IsNullOrWhiteSpace(orgId)) return Results.Ok(new { items = Array.Empty<object>() });
+
+        var projects = await db.Projects.AsNoTracking()
+            .Where(p => p.AwardedContractorOrgId == orgId)
+            .OrderByDescending(p => p.UpdatedAt)
+            .ToListAsync(ct);
+
+        if (actor.Role == ActorRole.SiteSupervisor)
+        {
+            var assigned = (await db.Set<StaffAssignment>().AsNoTracking()
+                .Where(sa => sa.UserId == actor.UserId && sa.IsActive)
+                .Select(sa => sa.ProjectId)
+                .ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
+            projects = projects.Where(p => assigned.Contains(p.Id)).ToList();
+        }
+
+        var ownerIds = projects.Where(p => p.OwnerUserId is not null).Select(p => p.OwnerUserId!).Distinct().ToArray();
+        var owners = await db.Users.AsNoTracking().Where(u => ownerIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, ct);
+        var projIds = projects.Select(p => p.Id).ToArray();
+        var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => projIds.Contains(t.ProjectId)).ToListAsync(ct);
+
+        var items = projects.Select(p =>
+        {
+            User? owner = p.OwnerUserId is not null && owners.TryGetValue(p.OwnerUserId, out var o) ? o : null;
+            var pTasks = tasks.Where(t => t.ProjectId == p.Id).ToList();
+            var progress = pTasks.Count > 0 ? (int)Math.Round(pTasks.Average(t => t.CompletionPct)) : (p.Status == "COMPLETED" ? 100 : 10);
+            return new
+            {
+                id = p.Id,
+                name = p.Title,
+                clientName = owner?.FullName ?? "Private Owner",
+                clientContactEmail = owner?.Email ?? string.Empty,
+                district = p.District,
+                location = p.Location,
+                status = p.Status == "AGREEMENT_PENDING" ? "AGREEMENT" : p.Status,
+                contractValueMinorUnits = p.ApprovedContractMinorUnits.ToString(),
+                currency = "LKR",
+                startDate = (p.StartDate ?? DateOnly.FromDateTime(p.CreatedAt.UtcDateTime)).ToString("yyyy-MM-dd"),
+                targetCompletionDate = (p.ExpectedCompletionDate ?? DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(8))).ToString("yyyy-MM-dd"),
+                progressPercentage = progress,
+                organisationId = orgId,
+                coverImageUrl = "/assets/images/Project 4tos/2058710d-574f-48eb-b61c-d06277e5a9fe.webp"
+            };
+        }).ToArray();
+
+        return Results.Ok(new { items });
+    }
+
+    private static async Task<IResult> GetProjectWorkspace(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
+        if (error is not null || actor is null) return error!;
+
+        var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct);
+        if (project is null) return Results.NotFound();
+
+        var owner = project.OwnerUserId is not null ? await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == project.OwnerUserId, ct) : null;
+        var milestones = await db.Set<Milestone>().AsNoTracking().Where(m => m.ProjectId == projectId).OrderBy(m => m.SequenceOrder).ToListAsync(ct);
+        var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => t.ProjectId == projectId).OrderBy(t => t.TaskCode).ToListAsync(ct);
+        var supervisorIds = tasks.Where(t => t.AssignedToUserId is not null).Select(t => t.AssignedToUserId!).Distinct().ToArray();
+        var users = await db.Users.AsNoTracking().Where(u => supervisorIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+
+        var milestoneDtos = milestones.Select(m =>
+        {
+            var mTasks = tasks.Where(t => t.MilestoneId == m.Id).Select(t => MapProjectTask(t, users)).ToArray();
+            var pct = mTasks.Length > 0
+                ? (int)Math.Round(tasks.Where(t => t.MilestoneId == m.Id).Average(t => t.CompletionPct))
+                : (m.Status == "Completed" || m.Status == "Accepted" ? 100 : 0);
+            return new
+            {
+                id = m.Id,
+                projectId = m.ProjectId,
+                title = m.Title,
+                phaseName = m.Title,
+                orderIndex = m.SequenceOrder,
+                targetCompletionDate = m.TargetDate.ToString("yyyy-MM-dd"),
+                percentComplete = pct,
+                status = m.Status == "Accepted" ? "QualityAccepted" : m.Status,
+                tasks = mTasks
+            };
+        }).ToArray();
+
+        return Results.Ok(new
+        {
+            project = new
+            {
+                id = project.Id,
+                name = project.Title,
+                clientName = owner?.FullName ?? "Owner",
+                clientContactEmail = owner?.Email ?? string.Empty,
+                district = project.District,
+                location = project.Location,
+                status = project.Status,
+                contractValueMinorUnits = project.ApprovedContractMinorUnits.ToString(),
+                baselineContractLkr = (project.BaselineBudgetMinorUnits ?? project.ApprovedContractMinorUnits) / 100m,
+                durationDays = Math.Max(30, project.RequestedHandoverMonths * 30),
+                currency = "LKR",
+                startDate = (project.StartDate ?? DateOnly.FromDateTime(project.CreatedAt.UtcDateTime)).ToString("yyyy-MM-dd"),
+                targetCompletionDate = (project.ExpectedCompletionDate ?? DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(6))).ToString("yyyy-MM-dd"),
+                progressPercentage = tasks.Count > 0 ? (int)Math.Round(tasks.Average(t => t.CompletionPct)) : 0,
+                organisationId = orgId ?? string.Empty,
+                coverImageUrl = "/assets/images/Project 4tos/2058710d-574f-48eb-b61c-d06277e5a9fe.webp"
+            },
+            milestones = milestoneDtos,
+            tasks = tasks.Select(t => MapProjectTask(t, users)).ToArray()
+        });
+    }
+
+    private static async Task<IResult> ListClients(HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (_, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null) return error!;
+        if (string.IsNullOrWhiteSpace(orgId)) return Results.Ok(new { items = Array.Empty<object>() });
+
+        var filter = http.Request.Query["filter"].FirstOrDefault()?.Trim();
+        var search = http.Request.Query["search"].FirstOrDefault()?.Trim();
+
+        var summaries = await BuildClientSummariesAsync(db, orgId, ct);
+        IEnumerable<InternalClientSummary> filtered = summaries;
+        if (string.Equals(filter, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+        {
+            filtered = filtered.Where(c => c.ActiveCount > 0);
+        }
+        else if (string.Equals(filter, "COMPLETED", StringComparison.OrdinalIgnoreCase))
+        {
+            filtered = filtered.Where(c => c.CompletedCount > 0);
+        }
+
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            filtered = filtered.Where(c =>
+                c.FullName.Contains(search, StringComparison.OrdinalIgnoreCase)
+                || c.Email.Contains(search, StringComparison.OrdinalIgnoreCase)
+                || c.Phone.Contains(search, StringComparison.OrdinalIgnoreCase)
+                || c.PrimaryDistrict.Contains(search, StringComparison.OrdinalIgnoreCase));
+        }
+
+        return Results.Ok(new { items = filtered.ToArray() });
+    }
+
+    private static async Task<IResult> GetClientDetail(string clientKey, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (_, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null) return error!;
+        if (string.IsNullOrWhiteSpace(orgId)) return Results.NotFound();
+
+        var summaries = await BuildClientSummariesAsync(db, orgId, ct);
+        var match = summaries.FirstOrDefault(s => string.Equals(s.Key, clientKey, StringComparison.OrdinalIgnoreCase));
+        return match is null ? Results.NotFound() : Results.Ok(match);
+    }
+
+    private static async Task<IResult> GetClientKpis(HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (_, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null) return error!;
+        if (string.IsNullOrWhiteSpace(orgId))
+        {
+            return Results.Ok(new { verifiedClientsCount = 0, activeSitesCount = 0, completedHandoverCount = 0 });
+        }
+
+        var summaries = await BuildClientSummariesAsync(db, orgId, ct);
+        return Results.Ok(new
+        {
+            verifiedClientsCount = summaries.Count,
+            activeSitesCount = summaries.Sum(c => c.ActiveCount),
+            completedHandoverCount = summaries.Sum(c => c.CompletedCount)
+        });
+    }
+
+    private static async Task<IResult> GetClientFinance(string clientKey, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (_, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null) return error!;
+        if (string.IsNullOrWhiteSpace(orgId)) return Results.NotFound();
+
+        var summaries = await BuildClientSummariesAsync(db, orgId, ct);
+        var match = summaries.FirstOrDefault(s => string.Equals(s.Key, clientKey, StringComparison.OrdinalIgnoreCase));
+        if (match is null) return Results.NotFound();
+
+        return Results.Ok(new
+        {
+            totalContractPortfolioLkr = match.TotalContractLkr,
+            verifiedCashReceivedLkr = match.AcknowledgedPaidLkr,
+            pendingClaimValueLkr = match.PendingPaymentLkr,
+            pendingDecisionsCount = match.PendingDecisionsCount,
+            activeProjectsCount = match.ActiveCount,
+            totalProjectsCount = match.Projects.Length
+        });
+    }
+
+    private static async Task<IResult> ListStaffDirectory(HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (_, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null) return error!;
+        if (string.IsNullOrWhiteSpace(orgId))
+        {
+            return Results.Ok(new { ok = true, supervisors = Array.Empty<object>(), assignments = Array.Empty<object>(), assignableProjects = Array.Empty<object>() });
+        }
+
+        var orgProjects = await db.Projects.AsNoTracking().Where(p => p.AwardedContractorOrgId == orgId).ToListAsync(ct);
+        var projById = orgProjects.ToDictionary(p => p.Id);
+        var staffUsers = await db.Users.AsNoTracking().Where(u => u.OrganisationId == orgId && u.AccountCategory != AccountCategories.ContractorPm).ToListAsync(ct);
+        var assignments = await db.Set<StaffAssignment>().AsNoTracking().Where(a => a.OrgId == orgId).ToListAsync(ct);
+        var invitations = await db.Set<StaffInvitation>().AsNoTracking().Where(i => i.OrgId == orgId).ToListAsync(ct);
+
+        var supervisors = staffUsers.Select(u =>
+        {
+            var userAssigns = assignments.Where(a => a.UserId == u.Id && a.IsActive).ToList();
+            return new
+            {
+                id = u.Id,
+                fullName = u.FullName,
+                email = u.Email,
+                phoneNumber = (string?)u.Phone,
+                role = u.AccountCategory == AccountCategories.SiteSupervisor ? "SiteSupervisor" : "SiteEngineer",
+                status = u.AccountState,
+                invitedAt = u.RegisteredAt.ToString("O"),
+                expiresAt = u.RegisteredAt.AddDays(7).ToString("O"),
+                lastLoginAt = u.LastLoginAt?.ToString("O"),
+                assignedProjectIds = userAssigns.Select(a => a.ProjectId).ToArray(),
+                assignedProjectNames = userAssigns.Select(a => projById.TryGetValue(a.ProjectId, out var pr) ? pr.Title : a.ProjectId).ToArray(),
+                userId = (string?)u.Id
+            };
+        }).ToList();
+
+        foreach (var inv in invitations.Where(i => i.Status == "Pending"))
+        {
+            supervisors.Add(new
+            {
+                id = inv.Id,
+                fullName = inv.FullName,
+                email = inv.Email,
+                phoneNumber = (string?)inv.Phone,
+                role = inv.Role,
+                status = "InvitationPending",
+                invitedAt = inv.CreatedAt.ToString("O"),
+                expiresAt = inv.ExpiresAt.ToString("O"),
+                lastLoginAt = (string?)null,
+                assignedProjectIds = Array.Empty<string>(),
+                assignedProjectNames = Array.Empty<string>(),
+                userId = (string?)null
+            });
+        }
+
+        var assignmentDtos = assignments.Select(a => new
+        {
+            id = a.Id,
+            supervisorId = a.UserId,
+            projectId = a.ProjectId,
+            projectName = projById.TryGetValue(a.ProjectId, out var pr) ? pr.Title : a.ProjectId,
+            assignedAt = a.AssignedAt.ToString("O"),
+            assignedBy = a.AssignedByUserId,
+            isActive = a.IsActive
+        }).ToArray();
+
+        return Results.Ok(new
+        {
+            ok = true,
+            supervisors,
+            assignments = assignmentDtos,
+            assignableProjects = orgProjects.Select(p => new { id = p.Id, title = p.Title, code = p.ProjectCode, district = p.District, status = p.Status }).ToArray()
+        });
+    }
+
+    private static async Task<IResult> InviteStaffMember(HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null || actor is null) return error!;
+        if (string.IsNullOrWhiteSpace(orgId)) return Results.BadRequest(new { ok = false, error = "Organisation not linked." });
+
+        var input = await http.Request.ReadFromJsonAsync<StaffInviteCreateInput>(ct);
+        if (input is null || string.IsNullOrWhiteSpace(input.FullName) || string.IsNullOrWhiteSpace(input.Email))
+        {
+            return Results.BadRequest(new { ok = false, error = "FullName and Email are required." });
+        }
+
+        var email = input.Email.Trim().ToLowerInvariant();
+        if (await db.Users.AnyAsync(u => u.Email.ToLower() == email, ct))
+        {
+            return Results.Conflict(new { ok = false, error = "A platform account with this email already exists." });
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var invite = new StaffInvitation
+        {
+            Id = "sinv_" + Guid.NewGuid().ToString("N")[..14],
+            OrgId = orgId,
+            InvitedByUserId = actor.UserId,
+            Email = email,
+            Phone = input.Phone?.Trim() ?? "+94 77 000 0000",
+            Role = input.Role,
+            FullName = input.FullName.Trim(),
+            Status = "Pending",
+            ExpiresAt = now.AddDays(7),
+            CreatedAt = now,
+            InviteTokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Guid.NewGuid().ToString("N")))).ToLowerInvariant()
+        };
+        db.Set<StaffInvitation>().Add(invite);
+        await db.SaveChangesAsync(ct);
+
+        return Results.Ok(new
+        {
+            ok = true,
+            supervisor = new
+            {
+                id = invite.Id,
+                fullName = invite.FullName,
+                email = invite.Email,
+                phoneNumber = invite.Phone,
+                role = invite.Role,
+                status = "InvitationPending",
+                invitedAt = invite.CreatedAt.ToString("O"),
+                expiresAt = invite.ExpiresAt.ToString("O"),
+                assignedProjectIds = input.AssignedProjectIds ?? [],
+                assignedProjectNames = Array.Empty<string>()
+            },
+            assignments = Array.Empty<object>()
+        });
+    }
+
+    private static async Task<IResult> ResendStaffInvitation(string invitationId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (_, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null) return error!;
+
+        var inv = await db.Set<StaffInvitation>().FirstOrDefaultAsync(i => i.Id == invitationId && i.OrgId == orgId, ct);
+        if (inv is null) return Results.NotFound();
+
+        inv.ExpiresAt = DateTimeOffset.UtcNow.AddDays(7);
+        await db.SaveChangesAsync(ct);
+        return Results.Ok(new { ok = true });
+    }
+
+    private static async Task<IResult> RevokeStaffAssignment(string assignmentId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null || actor is null) return error!;
+
+        var body = await http.Request.ReadFromJsonAsync<RevokeStaffInput>(ct);
+        if (body is null || body.Reason.Trim().Length < 5)
+        {
+            return Results.BadRequest(new { ok = false, error = "Revocation reason must be at least 5 characters." });
+        }
+
+        var row = await db.Set<StaffAssignment>().FirstOrDefaultAsync(a => a.Id == assignmentId && a.OrgId == orgId, ct);
+        if (row is null) return Results.NotFound();
+
+        row.IsActive = false;
+        row.RevokedAt = DateTimeOffset.UtcNow;
+        db.Set<AuditLogEvent>().Add(new AuditLogEvent
+        {
+            Id = "aud_" + Guid.NewGuid().ToString("N")[..16],
+            EntityType = "StaffAssignment",
+            EntityId = row.Id,
+            ActionType = "RevokeStaffAccess",
+            ActorUserId = actor.UserId,
+            ActorRole = "ContractorPm",
+            ActorOrgId = orgId,
+            ProjectId = row.ProjectId,
+            Summary = $"Revoked project assignment for {row.UserId}.",
+            Rationale = body.Reason.Trim(),
+            OccurredAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync(ct);
+        return Results.Ok(new { ok = true });
+    }
+
+    private static async Task<IResult> GetProjectFinance(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (_, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null) return error!;
+        var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct);
+        if (project is null) return Results.Forbid();
+
+        var milestones = await db.Set<Milestone>().AsNoTracking().Where(m => m.ProjectId == projectId).ToDictionaryAsync(m => m.Id, m => m.Title, ct);
+        var claims = await db.Set<MilestoneClaim>().AsNoTracking().Where(c => c.ProjectId == projectId).OrderByDescending(c => c.CreatedAt).ToListAsync(ct);
+        var payments = await db.Set<ExternalPaymentRecord>().AsNoTracking().Where(p => p.ProjectId == projectId).OrderByDescending(p => p.CreatedAt).ToListAsync(ct);
+        var expenses = await db.Set<ContractorExpense>().AsNoTracking().Where(e => e.ProjectId == projectId).OrderByDescending(e => e.CreatedAt).ToListAsync(ct);
+        var approvedVariationsMinor = await db.Set<VariationRequest>().AsNoTracking()
+            .Where(v => v.ProjectId == projectId && v.Status == "Approved" && v.AppliedToContract)
+            .SumAsync(v => v.CostImpactMinorUnits, ct);
+        var openPosMinor = await db.Set<ExternalPurchaseOrder>().AsNoTracking()
+            .Where(po => po.ProjectId == projectId && po.Status != "Closed" && po.Status != "Cancelled")
+            .SumAsync(po => po.TotalAmountMinorUnits, ct);
+        var attendance = await db.Set<AttendanceRecord>().AsNoTracking()
+            .Where(a => a.ProjectId == projectId && a.IsPresent)
+            .OrderByDescending(a => a.Date)
+            .Take(50)
+            .ToListAsync(ct);
+        var workers = await db.Set<WorkforceMember>().AsNoTracking().Where(w => w.OrgId == orgId).ToDictionaryAsync(w => w.Id, ct);
+        var defaultMilestoneId = milestones.Keys.FirstOrDefault() ?? "ms-general";
+
+        var salaryPoolShifts = attendance.Select(a =>
+        {
+            workers.TryGetValue(a.WorkforceMemberId, out var w);
+            var dayRate = (w?.DailyWageMinorUnits ?? 450000L) / 100m;
+            var factor = a.HoursWorked >= 8m ? 1m : a.HoursWorked > 0m ? 0.5m : 0m;
+            return new
+            {
+                id = a.Id,
+                date = a.Date.ToString("yyyy-MM-dd"),
+                workerName = w?.FullName ?? "Site Worker",
+                trade = w?.TradeType ?? "General",
+                milestoneId = defaultMilestoneId,
+                shiftHours = (double)a.HoursWorked,
+                calculatedWageLkr = Math.Round(dayRate * factor, 2)
+            };
+        }).ToArray();
+
+        // ApprovedContractMinorUnits already reflects variations applied to baseline; subtract applied variations to derive original baseline.
+        var revisedMinor = project.ApprovedContractMinorUnits > 0
+            ? project.ApprovedContractMinorUnits
+            : (project.BaselineBudgetMinorUnits ?? 0L) + approvedVariationsMinor;
+        var baselineMinor = project.ApprovedContractMinorUnits > 0
+            ? Math.Max(0L, revisedMinor - approvedVariationsMinor)
+            : (project.BaselineBudgetMinorUnits ?? 0L);
+
+        return Results.Ok(new
+        {
+            baselineContractLkr = baselineMinor / 100m,
+            approvedVariationsLkr = approvedVariationsMinor / 100m,
+            revisedContractValueLkr = revisedMinor / 100m,
+            openPosCommitmentLkr = openPosMinor / 100m,
+            salaryPoolShifts,
+            claims = claims.Select(c =>
+            {
+                var claimPayments = payments.Where(p => p.ClaimId == c.Id).ToList();
+                var verifiedMinor = claimPayments.Where(p => p.PmVerificationStatus == "Verified").Sum(p => p.ReceivedAmountMinorUnits ?? p.AmountPaidMinorUnits);
+                var claimedLkr = c.TotalClaimedMinorUnits / 100m;
+                var verifiedLkr = verifiedMinor / 100m;
+                var mTitle = c.MilestoneId is not null && milestones.TryGetValue(c.MilestoneId, out var mt) ? mt : "Project Work Stage";
+                return new
+                {
+                    id = c.Id,
+                    projectId = c.ProjectId,
+                    milestoneId = c.MilestoneId ?? "ms-general",
+                    milestoneTitle = mTitle,
+                    claimNumber = c.ClaimNumber,
+                    claimCategory = c.ClaimType,
+                    title = $"Interim Valuation {c.ClaimNumber}",
+                    supportingEvidenceTitle = $"{c.ClaimNumber} Breakdown & Sign-Off",
+                    evidenceFiles = Array.Empty<string>(),
+                    claimAmountLkr = claimedLkr,
+                    plannedBaseCostLkr = c.BaseAmountMinorUnits / 100m,
+                    variationExtraCostLkr = c.VariationAmountMinorUnits / 100m,
+                    unforeseenExtraCostLkr = c.UnforeseenAmountMinorUnits / 100m,
+                    extraCostReason = c.RejectionReason,
+                    baseAmountLkr = c.BaseAmountMinorUnits / 100m,
+                    variationAmountLkr = c.VariationAmountMinorUnits / 100m,
+                    totalAmountLkr = claimedLkr,
+                    status = c.Status,
+                    submittedAt = c.SubmittedAt.ToString("O"),
+                    verifiedAmountLkr = verifiedLkr,
+                    outstandingBalanceLkr = Math.Max(0m, claimedLkr - verifiedLkr),
+                    remittances = claimPayments.Select(MapRemittanceDto).ToArray()
+                };
+            }).ToArray(),
+            expenses = expenses.Select(e => MapExpenseDto(e)).ToArray()
+        });
+    }
+
+    internal static async Task<IResult> SubmitMilestoneClaim(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (_, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null) return error!;
+        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+
+        var input = await http.Request.ReadFromJsonAsync<CreateClaimInput>(ct);
+        var baseLkr = input?.PlannedBaseCostLkr ?? input?.BaseAmountLkr ?? 0L;
+        var varLkr = input?.VariationExtraCostLkr ?? input?.VariationAmountLkr ?? 0L;
+        var unfLkr = input?.UnforeseenExtraCostLkr ?? 0L;
+        if (input is null || (baseLkr + varLkr + unfLkr) <= 0) return Results.BadRequest(new { error = "Total claim amount must be greater than zero LKR." });
+
+        var milestoneId = !string.IsNullOrWhiteSpace(input.MilestoneId)
+            && await db.Set<Milestone>().AnyAsync(m => m.Id == input.MilestoneId && m.ProjectId == projectId, ct)
+            ? input.MilestoneId
+            : null;
+        var milestoneTitle = milestoneId is not null
+            ? await db.Set<Milestone>().Where(m => m.Id == milestoneId).Select(m => m.Title).FirstOrDefaultAsync(ct) ?? "Project Work Stage"
+            : "Project Work Stage";
+
+        var count = await db.Set<MilestoneClaim>().CountAsync(c => c.ProjectId == projectId, ct);
+        var now = DateTimeOffset.UtcNow;
+        var claimType = !string.IsNullOrWhiteSpace(input.ClaimCategory) ? input.ClaimCategory
+            : !string.IsNullOrWhiteSpace(input.ClaimType) ? input.ClaimType : "MilestoneProgress";
+        var row = new MilestoneClaim
+        {
+            Id = "clm_" + Guid.NewGuid().ToString("N")[..14],
+            ProjectId = projectId,
+            MilestoneId = milestoneId,
+            ClaimNumber = $"CLM-{(projectId.Length >= 4 ? projectId[^4..] : projectId).ToUpperInvariant()}-{count + 1:000}",
+            ClaimType = claimType,
+            BaseAmountMinorUnits = baseLkr * 100L,
+            VariationAmountMinorUnits = varLkr * 100L,
+            UnforeseenAmountMinorUnits = unfLkr * 100L,
+            TotalClaimedMinorUnits = (baseLkr + varLkr + unfLkr) * 100L,
+            Status = input.IsDraft ? "Draft" : "Submitted",
+            SubmittedAt = now,
+            CreatedAt = now
+        };
+        db.Set<MilestoneClaim>().Add(row);
+        await db.SaveChangesAsync(ct);
+
+        return Results.Created($"/v1/contractor/projects/{projectId}/claims/{row.Id}", new
+        {
+            id = row.Id,
+            projectId = row.ProjectId,
+            milestoneId = row.MilestoneId ?? "ms-general",
+            milestoneTitle,
+            claimNumber = row.ClaimNumber,
+            claimCategory = row.ClaimType,
+            title = input.Title,
+            supportingEvidenceTitle = input.SupportingEvidenceTitle ?? $"{input.Title} Breakdown & Sign-Off",
+            evidenceFiles = Array.Empty<string>(),
+            claimAmountLkr = row.TotalClaimedMinorUnits / 100m,
+            plannedBaseCostLkr = row.BaseAmountMinorUnits / 100m,
+            variationExtraCostLkr = row.VariationAmountMinorUnits / 100m,
+            unforeseenExtraCostLkr = row.UnforeseenAmountMinorUnits / 100m,
+            extraCostReason = input.ExtraCostReason,
+            baseAmountLkr = row.BaseAmountMinorUnits / 100m,
+            variationAmountLkr = row.VariationAmountMinorUnits / 100m,
+            totalAmountLkr = row.TotalClaimedMinorUnits / 100m,
+            status = row.Status,
+            submittedAt = row.SubmittedAt.ToString("O"),
+            verifiedAmountLkr = 0m,
+            outstandingBalanceLkr = row.TotalClaimedMinorUnits / 100m,
+            remittances = Array.Empty<object>()
+        });
+    }
+
+    private static async Task<IResult> LogContractorExpense(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null || actor is null || string.IsNullOrWhiteSpace(orgId)) return error ?? Results.Forbid();
+
+        var input = await http.Request.ReadFromJsonAsync<CreateExpenseInput>(ct);
+        if (input is null || input.AmountLkr <= 0) return Results.BadRequest();
+
+        var vendor = !string.IsNullOrWhiteSpace(input.VendorOrRecipient) ? input.VendorOrRecipient : input.PaidTo;
+        var row = new ContractorExpense
+        {
+            Id = "exp_" + Guid.NewGuid().ToString("N")[..14],
+            ProjectId = projectId,
+            OrgId = orgId,
+            ExpenseDate = DateOnly.TryParse(input.ExpenseDate, out var ed) ? ed : DateOnly.FromDateTime(DateTime.UtcNow),
+            Category = string.IsNullOrWhiteSpace(input.Category) ? "Equipment" : input.Category,
+            Description = input.Description,
+            AmountMinorUnits = input.AmountLkr * 100L,
+            PaymentMode = string.IsNullOrWhiteSpace(input.PaymentMode) ? "BankTransfer" : input.PaymentMode,
+            PaidTo = string.IsNullOrWhiteSpace(vendor) ? "External Vendor" : vendor.Trim(),
+            ReceiptUrl = input.ReceiptNumber,
+            LoggedByUserId = actor.UserId,
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        db.Set<ContractorExpense>().Add(row);
+        await db.SaveChangesAsync(ct);
+        return Results.Created($"/v1/contractor/projects/{projectId}/expenses/{row.Id}", MapExpenseDto(row, input.MilestoneId));
+    }
+
+    private static async Task<IResult> VerifyExternalPayment(string paymentId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null || actor is null) return error!;
+
+        var pay = await db.Set<ExternalPaymentRecord>().FirstOrDefaultAsync(p => p.Id == paymentId, ct);
+        if (pay is null) return Results.NotFound();
+        if (!await db.Projects.AnyAsync(p => p.Id == pay.ProjectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+
+        var input = await http.Request.ReadFromJsonAsync<VerifyPaymentInput>(ct);
+        var ackLkr = input?.ActualAmountLkr ?? input?.AmountAcknowledgedLkr ?? (pay.AmountPaidMinorUnits / 100L);
+        if (ackLkr <= 0 || ackLkr * 100L > pay.AmountPaidMinorUnits)
+        {
+            return Results.BadRequest(new { error = "Verified amount must be positive and cannot exceed sent amount." });
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        pay.PmVerificationStatus = "Verified";
+        pay.VerifiedByPmUserId = actor.UserId;
+        pay.VerifiedAt = now;
+        pay.ReconciledAt = now;
+        pay.ReceivedAmountMinorUnits = ackLkr * 100L;
+        if (!string.IsNullOrWhiteSpace(input?.VerificationNote ?? input?.Notes))
+        {
+            pay.Notes = (input?.VerificationNote ?? input?.Notes)!.Trim();
+        }
+
+        var claim = await db.Set<MilestoneClaim>().FirstOrDefaultAsync(c => c.Id == pay.ClaimId, ct);
+        if (claim is not null)
+        {
+            var claimPays = await db.Set<ExternalPaymentRecord>()
+                .AsNoTracking()
+                .Where(p => p.ClaimId == claim.Id)
+                .ToListAsync(ct);
+            var allVerifiedMinor = claimPays.Sum(p =>
+                p.Id == pay.Id
+                    ? (pay.ReceivedAmountMinorUnits ?? pay.AmountPaidMinorUnits)
+                    : (p.PmVerificationStatus == "Verified" ? (p.ReceivedAmountMinorUnits ?? p.AmountPaidMinorUnits) : 0L));
+            claim.Status = allVerifiedMinor >= claim.TotalClaimedMinorUnits ? "PaidAcknowledged" : "PartiallyPaid";
+        }
+
+        await db.SaveChangesAsync(ct);
+        return Results.Ok(MapRemittanceDto(pay));
+    }
+
+    private static async Task<IResult> ListProjectVariations(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (_, orgId, error) = await ResolveContractorAsync(http, db, ct);
+        if (error is not null) return error!;
+        var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct);
+        if (project is null) return Results.Forbid();
+
+        var rows = await db.Set<VariationRequest>().AsNoTracking().Where(v => v.ProjectId == projectId).OrderByDescending(v => v.CreatedAt).ToListAsync(ct);
+        var varIds = rows.Select(r => r.Id).ToArray();
+        var lines = varIds.Length == 0
+            ? new List<VariationLineItem>()
+            : await db.Set<VariationLineItem>().AsNoTracking().Where(l => varIds.Contains(l.VariationId)).ToListAsync(ct);
+
+        var appliedVariationsMinor = rows.Where(v => v.Status == "Approved" && v.AppliedToContract).Sum(v => v.CostImpactMinorUnits);
+        var originalContractMinor = project.ApprovedContractMinorUnits > 0
+            ? Math.Max(0L, project.ApprovedContractMinorUnits - appliedVariationsMinor)
+            : (project.BaselineBudgetMinorUnits ?? 0L);
+
+        var items = rows.Select(v => MapVariationOrderDto(v, lines.Where(l => l.VariationId == v.Id).ToArray())).ToArray();
+        return Results.Ok(new
+        {
+            originalContractValueLkr = originalContractMinor / 100m,
+            originalDurationDays = Math.Max(30, project.RequestedHandoverMonths * 30),
+            originalTargetCompletionDate = (project.ExpectedCompletionDate ?? DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(6))).ToString("yyyy-MM-dd"),
+            items
+        });
+    }
+
+    internal static async Task<IResult> CreateProjectVariation(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null || actor is null) return error!;
+        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+
+        var input = await http.Request.ReadFromJsonAsync<CreateVariationInput>(ct);
+        if (input is null || string.IsNullOrWhiteSpace(input.Title)) return Results.BadRequest();
+
+        var count = await db.Set<VariationRequest>().CountAsync(v => v.ProjectId == projectId, ct);
+        var suffix = projectId.Length >= 4
+            ? projectId[^4..].ToUpperInvariant()
+            : projectId.ToUpperInvariant();
+        var seq = count + 1;
+        string requestCode;
+        do
+        {
+            requestCode = $"VAR-{suffix}-{seq:000}";
+            seq++;
+        }
+        while (await db.Set<VariationRequest>().AnyAsync(v => v.RequestCode == requestCode, ct));
+
+        var costLkr = input.CostImpactLkr ?? 0L;
+        var days = input.ScheduleDays ?? input.TimeImpactDays ?? 0;
+        var desc = !string.IsNullOrWhiteSpace(input.Justification) ? input.Justification : (input.Description ?? input.Title);
+        var row = new VariationRequest
+        {
+            Id = "var_" + Guid.NewGuid().ToString("N")[..14],
+            ProjectId = projectId,
+            RequestCode = requestCode,
+            Title = input.Title.Trim(),
+            Description = desc.Trim(),
+            CostImpactMinorUnits = costLkr * 100L,
+            TimeImpactDays = days,
+            InitiatorRole = "ContractorPM",
+            InitiatorUserId = actor.UserId,
+            Status = input.IsDraft ? "Draft" : "Submitted",
+            OwnerApprovalStatus = "Pending",
+            ContractorApprovalStatus = "Approved",
+            CreatedAt = DateTimeOffset.UtcNow
+        };
+        db.Set<VariationRequest>().Add(row);
+        await db.SaveChangesAsync(ct);
+        return Results.Created($"/v1/contractor/projects/{projectId}/variations/{row.Id}", MapVariationOrderDto(row, []));
+    }
+
+    private static async Task<IResult> ListProjectDocuments(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
+        if (error is not null || actor is null) return error!;
+        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+
+        var items = await BuildProjectDocumentDtosAsync(db, projectId, actor.Role == ActorRole.SiteSupervisor, ct);
+        return Results.Ok(new { items });
+    }
+
+    private static async Task<IResult> GetProjectProcurement(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
+        if (error is not null || actor is null) return error!;
+        if (string.IsNullOrWhiteSpace(orgId)) return Results.Forbid();
+
+        var isSupervisor = actor.Role == ActorRole.SiteSupervisor;
+        var vendors = await db.Set<ExternalVendor>().AsNoTracking().Where(v => v.OrgId == orgId).ToListAsync(ct);
+        var requests = await db.Set<MaterialRequest>().AsNoTracking().Where(r => r.ProjectId == projectId).OrderByDescending(r => r.CreatedAt).ToListAsync(ct);
+        var pos = await db.Set<ExternalPurchaseOrder>().AsNoTracking().Where(p => p.ProjectId == projectId).OrderByDescending(p => p.CreatedAt).ToListAsync(ct);
+        var receipts = await db.Set<MaterialReceipt>().AsNoTracking().Where(r => r.ProjectId == projectId).OrderByDescending(r => r.CreatedAt).ToListAsync(ct);
+
+        var userIds = requests.Select(r => r.RequestedByUserId).Concat(pos.Select(p => p.IssuedByUserId)).Concat(receipts.Select(rc => rc.GateKeeperUserId)).Distinct().ToArray();
+        var users = await db.Users.AsNoTracking().Where(u => userIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+        var vendorLookup = vendors.ToDictionary(v => v.Id, v => v.VendorName);
+        var poLookup = pos.ToDictionary(p => p.Id);
+
+        var mappedRequests = requests.Select(r => MapMaterialRequestDto(r, users)).ToArray();
+        var mappedPos = pos.Select(po => MapPurchaseOrderDto(po, vendorLookup, users, receipts, isSupervisor)).ToArray();
+        var mappedReceipts = receipts.Select(rc => MapMaterialReceiptDto(rc, poLookup, users)).ToArray();
+        var mappedVendors = vendors.Select(v => new
+        {
+            id = v.Id,
+            orgId = v.OrgId,
+            name = v.VendorName,
+            vendorName = v.VendorName,
+            contactPerson = v.ContactPerson,
+            phone = v.Phone,
+            email = v.Email,
+            specialty = v.Category,
+            rating = v.Rating
+        }).ToArray();
+
+        return Results.Ok(new
+        {
+            vendors = mappedVendors,
+            requests = mappedRequests,
+            materialRequests = mappedRequests,
+            purchaseOrders = mappedPos,
+            materialReceipts = mappedReceipts
+        });
+    }
+
+    private static async Task<IResult> GetProjectHandover(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (_, orgId, error) = await ResolveContractorAsync(http, db, ct);
+        if (error is not null) return error!;
+        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+
+        var handover = await db.Set<DigitalHandover>().AsNoTracking().FirstOrDefaultAsync(h => h.ProjectId == projectId, ct);
+        var packages = await BuildHandoverPackagesAsync(db, projectId, handover, ct);
+        return Results.Ok(new { handover, packages });
+    }
+
+    private static async Task<IResult> ListProjectChat(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
+        if (error is not null || actor is null) return error!;
+        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+
+        var isSupervisor = actor.Role == ActorRole.SiteSupervisor;
+        var threads = await db.Set<ProjectChatThread>().AsNoTracking().Where(t => t.ProjectId == projectId).ToListAsync(ct);
+        var visibleThreads = isSupervisor
+            ? threads.Where(t => !string.Equals(t.Visibility, "OwnerAndPm", StringComparison.OrdinalIgnoreCase)).ToList()
+            : threads;
+        var threadLookup = visibleThreads.ToDictionary(t => t.Id);
+
+        var messages = await db.Set<ProjectChatMessage>().AsNoTracking().Where(m => m.ProjectId == projectId).OrderBy(m => m.SentAt).ToListAsync(ct);
+        var filteredMsgs = messages.Where(m => threadLookup.ContainsKey(m.ThreadId)).ToList();
+
+        var senderIds = filteredMsgs.Select(m => m.SenderUserId).Distinct().ToArray();
+        var users = await db.Users.AsNoTracking().Where(u => senderIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, ct);
+
+        var mappedItems = filteredMsgs.Select(m => MapChatMessageDto(m, threadLookup[m.ThreadId], users)).ToArray();
+        return Results.Ok(new { items = mappedItems, threads = visibleThreads, messages = filteredMsgs });
+    }
+
+    private static async Task<IResult> SendProjectChatMessage(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
+        if (error is not null || actor is null) return error!;
+        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+
+        var input = await http.Request.ReadFromJsonAsync<ContractorChatSendInput>(ct);
+        var bodyText = (!string.IsNullOrWhiteSpace(input?.Text) ? input!.Text : input?.BodyText)?.Trim();
+        if (input is null || string.IsNullOrWhiteSpace(bodyText)) return Results.BadRequest();
+
+        var channel = string.Equals(input.Channel, "InternalTeam", StringComparison.OrdinalIgnoreCase)
+            ? "InternalTeam"
+            : "OwnerContractor";
+        if (actor.Role == ActorRole.SiteSupervisor && channel == "OwnerContractor")
+        {
+            return Results.Forbid();
+        }
+
+        var targetVisibility = channel == "InternalTeam" ? "InternalTeam" : "OwnerAndPm";
+        var targetKind = channel == "InternalTeam" ? "InternalSite" : "ProjectGeneral";
+
+        ProjectChatThread? thread = null;
+        if (!string.IsNullOrWhiteSpace(input.ThreadId))
+        {
+            thread = await db.Set<ProjectChatThread>().FirstOrDefaultAsync(t => t.Id == input.ThreadId && t.ProjectId == projectId, ct);
+        }
+        thread ??= await db.Set<ProjectChatThread>().FirstOrDefaultAsync(t => t.ProjectId == projectId && t.Visibility == targetVisibility, ct);
+        if (thread is null)
+        {
+            thread = new ProjectChatThread
+            {
+                Id = "thr_" + Guid.NewGuid().ToString("N")[..12],
+                ProjectId = projectId,
+                ThreadKind = targetKind,
+                Visibility = targetVisibility,
+                CreatedByUserId = actor.UserId,
+                CreatedAt = DateTimeOffset.UtcNow
+            };
+            db.Set<ProjectChatThread>().Add(thread);
+        }
+
+        var msg = new ProjectChatMessage
+        {
+            Id = "msg_" + Guid.NewGuid().ToString("N")[..14],
+            ThreadId = thread.Id,
+            ProjectId = projectId,
+            SenderUserId = actor.UserId,
+            BodyText = bodyText,
+            SourceLocale = "en",
+            SentAt = DateTimeOffset.UtcNow
+        };
+        db.Set<ProjectChatMessage>().Add(msg);
+        await db.SaveChangesAsync(ct);
+
+        var sender = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == actor.UserId, ct);
+        var users = sender is null ? new Dictionary<string, User>() : new Dictionary<string, User> { [sender.Id] = sender };
+        return Results.Created($"/v1/contractor/projects/{projectId}/chat/{msg.Id}", MapChatMessageDto(msg, thread, users));
+    }
+
+    private static async Task<IResult> ListContractorNotifications(HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, _, error) = await ResolveContractorAsync(http, db, ct);
+        if (error is not null || actor is null) return error!;
+
+        var isSupervisor = actor.Role == ActorRole.SiteSupervisor;
+        var rows = await db.Set<Notification>().AsNoTracking()
+            .Where(n => n.RecipientUserId == actor.UserId)
+            .OrderByDescending(n => n.CreatedAt)
+            .Take(50)
+            .ToListAsync(ct);
+
+        var items = rows.Select(n =>
+        {
+            var route = n.DeepLinkRoute ?? (isSupervisor ? "/supervisor/dashboard" : "/contractor/dashboard");
+            if (isSupervisor && (route.Contains("finance", StringComparison.OrdinalIgnoreCase)
+                || route.Contains("variation", StringComparison.OrdinalIgnoreCase)
+                || route.Contains("tenders", StringComparison.OrdinalIgnoreCase)
+                || route.Contains("agreements", StringComparison.OrdinalIgnoreCase)))
+            {
+                route = string.IsNullOrWhiteSpace(n.ProjectId)
+                    ? "/supervisor/dashboard"
+                    : $"/supervisor/sites/{n.ProjectId}?tab=tasks";
+            }
+
+            return new
+            {
+                id = n.Id,
+                recipientUserId = n.RecipientUserId,
+                targetRole = isSupervisor ? "SiteSupervisor" : "ContractorPM",
+                projectId = n.ProjectId,
+                title = n.Title,
+                message = n.Body,
+                time = n.CreatedAt.ToString("g"),
+                timestamp = n.CreatedAt.ToString("O"),
+                category = n.Category,
+                isRead = n.IsRead,
+                route,
+                targetEntityId = n.SourceEntityId
+            };
+        }).ToArray();
+
+        return Results.Ok(new { items, unreadCount = items.Count(i => !i.isRead) });
+    }
+
+    private static async Task<IResult> MarkContractorNotificationRead(string notificationId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, _, error) = await ResolveContractorAsync(http, db, ct);
+        if (error is not null || actor is null) return error!;
+
+        var n = await db.Set<Notification>().FirstOrDefaultAsync(x => x.Id == notificationId && x.RecipientUserId == actor.UserId, ct);
+        if (n is null) return Results.NotFound();
+
+        n.IsRead = true;
+        n.ReadAt ??= DateTimeOffset.UtcNow;
+        await db.SaveChangesAsync(ct);
+        return Results.Ok(new { ok = true, id = n.Id, isRead = n.IsRead });
+    }
+
+    private static async Task<IResult> MarkAllContractorNotificationsRead(HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, _, error) = await ResolveContractorAsync(http, db, ct);
+        if (error is not null || actor is null) return error!;
+
+        var unread = await db.Set<Notification>().Where(x => x.RecipientUserId == actor.UserId && !x.IsRead).ToListAsync(ct);
+        var now = DateTimeOffset.UtcNow;
+        foreach (var n in unread)
+        {
+            n.IsRead = true;
+            n.ReadAt = now;
+        }
+        await db.SaveChangesAsync(ct);
+        return Results.Ok(new { ok = true, updatedCount = unread.Count });
+    }
+
+    internal static object MapRemittanceDto(ExternalPaymentRecord p) => new
+    {
+        id = p.Id,
+        claimId = p.ClaimId,
+        projectId = p.ProjectId,
+        referenceNumber = p.PaymentRef,
+        paymentMethod = p.PaymentMethod,
+        bankName = p.BankName,
+        amountSentLkr = p.AmountPaidMinorUnits / 100m,
+        dateSent = p.PaymentDate.ToString("yyyy-MM-dd"),
+        slipUrl = p.SlipImageUrl,
+        contractorAcknowledged = p.PmVerificationStatus == "Verified",
+        amountAcknowledgedLkr = p.PmVerificationStatus == "Verified" ? (p.ReceivedAmountMinorUnits ?? p.AmountPaidMinorUnits) / 100m : (decimal?)null,
+        acknowledgedAt = p.VerifiedAt?.ToString("O"),
+        acknowledgedByName = p.VerifiedByPmUserId,
+        verifiedAt = p.VerifiedAt?.ToString("O"),
+        isDiscrepancy = p.PmVerificationStatus == "Disputed" || (p.ReceivedAmountMinorUnits is not null && p.ReceivedAmountMinorUnits < p.AmountPaidMinorUnits),
+        disputeNotes = p.Notes,
+        officialReceiptNumber = p.PmVerificationStatus == "Verified" ? $"REC-{p.PaymentRef}" : null
+    };
+
+    internal static object MapExpenseDto(ContractorExpense e, string? milestoneId = null) => new
+    {
+        id = e.Id,
+        projectId = e.ProjectId,
+        milestoneId = milestoneId ?? "ms-general",
+        date = e.ExpenseDate.ToString("yyyy-MM-dd"),
+        category = e.Category,
+        description = e.Description,
+        vendorOrRecipient = e.PaidTo,
+        paidTo = e.PaidTo,
+        amountLkr = e.AmountMinorUnits / 100m,
+        paymentMode = e.PaymentMode,
+        receiptNumber = e.ReceiptUrl ?? e.Id,
+        isPaid = true
+    };
+
+    internal static object MapVariationOrderDto(VariationRequest v, VariationLineItem[] lines)
+    {
+        var costLkr = v.CostImpactMinorUnits / 100m;
+        var originRole = v.InitiatorRole.Equals("Owner", StringComparison.OrdinalIgnoreCase) ? "Owner" : "ContractorPM";
+        var status = v.Status switch
+        {
+            "PendingOwner" => "Submitted",
+            "RevisionRequested" => "Returned",
+            _ => v.Status
+        };
+        return new
+        {
+            id = v.Id,
+            projectId = v.ProjectId,
+            voNumber = v.RequestCode,
+            title = v.Title,
+            description = v.Description,
+            reason = v.Description,
+            category = "ClientUpgrade",
+            originRole,
+            status,
+            currentVersion = (int)Math.Max(1, v.RowVersion),
+            assessedCostImpactLkr = costLkr,
+            assessedScheduleDays = v.TimeImpactDays,
+            costImpactMinorUnits = v.CostImpactMinorUnits,
+            timeImpactDays = v.TimeImpactDays,
+            breakdownItems = lines.Select(l => new { category = "Materials", amountLkr = l.AmountMinorUnits / 100m, description = l.ItemDescription }).ToArray(),
+            contractorNotes = v.Description,
+            ownerDecisionNotes = v.RejectionReason,
+            appliedToBaseline = v.AppliedToContract,
+            appliedToContract = v.AppliedToContract,
+            appliedAt = v.ApprovedAt?.ToString("O"),
+            createdAt = v.CreatedAt.ToString("O"),
+            submittedAt = status != "Draft" ? v.CreatedAt.ToString("O") : null,
+            decidedAt = v.ApprovedAt?.ToString("O"),
+            history = new[]
+            {
+                new
+                {
+                    id = "hist-" + v.Id,
+                    version = 1,
+                    action = status == "Draft" ? "DraftCreated" : "SubmittedForApproval",
+                    actorName = originRole == "Owner" ? "Project Owner" : "Contractor PM",
+                    actorRole = originRole,
+                    timestamp = v.CreatedAt.ToString("O"),
+                    costImpactLkr = costLkr,
+                    scheduleImpactDays = v.TimeImpactDays,
+                    notes = v.Description
+                }
+            }
+        };
+    }
+
+    internal static async Task<object[]> BuildProjectDocumentDtosAsync(BuildZyncDbContext db, string projectId, bool supervisorRedacted, CancellationToken ct)
+    {
+        var docs = await db.Set<ProjectDocument>().AsNoTracking().Where(d => d.ProjectId == projectId).OrderByDescending(d => d.UpdatedAt).ToListAsync(ct);
+        if (supervisorRedacted)
+        {
+            docs = docs.Where(d => d.Category is "Architectural" or "Structural" or "MEP").ToList();
+        }
+        if (docs.Count == 0) return [];
+
+        var docIds = docs.Select(d => d.Id).ToArray();
+        var revisions = await db.Set<DocumentRevision>().AsNoTracking().Where(r => docIds.Contains(r.DocumentId)).OrderByDescending(r => r.CreatedAt).ToListAsync(ct);
+        var revIds = revisions.Select(r => r.Id).ToArray();
+        var comments = revIds.Length == 0 ? [] : await db.Set<DocumentComment>().AsNoTracking().Where(c => revIds.Contains(c.DocumentRevisionId)).OrderByDescending(c => c.CreatedAt).ToListAsync(ct);
+        var assetIds = revisions.Select(r => r.FileAssetId).Distinct().ToArray();
+        var assets = assetIds.Length == 0 ? new Dictionary<string, FileAsset>() : await db.Set<FileAsset>().AsNoTracking().Where(a => assetIds.Contains(a.Id)).ToDictionaryAsync(a => a.Id, ct);
+        var userIds = docs.Select(d => d.UploadedByUserId).Concat(revisions.Select(r => r.UploadedByUserId)).Concat(comments.Select(c => c.SenderUserId)).Distinct().ToArray();
+        var users = userIds.Length == 0 ? new Dictionary<string, User>() : await db.Users.AsNoTracking().Where(u => userIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, ct);
+
+        return docs.Select(d =>
+        {
+            var docRevs = revisions.Where(r => r.DocumentId == d.Id).ToList();
+            if (supervisorRedacted)
+            {
+                docRevs = docRevs.Where(r => string.Equals(r.PublicationState, "Published", StringComparison.OrdinalIgnoreCase)).ToList();
+            }
+            var docRevIds = docRevs.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+            var revDtos = docRevs.Select(r =>
+            {
+                assets.TryGetValue(r.FileAssetId, out var ast);
+                users.TryGetValue(r.UploadedByUserId, out var up);
+                var pubUser = r.PublishedByPmUserId is not null && users.TryGetValue(r.PublishedByPmUserId, out var pu) ? pu.FullName : null;
+                var isPublished = string.Equals(r.PublicationState, "Published", StringComparison.OrdinalIgnoreCase);
+                var isWithdrawn = string.Equals(r.PublicationState, "Withdrawn", StringComparison.OrdinalIgnoreCase);
+                var isVerified = string.Equals(r.ReviewState, "Reviewed", StringComparison.OrdinalIgnoreCase) || isPublished;
+                return new
+                {
+                    id = r.Id,
+                    revision = r.RevisionCode,
+                    fileAssetId = r.FileAssetId,
+                    fileName = ast?.ObjectKey.Split('/').LastOrDefault() ?? $"{d.DocCode}_{r.RevisionCode}.pdf",
+                    fileUrl = ast is { StorageState: "Active" } && ast.ObjectKey.StartsWith("projects/", StringComparison.OrdinalIgnoreCase)
+                        ? $"/v1/files/{ast.Id}/download-url"
+                        : (d.FileUrl ?? $"/assets/documents/{d.DocCode}_{r.RevisionCode}.pdf"),
+                    fileSizeBytes = ast?.SizeBytes ?? 1024000L,
+                    fileMimeType = ast?.MimeType ?? "application/pdf",
+                    uploadedByUserId = r.UploadedByUserId,
+                    uploadedByName = up?.FullName ?? "Contractor PM",
+                    uploadedAt = r.CreatedAt.ToString("O"),
+                    techReviewerName = isVerified ? (pubUser ?? up?.FullName ?? "Contractor PM") : null,
+                    techReviewDate = isVerified ? r.CreatedAt.ToString("yyyy-MM-dd") : null,
+                    techReviewOutcome = isVerified ? "Approved by Contractor Technical Lead" : null,
+                    isTechnicallyVerified = isVerified,
+                    isPublishedToOwner = isPublished,
+                    publishedAt = r.PublishedAt?.ToString("O"),
+                    publishedByName = pubUser,
+                    isSuperseded = string.Equals(r.PublicationState, "Superseded", StringComparison.OrdinalIgnoreCase),
+                    isWithdrawn,
+                    requiresAcknowledgement = d.RequiresOwnerAcknowledgement,
+                    isAcknowledgedByOwner = r.AcknowledgedByOwnerAt is not null,
+                    acknowledgedAt = r.AcknowledgedByOwnerAt?.ToString("O")
+                };
+            }).ToArray();
+
+            var comDtos = comments.Where(c => docRevIds.Contains(c.DocumentRevisionId)).Select(c =>
+            {
+                users.TryGetValue(c.SenderUserId, out var cu);
+                var revCode = docRevs.FirstOrDefault(r => r.Id == c.DocumentRevisionId)?.RevisionCode ?? d.CurrentRevision;
+                return new
+                {
+                    id = c.Id,
+                    authorId = c.SenderUserId,
+                    authorRole = cu?.AccountCategory ?? "ContractorPM",
+                    authorName = cu?.FullName ?? "Team Member",
+                    text = c.CommentText,
+                    revision = revCode,
+                    timestamp = c.CreatedAt.ToString("O")
+                };
+            }).ToArray();
+
+            return (object)new
+            {
+                id = d.Id,
+                projectId = d.ProjectId,
+                title = d.Title,
+                category = d.Category,
+                revisions = revDtos,
+                comments = comDtos,
+                createdAt = d.CreatedAt.ToString("O")
+            };
+        }).ToArray();
+    }
+
+    internal static object MapMaterialRequestDto(MaterialRequest r, Dictionary<string, string> users) => new
+    {
+        id = r.Id,
+        projectId = r.ProjectId,
+        taskId = r.TaskId,
+        materialName = r.MaterialName,
+        specification = r.Specification,
+        unit = r.Unit,
+        requestedQty = r.RequestedQty,
+        needByDate = r.NeedByDate.ToString("yyyy-MM-dd"),
+        requestedByUserId = r.RequestedByUserId,
+        requestedByName = users.TryGetValue(r.RequestedByUserId, out var n) ? n : "Site Team",
+        status = r.Status,
+        createdAt = r.CreatedAt.ToString("O"),
+        requiresOwnerSelection = r.RequiresOwnerSelection,
+        selectionCategory = r.SelectionCategory,
+        linkedDecisionId = r.LinkedDecisionId,
+        selectionStatus = r.SelectionStatus,
+        selectedOptionName = r.SelectedOptionName
+    };
+
+    internal static object MapPurchaseOrderDto(ExternalPurchaseOrder po, Dictionary<string, string> vendorLookup, Dictionary<string, string> users, List<MaterialReceipt> receipts, bool isSupervisor)
+    {
+        string matName = "Construction Material";
+        string unit = "Units";
+        decimal qty = 1m;
+        string? spec = null;
+        try
+        {
+            using var doc = JsonDocument.Parse(po.Items);
+            if (doc.RootElement.ValueKind == JsonValueKind.Array && doc.RootElement.GetArrayLength() > 0)
+            {
+                var first = doc.RootElement[0];
+                if (first.TryGetProperty("materialName", out var mn)) matName = mn.GetString() ?? matName;
+                if (first.TryGetProperty("unit", out var un)) unit = un.GetString() ?? unit;
+                if (first.TryGetProperty("orderedQty", out var qt) && qt.TryGetDecimal(out var qd)) qty = qd;
+                if (first.TryGetProperty("specification", out var sp)) spec = sp.GetString();
+            }
+        }
+        catch (JsonException) { }
+
+        decimal received = 0m;
+        foreach (var rc in receipts.Where(r => r.PoId == po.Id))
+        {
+            try
+            {
+                using var rdoc = JsonDocument.Parse(rc.ItemsReceived);
+                if (rdoc.RootElement.TryGetProperty("acceptedQty", out var aq) && aq.TryGetDecimal(out var aqd)) received += aqd;
+            }
+            catch (JsonException) { }
+        }
+
+        var totalLkr = po.TotalAmountMinorUnits / 100m;
+        var unitPriceLkr = qty > 0 ? Math.Round(totalLkr / qty, 2) : totalLkr;
+
+        return new
+        {
+            id = po.Id,
+            projectId = po.ProjectId,
+            materialRequestId = po.MaterialRequestId,
+            vendorId = po.VendorId,
+            vendorName = vendorLookup.TryGetValue(po.VendorId, out var vn) ? vn : "Vendor",
+            poNumber = po.PoNumber,
+            materialName = matName,
+            selectedSpecification = spec,
+            unit,
+            orderedQty = qty,
+            receivedQty = received,
+            unitPriceLkr = isSupervisor ? 0m : unitPriceLkr,
+            totalPoLkr = isSupervisor ? 0m : totalLkr,
+            expectedDeliveryDate = po.ExpectedDeliveryDate.ToString("yyyy-MM-dd"),
+            status = po.Status,
+            approvedByPmName = users.TryGetValue(po.IssuedByUserId, out var pn) ? pn : "Contractor PM",
+            createdAt = po.CreatedAt.ToString("O")
+        };
+    }
+
+    internal static object MapMaterialReceiptDto(MaterialReceipt rc, Dictionary<string, ExternalPurchaseOrder> poLookup, Dictionary<string, string> users)
+    {
+        poLookup.TryGetValue(rc.PoId, out var po);
+        decimal accepted = 0m, damaged = 0m, rejected = 0m;
+        string matName = "Delivery Material";
+        try
+        {
+            using var doc = JsonDocument.Parse(rc.ItemsReceived);
+            if (doc.RootElement.TryGetProperty("acceptedQty", out var aq) && aq.TryGetDecimal(out var a)) accepted = a;
+            if (doc.RootElement.TryGetProperty("damagedQty", out var dq) && dq.TryGetDecimal(out var d)) damaged = d;
+            if (doc.RootElement.TryGetProperty("rejectedQty", out var rq) && rq.TryGetDecimal(out var r)) rejected = r;
+            if (doc.RootElement.TryGetProperty("materialName", out var mn)) matName = mn.GetString() ?? matName;
+        }
+        catch (JsonException) { }
+
+        return new
+        {
+            id = rc.Id,
+            projectId = rc.ProjectId,
+            poId = rc.PoId,
+            poNumber = po?.PoNumber ?? rc.GrnNumber,
+            materialName = matName,
+            deliveryNoteNo = rc.DeliveryNoteNo,
+            receivedDate = rc.ReceivedDate.ToString("yyyy-MM-dd"),
+            acceptedQty = accepted,
+            rejectedQty = rejected,
+            damagedQty = damaged,
+            photoUrl = rc.DeliverySlipPhotoUrl,
+            photoUrls = new[] { rc.DeliverySlipPhotoUrl },
+            notes = rc.DiscrepanciesNote ?? "Gate receipt attested.",
+            attestedByUserId = rc.GateKeeperUserId,
+            attestedByName = users.TryGetValue(rc.GateKeeperUserId, out var gn) ? gn : "Site Supervisor",
+            attestedRole = "SiteSupervisor",
+            pmDisputed = string.Equals(rc.ConditionStatus, "Discrepancy", StringComparison.OrdinalIgnoreCase) && !string.Equals(rc.ReviewStatus, "Resolved", StringComparison.OrdinalIgnoreCase),
+            disputeResolutionNotes = string.Equals(rc.ReviewStatus, "Resolved", StringComparison.OrdinalIgnoreCase) ? rc.DiscrepanciesNote : null
+        };
+    }
+
+    internal static async Task<object[]> BuildHandoverPackagesAsync(BuildZyncDbContext db, string projectId, DigitalHandover? handover, CancellationToken ct)
+    {
+        if (handover is null) return [];
+
+        var snapshotEvent = await db.Set<HandoverEvent>().AsNoTracking()
+            .Where(e => e.HandoverId == handover.Id && e.EventType == "PackageMetadataSnapshot" && e.Reason != null)
+            .OrderByDescending(e => e.OccurredAt)
+            .Select(e => e.Reason)
+            .FirstOrDefaultAsync(ct);
+
+        if (!string.IsNullOrWhiteSpace(snapshotEvent))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(snapshotEvent);
+                return [JsonSerializer.Deserialize<object>(doc.RootElement.GetRawText())!];
+            }
+            catch (JsonException) { }
+        }
+
+        return
+        [
+            new
+            {
+                id = handover.Id,
+                projectId = handover.ProjectId,
+                version = "v1.0",
+                status = handover.Status,
+                submissionDate = handover.SubmittedAt?.ToString("O"),
+                acknowledgedAt = handover.AcceptedByOwnerAt?.ToString("O"),
+                returnReason = handover.ReturnReason,
+                checklistItems = new[]
+                {
+                    new { id = "chk-asbuilt", category = "Drawings", title = "Final As-Built Structural & MEP Set", description = "Verified construction record drawings.", isRequired = true, isCompleted = true },
+                    new { id = "chk-warranty", category = "Warranties", title = "Manufacturer Equipment & Waterproofing Warranties", description = "Signed warranty certificates.", isRequired = true, isCompleted = !string.IsNullOrWhiteSpace(handover.WarrantyDocsPackUrl) },
+                    new { id = "chk-coc", category = "Statutory", title = "Certificate of Conformity (COC)", description = "Local authority closeout sign-off.", isRequired = true, isCompleted = !string.IsNullOrWhiteSpace(handover.CompletionCertificateUrl) }
+                },
+                warranties = Array.Empty<object>(),
+                asBuiltDrawings = Array.Empty<object>(),
+                manualDocuments = Array.Empty<string>(),
+                completionEvidences = Array.Empty<object>(),
+                outstandingIssues = Array.Empty<string>(),
+                createdAt = handover.CreatedAt.ToString("O"),
+                updatedAt = (handover.SubmittedAt ?? handover.CreatedAt).ToString("O"),
+                isCurrentVersion = true
+            }
+        ];
+    }
+
+    private static object MapChatMessageDto(ProjectChatMessage m, ProjectChatThread thread, Dictionary<string, User> users)
+    {
+        users.TryGetValue(m.SenderUserId, out var u);
+        var senderRole = u?.AccountCategory switch
+        {
+            AccountCategories.ContractorPm => "ContractorPM",
+            AccountCategories.SiteSupervisor => "SiteSupervisor",
+            "SiteEngineer" => "SiteEngineer",
+            _ => "ProjectOwner"
+        };
+        var channel = string.Equals(thread.Visibility, "InternalTeam", StringComparison.OrdinalIgnoreCase)
+            ? "InternalTeam"
+            : "OwnerContractor";
+        return new
+        {
+            id = m.Id,
+            projectId = m.ProjectId,
+            channel,
+            senderId = m.SenderUserId,
+            senderName = u?.FullName ?? senderRole,
+            senderRole,
+            text = m.BodyText,
+            originalLanguage = m.SourceLocale ?? "en",
+            timestamp = m.SentAt.ToString("O"),
+            isFormalized = false
+        };
+    }
+
+    private static async Task<IResult> ListOrgAuditEvents(HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (_, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null || string.IsNullOrWhiteSpace(orgId)) return error ?? Results.Forbid();
+
+        var projectsCount = await db.Projects.AsNoTracking().CountAsync(p => p.AwardedContractorOrgId == orgId, ct);
+        var agreementsCount = await db.Set<Agreement>().AsNoTracking().CountAsync(a => a.OrgId == orgId && a.ContractorSigned, ct);
+        var auditRows = await db.Set<AuditLogEvent>().AsNoTracking()
+            .Where(a => a.ActorOrgId == orgId)
+            .OrderByDescending(a => a.OccurredAt)
+            .Take(100)
+            .ToListAsync(ct);
+
+        var notifCount = await db.Set<Notification>().AsNoTracking().CountAsync(n => n.RecipientUserId != null && projectsCount >= 0, ct);
+        return Results.Ok(new
+        {
+            stats = new
+            {
+                projectsTracked = projectsCount,
+                signedAgreements = agreementsCount,
+                auditEventsCount = auditRows.Count,
+                notificationsCount = notifCount
+            },
+            items = auditRows.Select(a => new
+            {
+                id = a.Id,
+                timestamp = a.OccurredAt.ToString("O"),
+                eventType = a.ActionType,
+                category = a.EntityType.Contains("Agreement") ? "Contract" : a.EntityType.Contains("Payment") ? "Finance" : "Security",
+                actorName = a.ActorRole,
+                actorRole = a.ActorRole,
+                projectRef = a.ProjectId ?? "Organization Level",
+                description = a.Summary,
+                status = "Verified"
+            }).ToArray()
+        });
+    }
+
+    internal static object MapProjectTaskPublic(ProjectTask t, Dictionary<string, string> users) => MapProjectTask(t, users);
+
+    private static object MapProjectTask(ProjectTask t, Dictionary<string, string> users)
+    {
+        string[] evidencePhotos = [];
+        try { evidencePhotos = JsonSerializer.Deserialize<string[]>(t.EvidencePhotos, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? []; } catch (JsonException) { }
+        var status = t.OwnerAccepted ? "Accepted" : t.PublishedToOwner ? "Published" : t.Status;
+        var pmReview = t.PublishedToOwner ? "Published" : t.Status == "ReportedComplete" ? "AwaitingReview" : t.Status == "InProgress" && !string.IsNullOrWhiteSpace(t.OwnerIssueNote) ? "Returned" : "NotSubmitted";
+        return new
+        {
+            id = t.Id,
+            projectId = t.ProjectId,
+            milestoneId = t.MilestoneId,
+            title = t.Title,
+            description = t.Description ?? string.Empty,
+            reportedPercentage = t.CompletionPct,
+            publishedPercentage = t.PublishedToOwner ? t.CompletionPct : 0,
+            acceptedPercentage = t.OwnerAccepted ? 100 : 0,
+            status,
+            pmReviewStatus = pmReview,
+            assignedSupervisorId = t.AssignedToUserId,
+            assigneeName = t.AssignedToUserId is not null && users.TryGetValue(t.AssignedToUserId, out var n) ? n : "Assigned Staff",
+            dueDate = t.PlannedEndDate.ToString("yyyy-MM-dd"),
+            evidencePhotos,
+            photoUrls = evidencePhotos,
+            publishedToOwner = t.PublishedToOwner,
+            ownerIssueNote = t.OwnerIssueNote,
+            blockerReason = status == "Blocked" ? t.OwnerIssueNote : null,
+            pmReturnReason = pmReview == "Returned" ? t.OwnerIssueNote : null,
+            isRectificationTask = t.TaskCode.StartsWith("RCT-", StringComparison.OrdinalIgnoreCase),
+            evidenceHistory = Array.Empty<object>(),
+            version = (int)t.RowVersion
+        };
+    }
+
+    private sealed record InternalClientSummary(
+        string Key,
+        string OwnerUserId,
+        string FullName,
+        string Initials,
+        string Email,
+        string Phone,
+        string Classification,
+        string AccountState,
+        string PreferredLocale,
+        string PrimaryDistrict,
+        object[] Projects,
+        int ActiveCount,
+        int CompletedCount,
+        long TotalContractLkr,
+        long AcknowledgedPaidLkr,
+        long PendingPaymentLkr,
+        int PendingDecisionsCount);
+
+    private static async Task<List<InternalClientSummary>> BuildClientSummariesAsync(
+        BuildZyncDbContext db,
+        string orgId,
+        CancellationToken ct)
+    {
+        var projects = await db.Projects.AsNoTracking()
+            .Where(p => p.AwardedContractorOrgId == orgId && p.OwnerUserId != null)
+            .ToListAsync(ct);
+        var ownerIds = projects.Select(p => p.OwnerUserId!).Distinct().ToArray();
+        var owners = await db.Users.AsNoTracking().Where(u => ownerIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, ct);
+        var projIds = projects.Select(p => p.Id).ToArray();
+        var claims = await db.Set<MilestoneClaim>().AsNoTracking().Where(c => projIds.Contains(c.ProjectId)).ToListAsync(ct);
+        var payments = await db.Set<ExternalPaymentRecord>().AsNoTracking().Where(p => projIds.Contains(p.ProjectId)).ToListAsync(ct);
+        var decisions = await db.Set<OwnerDecisionItem>().AsNoTracking().Where(d => projIds.Contains(d.ProjectId) && d.Status == "Pending").ToListAsync(ct);
+        var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => projIds.Contains(t.ProjectId)).ToListAsync(ct);
+
+        var result = new List<InternalClientSummary>();
+        foreach (var group in projects.GroupBy(p => p.OwnerUserId!))
+        {
+            if (!owners.TryGetValue(group.Key, out var owner)) continue;
+            var ownerProjects = group.ToList();
+            var ownerProjIds = ownerProjects.Select(p => p.Id).ToHashSet(StringComparer.Ordinal);
+            var paidMinor = payments.Where(p => ownerProjIds.Contains(p.ProjectId) && p.PmVerificationStatus == "Verified").Sum(p => p.ReceivedAmountMinorUnits ?? p.AmountPaidMinorUnits);
+            var claimedMinor = claims.Where(c => ownerProjIds.Contains(c.ProjectId)).Sum(c => c.TotalClaimedMinorUnits);
+            var parts = owner.FullName.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            var initials = string.Concat(parts.Take(2).Select(x => char.ToUpperInvariant(x[0])));
+
+            result.Add(new InternalClientSummary(
+                Key: owner.Id,
+                OwnerUserId: owner.Id,
+                FullName: owner.FullName,
+                Initials: string.IsNullOrEmpty(initials) ? "OW" : initials,
+                Email: owner.Email,
+                Phone: owner.Phone,
+                Classification: ownerProjects.Count > 1 ? "Repeat Property Investor" : "Residential Homeowner",
+                AccountState: owner.AccountState,
+                PreferredLocale: owner.PreferredLocale,
+                PrimaryDistrict: ownerProjects[0].District,
+                Projects: ownerProjects.Select(pr =>
+                {
+                    var pTasks = tasks.Where(t => t.ProjectId == pr.Id).ToList();
+                    var rep = pTasks.Count > 0 ? (int)Math.Round(pTasks.Average(t => t.CompletionPct)) : 30;
+                    var acc = pTasks.Count > 0 ? (int)Math.Round(pTasks.Count(t => t.OwnerAccepted) * 100.0 / pTasks.Count) : 20;
+                    return (object)new
+                    {
+                        id = pr.Id,
+                        title = pr.Title,
+                        category = pr.ProjectType,
+                        district = pr.District,
+                        privateSiteAddress = pr.Location,
+                        sizeDescription = $"{pr.RequestedHandoverMonths} Months",
+                        status = pr.Status == "COMPLETED" ? "Completed" : "Active",
+                        reportedProgressPercent = rep,
+                        acceptedProgressPercent = acc,
+                        originalContractLkr = (pr.BaselineBudgetMinorUnits ?? pr.ApprovedContractMinorUnits) / 100,
+                        approvedContractLkr = pr.ApprovedContractMinorUnits / 100,
+                        targetCompletionDate = (pr.ExpectedCompletionDate ?? DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(6))).ToString("yyyy-MM-dd"),
+                        coverImageUrl = "/assets/images/Project 4tos/2058710d-574f-48eb-b61c-d06277e5a9fe.webp"
+                    };
+                }).ToArray(),
+                ActiveCount: ownerProjects.Count(p => p.Status == "ACTIVE" || p.Status == "AGREEMENT_PENDING"),
+                CompletedCount: ownerProjects.Count(p => p.Status == "COMPLETED" || p.Status == "HANDOVER"),
+                TotalContractLkr: ownerProjects.Sum(p => p.ApprovedContractMinorUnits) / 100,
+                AcknowledgedPaidLkr: paidMinor / 100,
+                PendingPaymentLkr: Math.Max(0, claimedMinor - paidMinor) / 100,
+                PendingDecisionsCount: decisions.Count(d => ownerProjIds.Contains(d.ProjectId))
+            ));
+        }
+        return result;
+    }
+}

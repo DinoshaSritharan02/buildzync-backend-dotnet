@@ -24,6 +24,7 @@ public sealed class EfActiveSessionStateResolver(BuildZyncDbContext dbContext) :
         }
 
         var now = DateTimeOffset.UtcNow;
+        var adminMaxLifetime = SessionFamilyPolicy.For(AccountCategories.PlatformAdmin).AbsoluteLifetime;
         DateTimeOffset? familyStartedAt = null;
         if (user.AccountCategory == AccountCategories.PlatformAdmin)
         {
@@ -51,7 +52,8 @@ public sealed class EfActiveSessionStateResolver(BuildZyncDbContext dbContext) :
                     || (user.MfaEnabled
                         && session.MfaVerifiedAt != null
                         && session.MfaVerifiedAt <= familyStartedAt!.Value
-                        && familyStartedAt.Value - session.MfaVerifiedAt <= TimeSpan.FromMinutes(5))),
+                        && familyStartedAt.Value - session.MfaVerifiedAt <= TimeSpan.FromMinutes(5)
+                        && session.CreatedAt - session.MfaVerifiedAt <= adminMaxLifetime)),
                 cancellationToken);
 
         return familyIsActive ? new ActiveSessionState(user.AccountCategory) : null;

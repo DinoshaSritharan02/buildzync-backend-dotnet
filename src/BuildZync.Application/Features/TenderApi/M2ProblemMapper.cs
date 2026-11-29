@@ -27,7 +27,7 @@ public static class M2ProblemMapper
     {
         "unauthenticated" => (401, "unauthenticated", "Unauthorized"),
         "wrong-role" => (403, "wrong-role", "Forbidden"),
-        "not-found" or "not-owner" or "firm-not-found" or "foreign-document" => (404, "not-found", "Not Found"),
+        "not-found" or "not-owner" or "firm-not-found" or "foreign-document" or "not-available" => (404, "not-found", "Not Found"),
         "stale-version" => (412, "stale-version", "Precondition Failed"),
         "id-conflict" or "duplicate-firm" or "immutable" or "invalid-transition" or "not-draft"
             or "transition-rejected" or "draft-open" or "firm-ineligible" or "stale-response"

@@ -768,6 +768,24 @@ public sealed class EfHandoverWorkspace(BuildZyncDbContext db) : IHandoverWorksp
             {
                 var c = DbIdCodec.CandidateIds(package.CompletionFileAssetId.Value, "fa");
                 compAsset = db.Set<DbFileAsset>().Where(f => c.Contains(f.Id)).Select(f => f.Id).FirstOrDefault();
+                if (compAsset is null)
+                {
+                    var docMeta = package.PrivateDocuments.FirstOrDefault(d => d.FileAssetId == package.CompletionFileAssetId.Value);
+                    compAsset = DbIdCodec.ToDbId(package.CompletionFileAssetId.Value);
+                    db.Set<DbFileAsset>().Add(new DbFileAsset
+                    {
+                        Id = compAsset,
+                        ProjectId = projectId,
+                        UploadedByUserId = pmId,
+                        ObjectKey = docMeta?.ObjectKey ?? $"projects/{projectId}/handover/{compAsset}/completion.pdf",
+                        MimeType = docMeta?.MimeType ?? "application/pdf",
+                        SizeBytes = docMeta?.SizeBytes ?? 1024,
+                        Sha256 = new string('0', 64),
+                        AccessClass = "ContractorPrivate",
+                        StorageState = "Active",
+                        CreatedAt = package.CreatedAt
+                    });
+                }
             }
 
             string? warAsset = null;
@@ -775,6 +793,24 @@ public sealed class EfHandoverWorkspace(BuildZyncDbContext db) : IHandoverWorksp
             {
                 var c = DbIdCodec.CandidateIds(package.WarrantyFileAssetId.Value, "fa");
                 warAsset = db.Set<DbFileAsset>().Where(f => c.Contains(f.Id)).Select(f => f.Id).FirstOrDefault();
+                if (warAsset is null)
+                {
+                    var docMeta = package.PrivateDocuments.FirstOrDefault(d => d.FileAssetId == package.WarrantyFileAssetId.Value);
+                    warAsset = DbIdCodec.ToDbId(package.WarrantyFileAssetId.Value);
+                    db.Set<DbFileAsset>().Add(new DbFileAsset
+                    {
+                        Id = warAsset,
+                        ProjectId = projectId,
+                        UploadedByUserId = pmId,
+                        ObjectKey = docMeta?.ObjectKey ?? $"projects/{projectId}/handover/{warAsset}/warranty.pdf",
+                        MimeType = docMeta?.MimeType ?? "application/pdf",
+                        SizeBytes = docMeta?.SizeBytes ?? 1024,
+                        Sha256 = new string('0', 64),
+                        AccessClass = "ContractorPrivate",
+                        StorageState = "Active",
+                        CreatedAt = package.CreatedAt
+                    });
+                }
             }
 
             var metaJson = EfJson.Serialize(new HandoverMeta(

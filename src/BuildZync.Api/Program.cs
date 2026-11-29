@@ -5,6 +5,8 @@ using BuildZync.Api.Endpoints.ActiveProject;
 using BuildZync.Api.Endpoints.AdminGovernance;
 using BuildZync.Api.Endpoints.AiServices;
 using BuildZync.Api.Endpoints.Identity;
+using BuildZync.Api.Endpoints.Owner.Workspace;
+using BuildZync.Api.Endpoints.Shared;
 using BuildZync.Api.Endpoints.Tender;
 using BuildZync.Application.Identity.Sessions;
 using Microsoft.AspNetCore.Authentication;
@@ -102,12 +104,13 @@ builder.Services.AddCors(options => options.AddPolicy("BuildZyncSessionBrowser",
 {
     if (sessionOrigins.Length > 0) policy.WithOrigins(sessionOrigins);
     policy.AllowCredentials().WithMethods("GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS")
-        .WithHeaders("Authorization", "Content-Type", "X-CSRF-Token", "If-Match")
+        .WithHeaders("Authorization", "Content-Type", "X-CSRF-Token", "If-Match", "Idempotency-Key", "X-Correlation-ID", "X-BuildZync-Retried")
         .WithExposedHeaders("ETag");
 }));
 
-// BuildZync application and database
+// BuildZync application, object storage (Cloudflare R2 presigned / local dev fallback), and database
 builder.Services.AddBuildZyncApplication();
+builder.Services.AddBuildZyncObjectStorage(builder.Configuration);
 
 builder.Services.AddGoogleOidcAuthentication(
     builder.Configuration,
@@ -171,48 +174,88 @@ if (app.Environment.IsDevelopment())
     });
 }
 
-// Existing endpoints
+// Infrastructure, Object Storage & Health
 app.MapBuildZyncHealth();
+app.MapFileStorageEndpoints();
+
+// Shared Identity & Session Endpoints
 app.MapGoogleAuthEndpoints();
 app.MapSharedIdentityAuthEndpoints();
-app.MapContractorAuthEndpoints();
-app.MapProjectOwnerAuthEndpoints();
-app.MapAdminAuthEndpoints();
-app.MapSiteSupervisorAuthEndpoints();
 app.MapBuildZyncSessionEndpoints();
-app.MapApprovedM2Handlers();
-app.MapM2CoreEndpoints();
+
+// Project Owner Endpoints
+app.MapProjectOwnerAuthEndpoints();
+app.MapOwnerWorkspaceEndpoints();
+app.MapOwnerWorkspaceExtendedEndpoints();
+app.MapOwnerAdvisoryEndpoints();
+app.MapOwnerTaskEndpoints();
+app.MapOwnerQualityEndpoints();
+app.MapOwnerDailyReportEndpoints();
+app.MapOwnerDocumentEndpoints();
+app.MapOwnerVariationEndpoints();
+app.MapOwnerClaimEndpoints();
+app.MapOwnerHandoverEndpoints();
+app.MapOwnerPaymentProofEndpoints();
+app.MapOwnerEvidenceEndpoints();
+
+// Contractor PM Endpoints
+app.MapContractorAuthEndpoints();
 app.MapContractorCompanyEndpoints();
 app.MapContractorOperationsEndpoints();
-app.MapOwnerWorkspaceEndpoints();
-app.MapAgreementLifecycleEndpoints();
-app.MapAdminVerificationAndAuditEndpoints();
-app.MapAdminPlatformDirectoryEndpoints();
-app.MapActiveProjectSkeletonEndpoints();
-app.MapActiveProjectReadEndpoints();
-app.MapActiveProjectTaskEndpoints();
-app.MapActiveProjectQualityLifecycleEndpoints();
-app.MapActiveProjectDailyReportEndpoints();
-app.MapActiveProjectDocumentEndpoints();
-app.MapActiveProjectAttendanceEndpoints();
-app.MapActiveProjectProcurementEndpoints();
-app.MapActiveProjectVariationEndpoints();
-app.MapActiveProjectClaimEndpoints();
-app.MapActiveProjectChatEndpoints();
-app.MapActiveProjectHandoverEndpoints();
-app.MapActiveProjectPaymentProofEndpoints();
-app.MapActiveProjectAnnouncementEndpoints();
-app.MapActiveProjectEvidenceEndpoints();
+app.MapContractorActiveExecutionEndpoints();
+app.MapContractorVaultEndpoints();
+app.MapContractorTaskEndpoints();
+app.MapContractorQualityEndpoints();
+app.MapContractorDailyReportEndpoints();
+app.MapContractorDocumentEndpoints();
+app.MapContractorAttendanceEndpoints();
+app.MapContractorProcurementEndpoints();
+app.MapContractorVariationEndpoints();
+app.MapContractorClaimEndpoints();
+app.MapContractorHandoverEndpoints();
+app.MapContractorPaymentProofEndpoints();
 app.MapActiveProjectWorkforceEndpoints();
-app.MapActiveProjectTaskExecutionEndpoints();
+app.MapContractorTaskExecutionEndpoints();
 app.MapActiveProjectStaffingEndpoints();
-app.MapActiveProjectCompletionEndpoints();
 app.MapActiveProjectNotificationEndpoints();
 app.MapActiveProjectForecastEndpoints();
+
+// Site Supervisor Endpoints
+app.MapSiteSupervisorAuthEndpoints();
+app.MapSupervisorOperationsEndpoints();
+app.MapSupervisorAttendanceEndpoints();
+app.MapSupervisorDailyReportEndpoints();
+app.MapSupervisorEvidenceEndpoints();
+app.MapSupervisorProcurementEndpoints();
+app.MapSupervisorQualityEndpoints();
+app.MapSupervisorTaskExecutionEndpoints();
+
+// Platform Admin Endpoints
+app.MapAdminAuthEndpoints();
 app.MapAdminGovernanceSkeletonEndpoints();
 app.MapAdminGovernanceOperationalEndpoints();
+app.MapAdminVerificationAndAuditEndpoints();
+app.MapAdminPlatformDirectoryEndpoints();
+
+// Tender & Shared Active Project Endpoints
+app.MapApprovedM2Handlers();
+app.MapM2CoreEndpoints();
+app.MapAgreementLifecycleEndpoints();
 app.MapM2TenderExtendedEndpoints();
-app.MapAdvisoryAndVaultEndpoints();
+app.MapActiveProjectSkeletonEndpoints();
+app.MapActiveProjectReadEndpoints();
+app.MapSharedTaskEndpoints();
+app.MapSharedTaskExecutionEndpoints();
+app.MapSharedDailyReportEndpoints();
+app.MapSharedDocumentEndpoints();
+app.MapSharedProcurementEndpoints();
+app.MapSharedVariationEndpoints();
+app.MapSharedClaimEndpoints();
+app.MapSharedHandoverEndpoints();
+app.MapActiveProjectEvidenceEndpoints();
+app.MapActiveProjectChatEndpoints();
+app.MapActiveProjectAnnouncementEndpoints();
+app.MapActiveProjectCompletionEndpoints();
 
 if (!app.Environment.IsDevelopment())
 {

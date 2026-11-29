@@ -58,7 +58,11 @@ public sealed class EfAdminGovernanceWorkspace(BuildZyncDbContext db) : IAdminGo
 
     public int PendingVerificationCases =>
         db.Set<VerificationRequest>().AsNoTracking()
-            .Count(v => v.Status == "Pending" || v.Status == "UnderReview");
+            .Count(v => v.Status == "Pending"
+                || v.Status == "PendingReview"
+                || v.Status == "UnderReview"
+                || v.Status == "NeedsInformation"
+                || v.Status == "Appealed");
 
     public string ReportingPeriod => DateTimeOffset.UtcNow.ToString("yyyy-MM");
 

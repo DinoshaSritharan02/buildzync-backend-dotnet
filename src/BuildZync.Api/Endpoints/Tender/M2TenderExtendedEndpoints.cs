@@ -15,8 +15,6 @@ public sealed record IssueTenderInvitationsRequest(
     string? ClientSuppliedProjectId = null,
     string? ClientSuppliedOwnerUserId = null);
 
-public sealed record SubmitQuotationRequest(long ExpectedRowVersion, string? ClientOrganisationId = null);
-
 public sealed record ReviseQuotationRequest(string? ClientOrganisationId = null);
 
 /// <summary>
@@ -27,43 +25,44 @@ public static class M2TenderExtendedEndpoints
     public static IEndpointRouteBuilder MapM2TenderExtendedEndpoints(this IEndpointRouteBuilder endpoints)
     {
         ArgumentNullException.ThrowIfNull(endpoints);
+        var routes = endpoints.MapGroup("").RequireCors("BuildZyncSessionBrowser");
 
-        endpoints.MapPost("/v1/owner/projects/{projectId}/invitations", IssueInvitations)
+        routes.MapPost("/v1/owner/projects/{projectId}/invitations", IssueInvitations)
             .RequireAuthorization()
-            .WithTags("Tender-Owner")
+            .WithTags("Owner - Tender & Agreements")
             .WithName("IssueOwnerProjectInvitations");
 
-        endpoints.MapGet("/v1/owner/projects/{projectId}/invitations", ListOwnerProjectInvitations)
+        routes.MapGet("/v1/owner/projects/{projectId}/invitations", ListOwnerProjectInvitations)
             .RequireAuthorization()
-            .WithTags("Tender-Owner")
+            .WithTags("Owner - Tender & Agreements")
             .WithName("ListOwnerProjectInvitations");
 
         // GET /v1/contractor/tenders, GET /v1/contractor/tenders/{tenderId}, and POST /v1/contractor/quotations/{quotationId}/submit
         // are mapped in M2CoreEndpoints to avoid duplicate HTTP method/path registrations while preserving full document/ETag/audit behavior.
 
-        endpoints.MapPost("/v1/contractor/tenders/{invitationId}/quotations", CreateQuotation)
+        routes.MapPost("/v1/contractor/tenders/{invitationId}/quotations", CreateQuotation)
             .RequireAuthorization()
-            .WithTags("Tender-Contractor")
+            .WithTags("Contractor - Tender & Agreements")
             .WithName("CreateContractorQuotation");
 
-        endpoints.MapPut("/v1/contractor/quotations/{quotationId}", ReplaceQuotationDraft)
+        routes.MapPut("/v1/contractor/quotations/{quotationId}", ReplaceQuotationDraft)
             .RequireAuthorization()
-            .WithTags("Tender-Contractor")
+            .WithTags("Contractor - Tender & Agreements")
             .WithName("ReplaceContractorQuotationDraft");
 
-        endpoints.MapPost("/v1/contractor/quotations/{quotationId}/revise", ReviseQuotation)
+        routes.MapPost("/v1/contractor/quotations/{quotationId}/revise", ReviseQuotation)
             .RequireAuthorization()
-            .WithTags("Tender-Contractor")
+            .WithTags("Contractor - Tender & Agreements")
             .WithName("ReviseContractorQuotation");
 
-        endpoints.MapGet("/v1/contractor/quotations/{quotationId}", GetQuotation)
+        routes.MapGet("/v1/contractor/quotations/{quotationId}", GetQuotation)
             .RequireAuthorization()
-            .WithTags("Tender-Contractor")
+            .WithTags("Contractor - Tender & Agreements")
             .WithName("GetContractorQuotation");
 
-        endpoints.MapGet("/v1/contractor/tenders/{invitationId}/quotations", ListInvitationQuotations)
+        routes.MapGet("/v1/contractor/tenders/{invitationId}/quotations", ListInvitationQuotations)
             .RequireAuthorization()
-            .WithTags("Tender-Contractor")
+            .WithTags("Contractor - Tender & Agreements")
             .WithName("ListContractorInvitationQuotations");
 
         return endpoints;

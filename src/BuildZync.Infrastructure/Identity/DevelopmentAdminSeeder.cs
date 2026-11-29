@@ -60,13 +60,37 @@ public static class DevelopmentAdminSeeder
                 return;
             }
 
-            if (existing.AccountState != AccountStates.Active || !existing.MfaEnabled)
+            var changed = false;
+            if (!string.Equals(existing.FullName, fullName, StringComparison.Ordinal))
+            {
+                existing.FullName = fullName;
+                changed = true;
+            }
+
+            if (string.IsNullOrWhiteSpace(existing.PasswordHash)
+                || !passwordHasher.VerifyPassword(password, existing.PasswordHash))
+            {
+                existing.PasswordHash = passwordHasher.HashPassword(password);
+                existing.TokenVersion += 1;
+                changed = true;
+            }
+
+            if (existing.AccountState != AccountStates.Active
+                || !existing.MfaEnabled
+                || existing.MustChangePassword
+                || existing.FailedLoginAttempts != 0)
             {
                 existing.AccountState = AccountStates.Active;
                 existing.MfaEnabled = true;
                 existing.MustChangePassword = false;
                 existing.FailedLoginAttempts = 0;
+                changed = true;
+            }
+
+            if (changed)
+            {
                 await dbContext.SaveChangesAsync(cancellationToken);
+                logger.LogInformation("Updated local Development PlatformAdmin user {Email} from configuration.", email);
             }
 
             return;

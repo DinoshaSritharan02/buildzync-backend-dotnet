@@ -433,6 +433,148 @@ public sealed class EfAgreementLifecycleService(
         return new AgreementOperationOutcome(true, null, "Agreement returned for amendment.", agreement, ToSnapshot(agreement), null, false, []);
     }
 
+    public async Task<AgreementOperationOutcome> ReadAgreementByProjectAsync(
+        ActorContext? actor,
+        string projectId,
+        CancellationToken cancellationToken = default)
+    {
+        if (actor is null || string.IsNullOrWhiteSpace(actor.UserId))
+        {
+            return Fail(AgreementLifecycleFailures.Unauthenticated, "Authentication is required.");
+        }
+
+        var agreementId = await db.Set<Agreement>().AsNoTracking()
+            .Where(a => a.ProjectId == projectId)
+            .OrderByDescending(a => a.AgreementVersion)
+            .ThenByDescending(a => a.CreatedAt)
+            .Select(a => a.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return string.IsNullOrWhiteSpace(agreementId)
+            ? Fail(AgreementLifecycleFailures.NotFound, "Agreement not found for project.")
+            : await ReadAgreementAsync(actor, agreementId, cancellationToken);
+    }
+
+    public async Task<AgreementOperationOutcome> AwardQuoteForProjectAsync(
+        ActorContext? actor,
+        string projectId,
+        string quotationId,
+        int expectedQuotationVersion,
+        string requestId,
+        CancellationToken cancellationToken = default)
+    {
+        if (actor is null || string.IsNullOrWhiteSpace(actor.UserId))
+        {
+            return Fail(AgreementLifecycleFailures.Unauthenticated, "Authentication is required.");
+        }
+
+        var quote = await db.Set<Quotation>().AsNoTracking()
+            .FirstOrDefaultAsync(q => q.Id == quotationId && q.ProjectId == projectId, cancellationToken);
+        if (quote is null)
+        {
+            return Fail(AgreementLifecycleFailures.NotFound, "Submitted quotation not found.");
+        }
+
+        var tenderRoundId = await db.Set<TenderInvitation>().AsNoTracking()
+            .Where(i => i.Id == quote.TenderInvitationId)
+            .Select(i => i.TenderRoundId)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(tenderRoundId))
+        {
+            return Fail(AgreementLifecycleFailures.NotFound, "Tender round not found for quotation.");
+        }
+
+        return await SelectSubmittedQuotationAsync(
+            actor,
+            projectId,
+            tenderRoundId,
+            quotationId,
+            expectedQuotationVersion >= 1 ? expectedQuotationVersion : quote.VersionNo,
+            quote.TotalBidMinorUnits,
+            expectedProjectRowVersion: null,
+            clientOrganisationId: null,
+            requestId,
+            cancellationToken);
+    }
+
+    public async Task<AgreementOperationOutcome> RequestOwnerAmendmentAsync(
+        ActorContext? actor,
+        string agreementId,
+        string reason,
+        string requestId,
+        CancellationToken cancellationToken = default)
+    {
+        if (actor is null || string.IsNullOrWhiteSpace(actor.UserId))
+        {
+            return Fail(AgreementLifecycleFailures.Unauthenticated, "Authentication is required.");
+        }
+
+        if (actor.Role != ActorRole.Owner)
+        {
+            return Fail(AgreementLifecycleFailures.WrongRole, "Only the Project Owner can request an Owner amendment.");
+        }
+
+        if (string.IsNullOrWhiteSpace(reason) || reason.Trim().Length < 5)
+        {
+            return Fail("invalid-metadata", "Amendment reason must be at least 5 characters.");
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        if (db.Database.IsRelational())
+        {
+            await LockRowAsync("agreements", agreementId, cancellationToken);
+        }
+
+        var agreement = await db.Set<Agreement>().FirstOrDefaultAsync(a => a.Id == agreementId, cancellationToken);
+        if (agreement is null || !string.Equals(agreement.OwnerUserId, actor.UserId, StringComparison.Ordinal))
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return Fail(AgreementLifecycleFailures.NotFound, "Agreement not found.");
+        }
+
+        var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == agreement.ProjectId, cancellationToken);
+        if (project is not null && string.Equals(project.Status, AgreementLifecyclePolicy.ActiveStatusLabel, StringComparison.Ordinal))
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return Fail(AgreementLifecycleFailures.AlreadyActive, "Cannot request amendment on an active project agreement.");
+        }
+
+        agreement.Status = "ReturnedForAmendment";
+        agreement.OwnerSigned = false;
+        agreement.OwnerSignedAt = null;
+        agreement.OwnerConfirmedByUserId = null;
+        agreement.ContractorSigned = false;
+        agreement.ContractorSignedAt = null;
+        agreement.ContractorConfirmedByUserId = null;
+        agreement.UpdatedAt = now;
+        agreement.RowVersion += 1;
+
+        db.Set<AuditLogEvent>().Add(new AuditLogEvent
+        {
+            Id = "aud_" + Guid.NewGuid().ToString("N"),
+            EntityType = nameof(Agreement),
+            EntityId = agreement.Id,
+            ActionType = "AgreementOwnerAmendmentRequested",
+            ActorUserId = actor.UserId,
+            ActorRole = actor.Role.ToString(),
+            ActorOrgId = agreement.OrgId,
+            ProjectId = agreement.ProjectId,
+            Summary = $"Owner requested amendment for agreement v{agreement.AgreementVersion}.",
+            Rationale = reason.Trim(),
+            OccurredAt = now,
+            RequestId = requestId
+        });
+
+        await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+
+        return new AgreementOperationOutcome(true, null, "Agreement returned for amendment.", agreement, ToSnapshot(agreement), null, false, []);
+    }
+
     public async Task<AgreementOperationOutcome> ConfirmAgreementAsync(
         ActorContext? actor,
         string agreementId,

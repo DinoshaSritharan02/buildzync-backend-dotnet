@@ -53,8 +53,9 @@ public static class BuildZyncPlatformSeeder
         CancellationToken cancellationToken = default)
     {
         await SeedServiceCategoriesAsync(db, cancellationToken);
-        await SeedUsersAndExternalIdentitiesAsync(db, passwordHasher, cancellationToken);
+        var userOrganisationAssignments = await SeedUsersAndExternalIdentitiesAsync(db, passwordHasher, cancellationToken);
         await SeedOrganisationsAndPortfoliosAsync(db, cancellationToken);
+        await AssignUserOrganisationsAsync(db, userOrganisationAssignments, cancellationToken);
         await SeedVerificationAndAiVaultsAsync(db, cancellationToken);
         await SeedProjectsAndTenderingAsync(db, cancellationToken);
         await SeedActiveExecutionAndCommercialAsync(db, cancellationToken);
@@ -84,7 +85,7 @@ public static class BuildZyncPlatformSeeder
         }
     }
 
-    private static async Task SeedUsersAndExternalIdentitiesAsync(
+    private static async Task<IReadOnlyDictionary<string, string>> SeedUsersAndExternalIdentitiesAsync(
         BuildZyncDbContext db,
         IContractorPasswordHasher passwordHasher,
         CancellationToken ct)
@@ -250,7 +251,23 @@ public static class BuildZyncPlatformSeeder
             }
         };
 
+        var userOrganisationAssignments = users
+            .Where(u => !string.IsNullOrWhiteSpace(u.OrganisationId))
+            .ToDictionary(u => u.Id, u => u.OrganisationId!, StringComparer.Ordinal);
+
+        var existingOrgIds = (await db.Organisations.Select(o => o.Id).ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
+
         var newUsers = users.Where(u => !existingIds.Contains(u.Id) && !existingEmails.Contains(u.Email.ToLower())).ToList();
+        foreach (var newUser in newUsers)
+        {
+            if (newUser.OrganisationId is not null && !existingOrgIds.Contains(newUser.OrganisationId))
+            {
+                // Break the circular FK (users.organisation_id <-> organisations.owner_pm_user_id)
+                // by inserting users before their unseeded organisations exist, then linking afterwards.
+                newUser.OrganisationId = null;
+            }
+        }
+
         if (newUsers.Count > 0)
         {
             // Break circular FK (users.organisation_id -> organisations.id <-> organisations.owner_pm_user_id -> users.id):
@@ -291,6 +308,41 @@ public static class BuildZyncPlatformSeeder
         if (extSeeds.Count > 0)
         {
             db.Set<UserExternalIdentity>().AddRange(extSeeds);
+            await db.SaveChangesAsync(ct);
+        }
+
+        return userOrganisationAssignments;
+    }
+
+    private static async Task AssignUserOrganisationsAsync(
+        BuildZyncDbContext db,
+        IReadOnlyDictionary<string, string> userOrganisationAssignments,
+        CancellationToken ct)
+    {
+        if (userOrganisationAssignments.Count == 0)
+        {
+            return;
+        }
+
+        var existingOrgIds = (await db.Organisations.Select(o => o.Id).ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
+        var candidateUserIds = userOrganisationAssignments.Keys.ToList();
+        var usersNeedingOrganisation = await db.Users
+            .Where(u => candidateUserIds.Contains(u.Id) && u.OrganisationId == null)
+            .ToListAsync(ct);
+
+        var updated = false;
+        foreach (var user in usersNeedingOrganisation)
+        {
+            if (userOrganisationAssignments.TryGetValue(user.Id, out var targetOrgId)
+                && existingOrgIds.Contains(targetOrgId))
+            {
+                user.OrganisationId = targetOrgId;
+                updated = true;
+            }
+        }
+
+        if (updated)
+        {
             await db.SaveChangesAsync(ct);
         }
     }
