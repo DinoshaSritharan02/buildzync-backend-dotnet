@@ -19,7 +19,10 @@ using BuildZync.Domain.Modules.Identity;
 using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Domain.Modules.Projects;
 using BuildZync.Domain.Modules.Tender;
+<<<<<<< HEAD
 using BuildZync.Domain.Modules.Tender.AgreementLifecycle;
+=======
+>>>>>>> ced3ccb844e5ba92c191152b39f0490d89927d1a
 using BuildZync.Infrastructure.Advisory;
 using BuildZync.Infrastructure.Ai.Rag;
 using BuildZync.Infrastructure.Identity;
@@ -518,6 +521,7 @@ public sealed class SprintRemainingIntegrationTests
         Assert.Equal(StorageProviderStatus.Unavailable, uploadUnconfigured.Status);
     }
 
+<<<<<<< HEAD
     [Fact]
     public async Task Full_draft_invite_quote_select_mutual_confirm_activates_project_and_consumes_single_outbox_via_http()
     {
@@ -771,6 +775,8 @@ public sealed class SprintRemainingIntegrationTests
         Assert.Equal(1, spyConsumer.Calls);
     }
 
+=======
+>>>>>>> ced3ccb844e5ba92c191152b39f0490d89927d1a
     private static WebApplicationFactory<Program> CreateHost(string environment, bool enableSynthetic) =>
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {

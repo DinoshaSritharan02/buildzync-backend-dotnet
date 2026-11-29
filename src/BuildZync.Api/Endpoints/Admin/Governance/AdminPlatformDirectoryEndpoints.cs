@@ -53,7 +53,9 @@ public sealed record AdminCategoryCreateInput(
 public sealed record AdminProfileUpdateInput(
     string FullName,
     string? Phone,
-    string? Department = null);
+    string? Department = null,
+    string? AvatarAssetId = null,
+    string? AvatarUrl = null);
 
 public sealed record AdminAnnouncementCreateFlexibleInput(
     string? Title = null,
@@ -1519,6 +1521,14 @@ public static class AdminPlatformDirectoryEndpoints
         user.FullName = input.FullName.Trim();
         if (!string.IsNullOrWhiteSpace(input.Phone)) user.Phone = input.Phone.Trim();
         if (!string.IsNullOrWhiteSpace(input.Department)) user.Address = input.Department.Trim();
+        if (!string.IsNullOrWhiteSpace(input.AvatarAssetId))
+        {
+            user.AvatarUrl = $"/v1/files/{input.AvatarAssetId.Trim()}/download-url";
+        }
+        else if (!string.IsNullOrWhiteSpace(input.AvatarUrl))
+        {
+            user.AvatarUrl = input.AvatarUrl.Trim();
+        }
         await db.SaveChangesAsync(ct);
 
         return Results.Ok(await BuildAdminProfileDtoAsync(user, db, ct));
@@ -1564,7 +1574,8 @@ public static class AdminPlatformDirectoryEndpoints
             lastLoginUtc = (lastSessionAt ?? user.RegisteredAt).ToString("O"),
             activeSessionCount = Math.Max(1, activeSessionCount),
             accountState = user.AccountState,
-            mfaEnabled = user.MfaEnabled
+            mfaEnabled = user.MfaEnabled,
+            avatarUrl = user.AvatarUrl
         };
     }
 

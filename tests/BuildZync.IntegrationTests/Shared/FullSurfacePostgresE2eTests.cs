@@ -1371,6 +1371,12 @@ public sealed class FullSurfacePostgresE2eTests(ITestOutputHelper output)
             $"/v1/contractor/projects/{projGuid}/daily-reports/{dr1Id}/return", records, new DailyReportReturnRequest(dr1RetRv, "Add cement bags"));
         await ProbeAsync("POST /v1/supervisor/projects/{projectId:guid}/daily-reports/{reportId:guid}/open-correction", HttpMethod.Post, sup,
             $"/v1/supervisor/projects/{projGuid}/daily-reports/{dr1Id}/open-correction", records);
+        await ProbeAsync("POST /v1/supervisor/projects/{projectId}/ai/daily-log-transcribe", HttpMethod.Post, sup,
+            $"/v1/supervisor/projects/{projGuid}/ai/daily-log-transcribe", records,
+            new { voiceTranscript = "இன்று காலை 8:00 மணிக்கு தூண்கள் C1 முதல் C8 வரை கான்கிரீட் போடப்பட்டது. 14 பேர் வேலை செய்தனர்.", inputLocale = "ta", consentRecorded = true });
+        await ProbeAsync("POST /v1/supervisor/projects/{projectId}/daily-reports/ai/voice-draft", HttpMethod.Post, sup,
+            $"/v1/supervisor/projects/{projGuid}/daily-reports/ai/voice-draft", records,
+            new { voiceTranscript = "Columns C1 to C8 poured today. 14 workers on site. No rain.", inputLocale = "en", consentRecorded = true });
 
         var dr2Res = await ProbeAsync("POST /v1/supervisor/projects/{projectId}/daily-reports", HttpMethod.Post, sup,
             $"/v1/supervisor/projects/{projGuid}/daily-reports", records, new DailyReportDraftRequest(drDate2, "SunnyClear"));
@@ -1606,6 +1612,25 @@ public sealed class FullSurfacePostgresE2eTests(ITestOutputHelper output)
         await ProbeAsync("POST /v1/projects/{projectId:guid}/chat/threads/{threadId:guid}/messages/{messageId:guid}/revisions", HttpMethod.Post, pm, $"/v1/projects/{projGuid}/chat/threads/{th1Guid}/messages/{msg1Guid}/revisions", records,
             new ChatReviseMessageRequest("Corrected site message"));
 
+        await ProbeAsync("POST /v1/projects/{projectId}/chat/threads/{threadId}/ai/translate", HttpMethod.Post, owner,
+            $"/v1/projects/{projGuid}/chat/threads/{th1Guid}/ai/translate", records,
+            new { text = "இன்று காலை கான்கிரீட் போடப்பட்டது", targetLocale = "en" });
+        await ProbeAsync("POST /v1/projects/{projectId}/chat/translate", HttpMethod.Post, owner,
+            $"/v1/projects/{projGuid}/chat/translate", records,
+            new { text = "Good morning, work proceeding well", targetLocale = "ta" });
+        await ProbeAsync("POST /v1/owner/projects/{projectId}/chat/translate", HttpMethod.Post, owner,
+            $"/v1/owner/projects/{projGuid}/chat/translate", records,
+            new { text = "Work proceeding on schedule", targetLocale = "si" });
+
+        await ProbeAsync("POST /v1/projects/{projectId}/chat/threads/{threadId}/ai/formalize", HttpMethod.Post, pm,
+            $"/v1/projects/{projGuid}/chat/threads/{th1Guid}/ai/formalize", records,
+            new { draftText = "done pouring 8 columns today 14 guys worked", targetLocale = "en" });
+        await ProbeAsync("POST /v1/projects/{projectId}/chat/formalize", HttpMethod.Post, pm,
+            $"/v1/projects/{projGuid}/chat/formalize", records,
+            new { draftText = "done pouring 8 columns today 14 guys worked", targetLocale = "en" });
+        await ProbeAsync("POST /v1/owner/projects/{projectId}/chat/formalize", HttpMethod.Post, owner,
+            $"/v1/owner/projects/{projGuid}/chat/formalize", records,
+            new { draftText = "checking if roof tiles arrived", targetLocale = "en" });
         var convRes = await ProbeAsync("POST /v1/projects/{projectId:guid}/conversations", HttpMethod.Post, pm, $"/v1/projects/{projGuid}/conversations", records, new ChatOpenThreadRequest("ContractorTeam"));
         var convGuid = TryGetGuid(convRes.Json, "threadId") ?? th1Guid;
         await ProbeAsync("GET /v1/projects/{projectId:guid}/conversations", HttpMethod.Get, pm, $"/v1/projects/{projGuid}/conversations", records);
