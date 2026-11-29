@@ -1,8 +1,12 @@
 using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.AdminGovernance;
+using BuildZync.Application.Identity.Sessions;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.AdminGovernance;
+using BuildZync.Domain.Modules.Identity;
 using BuildZync.Api.Endpoints.ActiveProject;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace BuildZync.Api.Endpoints.AdminGovernance;
 
@@ -21,10 +25,7 @@ internal static class AdminGovernanceHttp
         ISyntheticActorContextFactory actorFactory,
         CancellationToken cancellationToken = default)
     {
-        var actorGate = await SyntheticActorEndpointGate.ResolveActorAsync(
-            httpContext,
-            actorFactory,
-            cancellationToken);
+        var actorGate = await ResolveGateActorAsync(httpContext, actorFactory, cancellationToken);
         if (actorGate.Error is not null)
             return actorGate;
 
@@ -60,10 +61,7 @@ internal static class AdminGovernanceHttp
             bool requireWrite = false,
             CancellationToken cancellationToken = default)
     {
-        var actorGate = await SyntheticActorEndpointGate.ResolveActorAsync(
-            httpContext,
-            actorFactory,
-            cancellationToken);
+        var actorGate = await ResolveGateActorAsync(httpContext, actorFactory, cancellationToken);
         if (actorGate.Error is not null)
             return (null, null, actorGate.Error);
 
@@ -90,6 +88,63 @@ internal static class AdminGovernanceHttp
         }
 
         return (actorGate.Actor, workspace, null);
+    }
+
+    private static async Task<(ActorContext? Actor, IResult? Error)> ResolveGateActorAsync(
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        CancellationToken cancellationToken)
+    {
+        if (httpContext.User?.Identity?.IsAuthenticated == true
+            && httpContext.RequestServices.GetService<IProductionActorResolver>() is null)
+        {
+            return await TryResolveAuthenticatedJwtActorAsync(httpContext, cancellationToken);
+        }
+
+        return await SyntheticActorEndpointGate.ResolveActorAsync(
+            httpContext,
+            actorFactory,
+            cancellationToken);
+    }
+
+    private static async Task<(ActorContext? Actor, IResult? Error)> TryResolveAuthenticatedJwtActorAsync(
+        HttpContext httpContext,
+        CancellationToken cancellationToken)
+    {
+        var principal = httpContext.User;
+        var userId = principal.FindFirst("sub")?.Value;
+        var sessionFamilyId = principal.FindFirst("sid")?.Value;
+        var resolver = httpContext.RequestServices.GetService<IActiveSessionStateResolver>();
+        if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(sessionFamilyId) || resolver is null)
+        {
+            return (null, AuthFailure(new GovernanceAuthDecision(false, GovernanceAuthFailure.SessionInactive, "Session resolver unavailable.")));
+        }
+
+        var active = await resolver.ResolveAsync(userId, sessionFamilyId, cancellationToken);
+        if (active is null)
+        {
+            return (null, AuthFailure(new GovernanceAuthDecision(false, GovernanceAuthFailure.SessionInactive, "Session is revoked or inactive.")));
+        }
+
+        var role = active.AccountCategory switch
+        {
+            AccountCategories.PlatformAdmin => ActorRole.PlatformAdmin,
+            AccountCategories.ProjectOwner => ActorRole.ProjectOwner,
+            AccountCategories.ContractorPm => ActorRole.ContractorPm,
+            AccountCategories.SiteSupervisor => ActorRole.SiteSupervisor,
+            _ => (ActorRole)0
+        };
+        if (role == 0)
+        {
+            return (null, AuthFailure(new GovernanceAuthDecision(false, GovernanceAuthFailure.RoleDenied, "Account category cannot access governance.")));
+        }
+
+        var userGuid = Guid.TryParse(userId, out var parsed)
+            ? parsed
+            : new Guid(SHA256.HashData(Encoding.UTF8.GetBytes(userId))[..16]);
+        var mfaVerified = string.Equals(principal.FindFirst("amr")?.Value, "mfa", StringComparison.Ordinal);
+
+        return (new ActorContext(userGuid, role, null, [], mfaVerified), null);
     }
 
     public static IResult AuthFailure(GovernanceAuthDecision decision)

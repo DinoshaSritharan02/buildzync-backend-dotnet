@@ -28,7 +28,7 @@ public static class OwnerWorkspaceEndpoints
     {
         ArgumentNullException.ThrowIfNull(app);
 
-        app.MapGet("/v1/owner/projects", ListOwnerProjects);
+        // GET /v1/owner/projects is registered in M2CoreEndpoints to avoid route ambiguity and support both ?status=DRAFT and active project summaries.
         app.MapGet("/v1/owner/projects/{projectId}/workspace", GetOwnerWorkspaceSnapshot);
 
         app.MapPost("/v1/owner/projects/{projectId}/tasks/{taskId}/accept", AcceptPublishedTask);
@@ -54,16 +54,23 @@ public static class OwnerWorkspaceEndpoints
         return (resolved.Actor, null);
     }
 
-    private static async Task<IResult> ListOwnerProjects(HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    internal static async Task<IResult> BuildOwnerProjectsResultAsync(
+        ActorContext actor,
+        BuildZyncDbContext db,
+        string? statusFilter,
+        CancellationToken ct)
     {
-        var (actor, error) = await ResolveOwnerAsync(http, ct);
-        if (error is not null || actor is null) return error!;
-
         var projects = await db.Projects.AsNoTracking()
             .Where(p => p.OwnerUserId == actor.UserId)
             .OrderByDescending(p => p.UpdatedAt)
             .ToListAsync(ct);
 
+        if (!string.IsNullOrWhiteSpace(statusFilter))
+        {
+            projects = projects
+                .Where(p => string.Equals(p.Status, statusFilter.Trim(), StringComparison.OrdinalIgnoreCase))
+                .ToList();
+        }
         var orgIds = projects.Where(p => p.AwardedContractorOrgId is not null).Select(p => p.AwardedContractorOrgId!).Distinct().ToArray();
         var orgs = await db.Organisations.AsNoTracking().Where(o => orgIds.Contains(o.Id)).ToDictionaryAsync(o => o.Id, ct);
         var projIds = projects.Select(p => p.Id).ToArray();

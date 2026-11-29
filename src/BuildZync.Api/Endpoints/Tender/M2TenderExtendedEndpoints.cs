@@ -38,15 +38,8 @@ public static class M2TenderExtendedEndpoints
             .WithTags("Tender-Owner")
             .WithName("ListOwnerProjectInvitations");
 
-        endpoints.MapGet("/v1/contractor/tenders", ListContractorTenders)
-            .RequireAuthorization()
-            .WithTags("Tender-Contractor")
-            .WithName("ListContractorTenders");
-
-        endpoints.MapGet("/v1/contractor/tenders/{tenderId}", GetContractorTender)
-            .RequireAuthorization()
-            .WithTags("Tender-Contractor")
-            .WithName("GetContractorTender");
+        // GET /v1/contractor/tenders, GET /v1/contractor/tenders/{tenderId}, and POST /v1/contractor/quotations/{quotationId}/submit
+        // are mapped in M2CoreEndpoints to avoid duplicate HTTP method/path registrations while preserving full document/ETag/audit behavior.
 
         endpoints.MapPost("/v1/contractor/tenders/{invitationId}/quotations", CreateQuotation)
             .RequireAuthorization()
@@ -57,11 +50,6 @@ public static class M2TenderExtendedEndpoints
             .RequireAuthorization()
             .WithTags("Tender-Contractor")
             .WithName("ReplaceContractorQuotationDraft");
-
-        endpoints.MapPost("/v1/contractor/quotations/{quotationId}/submit", SubmitQuotation)
-            .RequireAuthorization()
-            .WithTags("Tender-Contractor")
-            .WithName("SubmitContractorQuotation");
 
         endpoints.MapPost("/v1/contractor/quotations/{quotationId}/revise", ReviseQuotation)
             .RequireAuthorization()
@@ -124,33 +112,6 @@ public static class M2TenderExtendedEndpoints
         return Results.Ok(outcome.Invitations);
     }
 
-    private static async Task<IResult> ListContractorTenders(
-        HttpContext http,
-        [FromServices] PrivateInvitationApplicationService service,
-        CancellationToken ct)
-    {
-        var actor = await M2SessionActor.ResolveAsync(http, ct);
-        if (!actor.Authenticated) return Problem("unauthenticated", http.TraceIdentifier);
-
-        var outcome = await service.ListOwnAsync(actor.Actor, ct);
-        if (!outcome.Succeeded) return Problem(outcome.Failure, http.TraceIdentifier, outcome.Message);
-        return Results.Ok(outcome.Invitations);
-    }
-
-    private static async Task<IResult> GetContractorTender(
-        HttpContext http,
-        string tenderId,
-        [FromServices] PrivateInvitationApplicationService service,
-        CancellationToken ct)
-    {
-        var actor = await M2SessionActor.ResolveAsync(http, ct);
-        if (!actor.Authenticated) return Problem("unauthenticated", http.TraceIdentifier);
-
-        var outcome = await service.ReadOwnAsync(actor.Actor, tenderId, ct);
-        if (!outcome.Succeeded) return Problem(outcome.Failure, http.TraceIdentifier, outcome.Message);
-        return Results.Ok(outcome.Invitations?.FirstOrDefault());
-    }
-
     private static async Task<IResult> CreateQuotation(
         HttpContext http,
         string invitationId,
@@ -186,21 +147,6 @@ public static class M2TenderExtendedEndpoints
         var outcome = await service.ReplaceDraftAsync(actor.Actor, quotationId, request, rowVersion, ct);
         if (!outcome.Succeeded) return Problem(outcome.Failure, http.TraceIdentifier, outcome.Message);
         return Results.Ok(new { quotation = outcome.Quotation, lines = outcome.Lines });
-    }
-
-    private static async Task<IResult> SubmitQuotation(
-        HttpContext http,
-        string quotationId,
-        SubmitQuotationRequest request,
-        [FromServices] QuotationApplicationService service,
-        CancellationToken ct)
-    {
-        var actor = await M2SessionActor.ResolveAsync(http, ct);
-        if (!actor.Authenticated) return Problem("unauthenticated", http.TraceIdentifier);
-
-        var outcome = await service.SubmitAsync(actor.Actor, quotationId, request.ExpectedRowVersion, request.ClientOrganisationId, ct);
-        if (!outcome.Succeeded) return Problem(outcome.Failure, http.TraceIdentifier, outcome.Message);
-        return Results.Ok(outcome.Quotation);
     }
 
     private static async Task<IResult> ReviseQuotation(

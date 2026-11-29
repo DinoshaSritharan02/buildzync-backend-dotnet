@@ -4,6 +4,7 @@ using BuildZync.Contracts.Modules.AdminGovernance;
 using BuildZync.Contracts.Modules.Documents;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.AdminGovernance;
+using BuildZync.Infrastructure.Persistence;
 using BuildZync.Domain.Modules.Documents;
 
 namespace BuildZync.Api.Endpoints.AdminGovernance;
@@ -195,8 +196,7 @@ public static class AdminGovernanceOperationalEndpoints
             .WithTags("AdminGovernance")
             .WithSummary("Load one immutable Admin audit event by id (metadata only).");
 
-        // /v1/admin/audit-logs is owned by MapAdminVerificationAndAuditEndpoints (EF ledger).
-
+        // /v1/admin/audit-logs is owned by MapAdminVerificationAndAuditEndpoints (EF ledger + synthetic fallback).
         return app;
     }
 
@@ -205,9 +205,16 @@ public static class AdminGovernanceOperationalEndpoints
         ISyntheticActorContextFactory actorFactory,
         AdminMetadataProjectionPolicy metadataPolicy,
         IServiceProvider services,
+        BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services);
+        if (httpContext.User?.Identity?.IsAuthenticated == true)
+        {
+            return await AdminPlatformDirectoryEndpoints.GetPostgresDashboardAsync(
+                httpContext, actorFactory, db, cancellationToken);
+        }
+
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services, cancellationToken: cancellationToken);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -249,9 +256,16 @@ public static class AdminGovernanceOperationalEndpoints
         ISyntheticActorContextFactory actorFactory,
         AdminUserOrgProjectionPolicy userOrgPolicy,
         IServiceProvider services,
+        BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services);
+        if (httpContext.User?.Identity?.IsAuthenticated == true)
+        {
+            return await AdminPlatformDirectoryEndpoints.ListPostgresUsersAsync(
+                httpContext, actorFactory, db, cancellationToken);
+        }
+
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services, cancellationToken: cancellationToken);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -466,9 +480,16 @@ public static class AdminGovernanceOperationalEndpoints
         ISyntheticActorContextFactory actorFactory,
         AdminMetadataProjectionPolicy metadataPolicy,
         IServiceProvider services,
+        BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services);
+        if (httpContext.User?.Identity?.IsAuthenticated == true)
+        {
+            return await AdminPlatformDirectoryEndpoints.ListPostgresProjectsAsync(
+                httpContext, actorFactory, db, cancellationToken);
+        }
+
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services, cancellationToken: cancellationToken);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -565,9 +586,16 @@ public static class AdminGovernanceOperationalEndpoints
         ISyntheticActorContextFactory actorFactory,
         AdminAnnouncementProjectionPolicy announcementPolicy,
         IServiceProvider services,
+        BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services);
+        if (httpContext.User?.Identity?.IsAuthenticated == true)
+        {
+            return await AdminPlatformDirectoryEndpoints.ListPostgresAnnouncementsSnapshotAsync(
+                httpContext, actorFactory, db, cancellationToken);
+        }
+
+        var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(httpContext, actorFactory, services, cancellationToken: cancellationToken);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -596,15 +624,22 @@ public static class AdminGovernanceOperationalEndpoints
     }
 
     private static async Task<IResult> CreateAnnouncement(
-        AdminAnnouncementCreateRequest? request,
         HttpContext httpContext,
         ISyntheticActorContextFactory actorFactory,
         AdminAnnouncementProjectionPolicy announcementPolicy,
         IServiceProvider services,
+        BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
+        if (httpContext.User?.Identity?.IsAuthenticated == true)
+        {
+            return await AdminPlatformDirectoryEndpoints.CreatePostgresAnnouncementAsync(
+                httpContext, actorFactory, db, cancellationToken);
+        }
+
+        var request = await httpContext.Request.ReadFromJsonAsync<AdminAnnouncementCreateRequest>(cancellationToken);
         var gate = await AdminGovernanceHttp.ResolveAdminWorkspaceAsync(
-            httpContext, actorFactory, services, requireWrite: true);
+            httpContext, actorFactory, services, requireWrite: true, cancellationToken: cancellationToken);
         if (gate.Error is not null)
             return gate.Error;
 
@@ -1007,7 +1042,7 @@ public static class AdminGovernanceOperationalEndpoints
         return Results.Ok(announcementPolicy.ProjectSummary(gate.Actor!, aggregated.Value!));
     }
 
-    private static async Task<IResult> ListAudit(
+    internal static async Task<IResult> ListAudit(
         Guid? subjectId,
         string? category,
         HttpContext httpContext,
@@ -1041,7 +1076,7 @@ public static class AdminGovernanceOperationalEndpoints
         return Results.Ok(announcementPolicy.ProjectAuditHistory(gate.Actor!, viewed.Value!));
     }
 
-    private static async Task<IResult> GetAuditEvent(
+    internal static async Task<IResult> GetAuditEvent(
         Guid eventId,
         HttpContext httpContext,
         ISyntheticActorContextFactory actorFactory,

@@ -448,38 +448,64 @@ public sealed class GoogleIdentityBindingService
                 false);
         }
 
-        if (!_attempts.TryConsumeAtomic(
-            attempt.AttemptId,
-            fingerprint,
-            command.Now,
-            subject.Issuer,
-            subject.Subject,
-            subject.Email,
-            subject.EmailVerified,
-            null,
-            null))
-        {
-            return GoogleBindingDecision.Reject(GoogleBindingRejection.Replay);
-        }
-
-        if (linked.AccountState == AccountStates.Suspended)
-        {
-            return GoogleBindingDecision.Reject(GoogleBindingRejection.AccountSuspended);
-        }
-
-        if (linked.AccountState != AccountStates.Active && linked.AccountState != AccountStates.Pending)
-        {
-            return GoogleBindingDecision.Reject(GoogleBindingRejection.AccountDeactivated);
-        }
-
         if (GoogleAuthenticationRules.IsAdminCategory(linked.AccountCategory))
         {
+            _ = _attempts.TryConsumeAtomic(
+                attempt.AttemptId,
+                fingerprint,
+                command.Now,
+                subject.Issuer,
+                subject.Subject,
+                subject.Email,
+                subject.EmailVerified,
+                null,
+                null);
             return GoogleBindingDecision.Reject(GoogleBindingRejection.AdminGoogleLoginRejected);
         }
 
         if (GoogleAuthenticationRules.IsSupervisorSelfRegistration(linked.AccountCategory))
         {
+            _ = _attempts.TryConsumeAtomic(
+                attempt.AttemptId,
+                fingerprint,
+                command.Now,
+                subject.Issuer,
+                subject.Subject,
+                subject.Email,
+                subject.EmailVerified,
+                null,
+                null);
             return GoogleBindingDecision.Reject(GoogleBindingRejection.SupervisorSelfRegistrationRejected);
+        }
+
+        if (linked.AccountState == AccountStates.Suspended)
+        {
+            _ = _attempts.TryConsumeAtomic(
+                attempt.AttemptId,
+                fingerprint,
+                command.Now,
+                subject.Issuer,
+                subject.Subject,
+                subject.Email,
+                subject.EmailVerified,
+                null,
+                null);
+            return GoogleBindingDecision.Reject(GoogleBindingRejection.AccountSuspended);
+        }
+
+        if (linked.AccountState != AccountStates.Active && linked.AccountState != AccountStates.Pending)
+        {
+            _ = _attempts.TryConsumeAtomic(
+                attempt.AttemptId,
+                fingerprint,
+                command.Now,
+                subject.Issuer,
+                subject.Subject,
+                subject.Email,
+                subject.EmailVerified,
+                null,
+                null);
+            return GoogleBindingDecision.Reject(GoogleBindingRejection.AccountDeactivated);
         }
 
         if (linked.AccountState == AccountStates.Pending)
@@ -493,6 +519,21 @@ public sealed class GoogleIdentityBindingService
                 subject.Subject,
                 subject.Email,
                 ticketExpiresAt);
+            var ticketHash = Fingerprint(ticketId);
+
+            if (!_attempts.TryConsumeAtomic(
+                attempt.AttemptId,
+                fingerprint,
+                command.Now,
+                subject.Issuer,
+                subject.Subject,
+                subject.Email,
+                subject.EmailVerified,
+                ticketHash,
+                ticketExpiresAt))
+            {
+                return GoogleBindingDecision.Reject(GoogleBindingRejection.Replay);
+            }
 
             return new GoogleBindingDecision(
                 GoogleBindingOutcome.OnboardingRequired,
@@ -508,6 +549,20 @@ public sealed class GoogleIdentityBindingService
                 linked.Email,
                 linked.FullName,
                 linked.OrganisationId);
+        }
+
+        if (!_attempts.TryConsumeAtomic(
+            attempt.AttemptId,
+            fingerprint,
+            command.Now,
+            subject.Issuer,
+            subject.Subject,
+            subject.Email,
+            subject.EmailVerified,
+            null,
+            null))
+        {
+            return GoogleBindingDecision.Reject(GoogleBindingRejection.Replay);
         }
 
         return new GoogleBindingDecision(

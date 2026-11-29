@@ -131,6 +131,11 @@ public sealed class EfContractorRegistrationWorkspace(BuildZyncDbContext dbConte
         return Task.CompletedTask;
     }
 
+    public async Task AddAuditEventAsync(
+        BuildZync.Domain.Modules.Administration.AuditLogEvent auditEvent,
+        CancellationToken cancellationToken = default) =>
+        await dbContext.Set<BuildZync.Domain.Modules.Administration.AuditLogEvent>().AddAsync(auditEvent, cancellationToken);
+
     public async Task RevokeActiveSessionsAsync(string userId, DateTimeOffset now, CancellationToken cancellationToken = default)
     {
         var activeSessions = await dbContext.Set<AuthSession>()

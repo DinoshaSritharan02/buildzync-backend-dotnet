@@ -120,10 +120,17 @@ public sealed class EfVaultChunkRetriever(BuildZyncDbContext dbContext) : IVault
 
         var query = dbContext.Set<CompanyAiKnowledgeDoc>()
             .AsNoTracking()
-            .Where(doc => doc.OrgId == scope.OrgId && doc.VaultId == scope.VaultId);
+            .Where(doc => doc.OrgId == scope.OrgId
+                && doc.VaultId == scope.VaultId
+                && doc.Status == VaultDocumentStates.Indexed);
 
-        if (scope.DocumentIds is { Count: > 0 })
+        if (scope.DocumentIds is not null)
         {
+            if (scope.DocumentIds.Count == 0)
+            {
+                return new VaultRetrievalBatch(scope.OrgId, [], Mode);
+            }
+
             query = query.Where(doc => scope.DocumentIds.Contains(doc.Id));
         }
 
@@ -140,7 +147,7 @@ public sealed class EfVaultChunkRetriever(BuildZyncDbContext dbContext) : IVault
                 doc.OrgId,
                 idx,
                 $"{doc.DocumentTitle} ({doc.DocType})",
-                doc.Status))
+                CompanyVaultRules.VersionOf(doc)))
             .ToArray();
 
         return new VaultRetrievalBatch(scope.OrgId, evidence, Mode);

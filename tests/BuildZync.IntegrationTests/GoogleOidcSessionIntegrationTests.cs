@@ -778,6 +778,29 @@ public sealed class GoogleOidcSessionIntegrationTests : IDisposable
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 
+    [Fact]
+    public async Task EfGoogleIdentityDirectory_MatchesEmailCaseInsensitively()
+    {
+        await using var db = CreateInMemoryDbContext();
+        db.Users.Add(new User
+        {
+            Id = "usr_case_email",
+            FullName = "Case Email User",
+            Email = "alice.unlinked@buildzync.lk",
+            Phone = "+94770001122",
+            AccountCategory = AccountCategories.ProjectOwner,
+            AccountState = AccountStates.Active,
+            RegisteredAt = DateTimeOffset.UtcNow
+        });
+        await db.SaveChangesAsync();
+
+        var directory = new EfGoogleIdentityDirectory(db);
+        Assert.True(directory.EmailIsUsedByUnlinkedAccount(
+            "AlIcE.Unlinked@BuildZync.LK",
+            TestGoogleIssuer,
+            "some-other-google-sub"));
+    }
+
     private sealed class TestGoogleIdentityDirectory : IGoogleIdentityDirectory
     {
         public readonly Dictionary<(string Issuer, string Subject), LinkedGoogleAccount> LinkedAccounts = new();

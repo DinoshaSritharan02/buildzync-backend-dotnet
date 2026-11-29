@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using BuildZync.Application.Identity.Admin;
 using BuildZync.Application.Identity.Sessions;
 using BuildZync.Domain.Modules.AdminGovernance;
+using BuildZync.Domain.Modules.Administration;
 using BuildZync.Domain.Modules.Identity;
 using BuildZync.Domain.Modules.Organisations;
 
@@ -99,6 +100,9 @@ public interface IContractorRegistrationWorkspace
         CancellationToken cancellationToken = default);
 
     Task AddChallengeAsync(AuthChallenge challenge, CancellationToken cancellationToken = default);
+
+    Task AddAuditEventAsync(AuditLogEvent auditEvent, CancellationToken cancellationToken = default) =>
+        Task.CompletedTask;
 
     Task RevokeActiveSessionsAsync(string userId, DateTimeOffset now, CancellationToken cancellationToken = default);
 
@@ -921,18 +925,21 @@ public sealed class ContractorRegistrationService(
 
         if (decision.Code == AdminSignInCode.Throttled)
         {
+            await RecordAdminSecurityAuditAsync("User", user.Id, "AdminSignInRejected", user.Id, "Rejected Platform Admin sign-in due to failed-attempt throttling.", "throttled", now, cancellationToken);
             return (false, ContractorRegistrationRejection.AccountLocked, user, null, "Too many authentication attempts. Try again later or reset password.");
         }
 
         if (decision.Code == AdminSignInCode.AccountBlocked || decision.Code == AdminSignInCode.NotAdmin)
         {
+            await RecordAdminSecurityAuditAsync("User", user.Id, "AdminSignInRejected", user.Id, "Rejected Platform Admin sign-in for inactive or ineligible account.", "account_blocked", now, cancellationToken);
             return (false, ContractorRegistrationRejection.AccountSuspendedOrInactive, user, null, "Administrator account is not active or eligible.");
         }
 
         if (decision.Code != AdminSignInCode.MfaRequired)
         {
             user.FailedLoginAttempts++;
-            await workspace.SaveChangesAsync(cancellationToken);
+            var outcomeReason = user.FailedLoginAttempts >= MaxFailedSignInAttempts ? "throttled" : "invalid_credential";
+            await RecordAdminSecurityAuditAsync("User", user.Id, "AdminSignInRejected", user.Id, "Rejected Platform Admin sign-in with invalid credentials.", outcomeReason, now, cancellationToken);
             if (user.FailedLoginAttempts >= MaxFailedSignInAttempts)
             {
                 return (false, ContractorRegistrationRejection.AccountLocked, user, null, "Too many authentication attempts. Try again later or reset password.");
@@ -961,7 +968,7 @@ public sealed class ContractorRegistrationService(
         };
 
         await workspace.AddChallengeAsync(challenge, cancellationToken);
-        await workspace.SaveChangesAsync(cancellationToken);
+        await RecordAdminSecurityAuditAsync("AuthChallenge", challenge.Id, "AdminMfaChallengeIssued", user.Id, $"Issued Platform Admin MFA challenge {challenge.Id}.", "mfa_required", now, cancellationToken);
         await otpSink.DeliverChallengeAsync(user.Email, user.FullName, otpCode, OtpNotificationKind.AdminLoginMfa, challenge.ExpiresAt, cancellationToken);
         return (true, ContractorRegistrationRejection.None, user, challenge, null);
     }
@@ -983,6 +990,18 @@ public sealed class ContractorRegistrationService(
             return (false, ContractorRegistrationRejection.InvalidOtp, null, null, "MFA challenge was not found.");
         }
 
+        if (existing.AttemptCount >= MaxOtpAttempts)
+        {
+            await RecordAdminSecurityAuditAsync("AuthChallenge", existing.Id, "AdminMfaResendRejected", existing.UserId, $"Rejected MFA resend for throttled challenge {existing.Id}.", "throttled", now, cancellationToken);
+            return (false, ContractorRegistrationRejection.TooManyOtpAttempts, null, null, "Too many invalid MFA attempts. Sign in again.");
+        }
+
+        if (existing.ConsumedAt is not null)
+        {
+            await RecordAdminSecurityAuditAsync("AuthChallenge", existing.Id, "AdminMfaResendRejected", existing.UserId, $"Rejected MFA resend for consumed challenge {existing.Id}.", "replay", now, cancellationToken);
+            return (false, ContractorRegistrationRejection.InvalidOtp, null, null, "MFA challenge was already used or superseded. Sign in again.");
+        }
+
         var user = await workspace.FindUserByIdAsync(existing.UserId, cancellationToken);
         if (user is null
             || !string.Equals(user.AccountCategory, AccountCategories.PlatformAdmin, StringComparison.Ordinal)
@@ -991,7 +1010,7 @@ public sealed class ContractorRegistrationService(
             return (false, ContractorRegistrationRejection.AccountSuspendedOrInactive, null, null, "Administrator account is not active.");
         }
 
-        existing.ConsumedAt ??= now;
+        existing.ConsumedAt = now;
         var otpCode = GenerateOtpCode();
         var fresh = new AuthChallenge
         {
@@ -1005,7 +1024,7 @@ public sealed class ContractorRegistrationService(
         };
 
         await workspace.AddChallengeAsync(fresh, cancellationToken);
-        await workspace.SaveChangesAsync(cancellationToken);
+        await RecordAdminSecurityAuditAsync("AuthChallenge", fresh.Id, "AdminMfaChallengeResent", user.Id, $"Resent Platform Admin MFA challenge {fresh.Id} superseding {existing.Id}.", "mfa_resent", now, cancellationToken);
         await otpSink.DeliverChallengeAsync(user.Email, user.FullName, otpCode, OtpNotificationKind.AdminLoginMfa, fresh.ExpiresAt, cancellationToken);
         return (true, ContractorRegistrationRejection.None, user, fresh, null);
     }
@@ -1047,7 +1066,7 @@ public sealed class ContractorRegistrationService(
 
         if (!decision.Accepted)
         {
-            await workspace.SaveChangesAsync(cancellationToken);
+            await RecordAdminSecurityAuditAsync("AuthChallenge", challenge.Id, "AdminMfaRejected", user.Id, $"Rejected Platform Admin MFA verification for challenge {challenge.Id}.", decision.Reason, now, cancellationToken);
             if (decision.Reason == "throttled" || challenge.AttemptCount >= MaxOtpAttempts)
             {
                 return Reject(ContractorRegistrationRejection.TooManyOtpAttempts, "Too many invalid MFA attempts. Sign in again.");
@@ -1068,8 +1087,35 @@ public sealed class ContractorRegistrationService(
 
         user.MfaEnabled = true;
         user.LastLoginAt = now;
-        await workspace.SaveChangesAsync(cancellationToken);
+        await RecordAdminSecurityAuditAsync("AuthChallenge", challenge.Id, "AdminMfaVerified", user.Id, $"Verified Platform Admin MFA challenge {challenge.Id}.", "mfa_completed", now, cancellationToken);
         return new ContractorRegistrationOperationResult(true, ContractorRegistrationRejection.None, user, null);
+    }
+
+    private async Task RecordAdminSecurityAuditAsync(
+        string entityType,
+        string entityId,
+        string actionType,
+        string? actorUserId,
+        string summary,
+        string rationale,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        await workspace.AddAuditEventAsync(
+            new AuditLogEvent
+            {
+                Id = "aud_" + Guid.NewGuid().ToString("N"),
+                EntityType = entityType,
+                EntityId = entityId,
+                ActionType = actionType,
+                ActorUserId = actorUserId,
+                ActorRole = AccountCategories.PlatformAdmin,
+                Summary = summary,
+                Rationale = rationale,
+                OccurredAt = now
+            },
+            cancellationToken);
+        await workspace.SaveChangesAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<UserExternalIdentity>> GetLinkedIdentitiesAsync(

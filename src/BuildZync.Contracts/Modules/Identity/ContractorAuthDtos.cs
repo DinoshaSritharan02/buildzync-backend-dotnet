@@ -154,6 +154,18 @@ public sealed record LinkedExternalIdentityDto(
     DateTimeOffset LinkedAt,
     DateTimeOffset? LastAuthenticatedAt);
 
+public sealed record GoogleLinkAttemptRequest(
+    string ClientPlatform,
+    string? CurrentPassword = null,
+    string? RecentAuthProof = null,
+    string? ReturnRoute = null);
+
+public sealed record GoogleLinkCompleteRequest(
+    string AttemptId,
+    string State,
+    string ClientPlatform,
+    GoogleProofDto Proof);
+
 public sealed record ContractorAuthUserDto(
     string Id,
     string Email,

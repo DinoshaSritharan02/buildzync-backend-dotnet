@@ -6,9 +6,9 @@ using BuildZync.Api.Endpoints.AdminGovernance;
 using BuildZync.Api.Endpoints.AiServices;
 using BuildZync.Api.Endpoints.Identity;
 using BuildZync.Api.Endpoints.Tender;
+using BuildZync.Application.Identity.Sessions;
 using Microsoft.AspNetCore.Authentication;
 using BuildZync.Api.Authentication;
-using BuildZync.Application.Identity.Sessions;
 using BuildZync.Infrastructure.Identity;
 using BuildZync.Application.DependencyInjection;
 using BuildZync.Infrastructure.DependencyInjection;
@@ -154,6 +154,7 @@ await BuildZyncPlatformSeeder.SeedIfDevelopmentAsync(
     app.Services,
     app.Environment,
     isDirectApiHost);
+
 // OpenAPI + Swagger UI: Development only
 if (app.Environment.IsDevelopment())
 {

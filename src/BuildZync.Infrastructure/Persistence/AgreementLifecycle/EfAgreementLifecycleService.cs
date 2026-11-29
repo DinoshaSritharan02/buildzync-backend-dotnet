@@ -68,6 +68,11 @@ public sealed class EfAgreementLifecycleService(
         string requestId,
         CancellationToken cancellationToken = default)
     {
+        if (agreedSumMinorUnits is <= 0)
+        {
+            return Fail("invalid-money", "Agreed contract sum must be positive minor units.");
+        }
+
         var invActor = ToInvitationActor(actor);
         var now = DateTimeOffset.UtcNow;
 
@@ -87,6 +92,8 @@ public sealed class EfAgreementLifecycleService(
             ? null
             : await db.Set<TenderInvitation>().AsNoTracking()
                 .FirstOrDefaultAsync(i => i.Id == quotation.TenderInvitationId, cancellationToken);
+        var round = await db.Set<TenderRound>().AsNoTracking()
+            .FirstOrDefaultAsync(r => r.Id == tenderId, cancellationToken);
 
         IReadOnlyList<Quotation> history = invitation is null
             ? []
@@ -97,6 +104,18 @@ public sealed class EfAgreementLifecycleService(
         var existingAgreement = await db.Set<Agreement>().AsNoTracking()
             .FirstOrDefaultAsync(a => a.ProjectId == projectId && a.Status != "Superseded" && a.Status != "Cancelled", cancellationToken);
         var existingSnapshot = existingAgreement is null ? null : ToSnapshot(existingAgreement);
+
+        if (round is not null && string.Equals(round.Status, "Cancelled", StringComparison.Ordinal))
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return Fail("invalid-transition", "Cannot select a quotation from a cancelled tender round.");
+        }
+
+        if (invitation is not null && invitation.Status is "Cancelled" or "Declined" or "Expired")
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return Fail("invalid-transition", "Cannot select a quotation from an inactive invitation.");
+        }
 
         var selected = QuotationSelectionRules.Select(
             invActor,
@@ -462,6 +481,12 @@ public sealed class EfAgreementLifecycleService(
                 .ToListAsync(cancellationToken);
 
         var currentSnapshot = ToSnapshot(agreement);
+        if (string.Equals(agreement.Status, "ReturnedForAmendment", StringComparison.Ordinal))
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return Fail("invalid-transition", "Agreement was returned for amendment and must be revised before confirmation.");
+        }
+
         var fingerprintToVerify = string.IsNullOrWhiteSpace(expectedFingerprint)
             ? currentSnapshot.Fingerprint
             : expectedFingerprint.Trim();

@@ -605,6 +605,19 @@ public static class ContractorCompanyEndpoints
             {
                 return ProblemResult("not-found", http.TraceIdentifier, "File asset was not found for this contractor organisation.");
             }
+
+            var duplicate = await db.Set<CompanyAiKnowledgeDoc>()
+                .AsNoTracking()
+                .AnyAsync(
+                    d => d.OrgId == org.Id
+                        && d.VaultId == vault.Id
+                        && d.FileAssetId == assetId
+                        && d.Status != VaultDocumentStates.Failed,
+                    cancellationToken);
+            if (duplicate)
+            {
+                return ProblemResult("duplicate-document", http.TraceIdentifier, "An active document for this file already exists.");
+            }
         }
         else
         {

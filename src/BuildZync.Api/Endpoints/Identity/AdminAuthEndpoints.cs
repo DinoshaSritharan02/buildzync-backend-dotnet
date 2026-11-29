@@ -57,6 +57,14 @@ public static class AdminAuthEndpoints
             return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Invalid request", "Sign-in payload is required.");
         }
 
+        if (request.ClientClaimsMfaVerified || request.MfaVerified)
+        {
+            return SessionEndpoints.Problem(
+                StatusCodes.Status403Forbidden,
+                "MFA bypass rejected",
+                "Client-asserted MFA flags cannot bypass server-side verification.");
+        }
+
         if (!await service.IsPlatformAdminEmailAsync(request.Email, cancellationToken))
         {
             return SessionEndpoints.Problem(StatusCodes.Status401Unauthorized, "Authentication rejected", "Invalid Platform Admin credentials.");
@@ -77,6 +85,14 @@ public static class AdminAuthEndpoints
         if (request is null || string.IsNullOrWhiteSpace(request.ChallengeId))
         {
             return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Invalid request", "Admin MFA challengeId is required.");
+        }
+
+        if (request.ClientClaimsVerified)
+        {
+            return SessionEndpoints.Problem(
+                StatusCodes.Status403Forbidden,
+                "MFA bypass rejected",
+                "Client-asserted verification flags cannot bypass server-side verification.");
         }
 
         return await HandleMfaChallengeAsync(
