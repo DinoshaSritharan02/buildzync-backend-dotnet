@@ -326,9 +326,12 @@ public sealed class M2PostgresAcceptanceTests
         Assert.Equal(QuotationFailures.StaleVersion, stale.Failure);
 
         var quotationsBeforeReject = await session.Db.Set<Quotation>().CountAsync(row => row.TenderInvitationId == invitationId);
-        var rejected = await session.Quotations().CreateAsync(Contractor(author), Quote(invitationId, "-1"), CancellationToken.None);
+        var rejected = await session.Quotations().ReplaceDraftAsync(Contractor(author), winner.Id, Quote(invitationId, "-1"), winner.RowVersion, CancellationToken.None);
         Assert.Equal(QuotationFailures.InvalidMoney, rejected.Failure);
         Assert.Equal(quotationsBeforeReject, await session.Db.Set<Quotation>().CountAsync(row => row.TenderInvitationId == invitationId));
+
+        var submittedV2 = await session.Quotations().SubmitAsync(Contractor(submitter), winner.Id, winner.RowVersion, null, CancellationToken.None);
+        Assert.True(submittedV2.Succeeded);
 
         var projectBeforeReject = await session.Db.Projects.AsNoTracking().SingleAsync(row => row.Id == project);
         var invitationBeforeReject = await session.Db.Set<TenderInvitation>().AsNoTracking().SingleAsync(row => row.Id == invitationId);
@@ -571,7 +574,7 @@ internal sealed class M2PostgresSession : IAsyncDisposable
                 if (count is not long applied || applied != 1)
                 {
                     throw new InvalidOperationException(
-                        "M2 acceptance requires migration 20261124062256_AddOidcLoginAttempts to already be applied. This test does not migrate.");
+                        $"M2 acceptance requires migration {M2PostgresAcceptanceGate.LatestMigrationId} to already be applied. This test does not migrate.");
                 }
             }
 

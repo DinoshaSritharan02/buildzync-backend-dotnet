@@ -2,10 +2,12 @@ using System.Text.Json;
 using BuildZync.Application.Features.AiServices;
 using BuildZync.Application.TestSupport;
 using BuildZync.Domain.Modules.Administration;
-using BuildZync.Domain.Modules.Communications;
 using BuildZync.Domain.Modules.Execution;
+using BuildZync.Domain.Modules.Identity;
+using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Domain.Modules.Projects;
 using Microsoft.EntityFrameworkCore;
+using CommercialChatMessage = BuildZync.Domain.Modules.Commercial.ProjectChatMessage;
 
 namespace BuildZync.Infrastructure.Persistence.AiServices;
 
@@ -20,10 +22,7 @@ public class EfTrilingualAiStore : ITrilingualAiStore
 
     public async Task<Project?> FindProjectAsync(string projectId, CancellationToken cancellationToken)
     {
-        var resolvedProjectId = await ResolveProjectIdAsync(projectId, cancellationToken);
-        var project = resolvedProjectId is null
-            ? null
-            : await _db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == resolvedProjectId, cancellationToken);
+        var project = await FindDatabaseProjectAsync(projectId, cancellationToken);
         if (project is not null)
         {
             return project;
@@ -52,24 +51,47 @@ public class EfTrilingualAiStore : ITrilingualAiStore
         return null;
     }
 
-    public async Task<string?> FindChatMessageBodyAsync(string messageId, CancellationToken cancellationToken)
+    public Task<string?> FindChatMessageBodyAsync(Guid messageId, CancellationToken cancellationToken) =>
+        FindChatMessageBodyByIdAsync(messageId.ToString("D"), cancellationToken);
+
+    public async Task<string?> FindChatMessageBodyByIdAsync(string messageId, CancellationToken cancellationToken)
     {
-        var direct = await _db.Set<BuildZync.Domain.Modules.Commercial.ProjectChatMessage>()
+        if (string.IsNullOrWhiteSpace(messageId))
+        {
+            return null;
+        }
+
+        var direct = await _db.Set<CommercialChatMessage>()
             .AsNoTracking()
             .Where(m => m.Id == messageId)
             .Select(m => m.BodyText)
             .FirstOrDefaultAsync(cancellationToken);
-
-        if (direct is not null || !Guid.TryParse(messageId, out var messageGuid))
+        if (direct is not null)
         {
             return direct;
         }
 
-        return await _db.Set<ProjectChatMessage>()
+        if (!Guid.TryParse(messageId, out var messageGuid))
+        {
+            return null;
+        }
+
+        var candidates = DbIdCodec.CandidateIds(messageGuid, "msg", "cmsg");
+        var byCandidate = await _db.Set<CommercialChatMessage>()
             .AsNoTracking()
-            .Where(m => m.Id == messageGuid)
+            .Where(m => candidates.Contains(m.Id))
             .Select(m => m.BodyText)
             .FirstOrDefaultAsync(cancellationToken);
+        if (byCandidate is not null)
+        {
+            return byCandidate;
+        }
+
+        var allMessages = await _db.Set<CommercialChatMessage>()
+            .AsNoTracking()
+            .Select(m => new { m.Id, m.BodyText })
+            .ToListAsync(cancellationToken);
+        return allMessages.FirstOrDefault(m => DbIdCodec.ToGuid(m.Id) == messageGuid)?.BodyText;
     }
 
     public async Task<MilestoneEvidenceSummary?> FindMilestoneEvidenceAsync(
@@ -95,14 +117,13 @@ public class EfTrilingualAiStore : ITrilingualAiStore
         }
 
         // 2. Database Lookup
-        var resolvedProjectId = await ResolveProjectIdAsync(projectId, cancellationToken) ?? projectId;
         var milestone = await _db.Set<Milestone>().AsNoTracking()
-            .FirstOrDefaultAsync(m => m.ProjectId == resolvedProjectId && (m.Id == milestoneId || m.Id == $"ms_{milestoneId}"), cancellationToken);
+            .FirstOrDefaultAsync(m => m.ProjectId == projectId && (m.Id == milestoneId || m.Id == $"ms_{milestoneId}"), cancellationToken);
 
         if (milestone is null && Guid.TryParse(milestoneId, out var msGuid))
         {
             var allMs = await _db.Set<Milestone>().AsNoTracking()
-                .Where(m => m.ProjectId == resolvedProjectId).ToListAsync(cancellationToken);
+                .Where(m => m.ProjectId == projectId).ToListAsync(cancellationToken);
             milestone = allMs.FirstOrDefault(m => DbIdCodec.ToGuid(m.Id) == msGuid);
         }
 
@@ -112,7 +133,7 @@ public class EfTrilingualAiStore : ITrilingualAiStore
         }
 
         var tasksQuery = _db.Set<ProjectTask>().AsNoTracking()
-            .Where(t => t.ProjectId == resolvedProjectId && t.MilestoneId == milestone.Id);
+            .Where(t => t.ProjectId == projectId && t.MilestoneId == milestone.Id);
 
         if (publishedOnly)
         {
@@ -147,10 +168,7 @@ public class EfTrilingualAiStore : ITrilingualAiStore
 
     public async Task SaveVoiceTranscriptAsync(AiJobRun job, AiVoiceTranscript transcript, CancellationToken cancellationToken)
     {
-        await NormalizeReferencesAsync(job, cancellationToken);
-        transcript.OrgId = job.OrgId ?? transcript.OrgId;
-        transcript.ProjectId = job.ProjectId ?? transcript.ProjectId;
-        transcript.SpeakerUserId = job.RequestedByUserId;
+        await ResolveRelationalForeignKeysAsync(job, output: null, transcript: transcript, cancellationToken);
         _db.Set<AiJobRun>().Add(job);
         _db.Set<AiVoiceTranscript>().Add(transcript);
         await _db.SaveChangesAsync(cancellationToken);
@@ -158,69 +176,160 @@ public class EfTrilingualAiStore : ITrilingualAiStore
 
     public async Task SaveGeneratedOutputAsync(AiJobRun job, AiGeneratedOutput output, CancellationToken cancellationToken)
     {
-        await NormalizeReferencesAsync(job, cancellationToken);
-        output.OrgId = job.OrgId;
-        output.ProjectId = job.ProjectId;
-        output.RequestedByUserId = job.RequestedByUserId;
+        await ResolveRelationalForeignKeysAsync(job, output: output, transcript: null, cancellationToken);
         _db.Set<AiJobRun>().Add(job);
         _db.Set<AiGeneratedOutput>().Add(output);
         await _db.SaveChangesAsync(cancellationToken);
     }
 
-    private async Task NormalizeReferencesAsync(AiJobRun job, CancellationToken cancellationToken)
+    private async Task<Project?> FindDatabaseProjectAsync(string? projectId, CancellationToken cancellationToken)
     {
-        if (!string.IsNullOrWhiteSpace(job.ProjectId))
+        if (string.IsNullOrWhiteSpace(projectId))
         {
-            job.ProjectId = await ResolveProjectIdAsync(job.ProjectId, cancellationToken) ?? job.ProjectId;
+            return null;
         }
 
-        if (!string.IsNullOrWhiteSpace(job.OrgId))
+        var direct = await _db.Projects.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == projectId, cancellationToken);
+        if (direct is not null)
         {
-            job.OrgId = await ResolveOrganisationIdAsync(job.OrgId, cancellationToken) ?? job.OrgId;
+            return direct;
         }
-        job.RequestedByUserId = await ResolveUserIdAsync(job.RequestedByUserId, cancellationToken)
-            ?? job.RequestedByUserId;
+
+        if (!Guid.TryParse(projectId, out var projectGuid))
+        {
+            return null;
+        }
+
+        var candidates = DbIdCodec.CandidateIds(projectGuid, "prj");
+        var byCandidate = await _db.Projects.AsNoTracking()
+            .FirstOrDefaultAsync(p => candidates.Contains(p.Id), cancellationToken);
+        if (byCandidate is not null)
+        {
+            return byCandidate;
+        }
+
+        var allProjects = await _db.Projects.AsNoTracking().ToListAsync(cancellationToken);
+        return allProjects.FirstOrDefault(p => DbIdCodec.ToGuid(p.Id) == projectGuid);
     }
 
-    private async Task<string?> ResolveProjectIdAsync(string projectId, CancellationToken cancellationToken)
+    private async Task ResolveRelationalForeignKeysAsync(
+        AiJobRun job,
+        AiGeneratedOutput? output,
+        AiVoiceTranscript? transcript,
+        CancellationToken cancellationToken)
     {
-        var exact = await _db.Projects.AsNoTracking()
-            .Where(p => p.Id == projectId)
-            .Select(p => p.Id)
-            .FirstOrDefaultAsync(cancellationToken);
-        if (exact is not null || !Guid.TryParse(projectId, out var projectGuid))
+        if (!_db.Database.IsRelational())
         {
-            return exact;
+            return;
         }
 
-        return await DbIdCodec.ResolveProjectIdAsync(_db, projectGuid, cancellationToken);
-    }
-
-    private async Task<string?> ResolveOrganisationIdAsync(string orgId, CancellationToken cancellationToken)
-    {
-        var exact = await _db.Organisations.AsNoTracking()
-            .Where(o => o.Id == orgId)
-            .Select(o => o.Id)
-            .FirstOrDefaultAsync(cancellationToken);
-        if (exact is not null || !Guid.TryParse(orgId, out var orgGuid))
+        var dbProject = await FindDatabaseProjectAsync(job.ProjectId, cancellationToken);
+        if (dbProject is not null)
         {
-            return exact;
+            job.ProjectId = dbProject.Id;
+            if (output is not null) output.ProjectId = dbProject.Id;
+            if (transcript is not null) transcript.ProjectId = dbProject.Id;
+        }
+        else if (!string.IsNullOrWhiteSpace(job.ProjectId))
+        {
+            job.ProjectId = null;
+            if (output is not null) output.ProjectId = null;
         }
 
-        return await DbIdCodec.ResolveOrgIdAsync(_db, orgGuid, cancellationToken);
+        var resolvedUserId = await ResolveUserIdAsync(job.RequestedByUserId, cancellationToken);
+        if (resolvedUserId is not null)
+        {
+            job.RequestedByUserId = resolvedUserId;
+            if (output is not null) output.RequestedByUserId = resolvedUserId;
+            if (transcript is not null) transcript.SpeakerUserId = resolvedUserId;
+        }
+
+        var resolvedOrgId = await ResolveOrganisationIdAsync(job.OrgId, cancellationToken);
+        if (resolvedOrgId is not null)
+        {
+            job.OrgId = resolvedOrgId;
+            if (output is not null) output.OrgId = resolvedOrgId;
+            if (transcript is not null) transcript.OrgId = resolvedOrgId;
+        }
+        else
+        {
+            job.OrgId = null;
+            if (output is not null) output.OrgId = null;
+            if (transcript is not null && dbProject?.AwardedContractorOrgId is not null)
+            {
+                transcript.OrgId = dbProject.AwardedContractorOrgId;
+            }
+        }
     }
 
-    private async Task<string?> ResolveUserIdAsync(string userId, CancellationToken cancellationToken)
+    private async Task<string?> ResolveUserIdAsync(string? rawUserId, CancellationToken cancellationToken)
     {
-        var exact = await _db.Users.AsNoTracking()
-            .Where(u => u.Id == userId)
+        if (string.IsNullOrWhiteSpace(rawUserId))
+        {
+            return null;
+        }
+
+        var direct = await _db.Users.AsNoTracking()
+            .Where(u => u.Id == rawUserId)
             .Select(u => u.Id)
             .FirstOrDefaultAsync(cancellationToken);
-        if (exact is not null || !Guid.TryParse(userId, out var userGuid))
+        if (direct is not null)
         {
-            return exact;
+            return direct;
         }
 
-        return await DbIdCodec.ResolveUserIdAsync(_db, userGuid, cancellationToken);
+        if (!Guid.TryParse(rawUserId, out var userGuid))
+        {
+            return null;
+        }
+
+        var candidates = DbIdCodec.CandidateIds(userGuid, "usr");
+        var byCandidate = await _db.Users.AsNoTracking()
+            .Where(u => candidates.Contains(u.Id))
+            .Select(u => u.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (byCandidate is not null)
+        {
+            return byCandidate;
+        }
+
+        var allUserIds = await _db.Users.AsNoTracking().Select(u => u.Id).ToListAsync(cancellationToken);
+        return allUserIds.FirstOrDefault(id => DbIdCodec.ToGuid(id) == userGuid);
+    }
+
+    private async Task<string?> ResolveOrganisationIdAsync(string? rawOrgId, CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(rawOrgId))
+        {
+            return null;
+        }
+
+        var direct = await _db.Organisations.AsNoTracking()
+            .Where(o => o.Id == rawOrgId)
+            .Select(o => o.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (direct is not null)
+        {
+            return direct;
+        }
+
+        if (!Guid.TryParse(rawOrgId, out var orgGuid))
+        {
+            return null;
+        }
+
+        var candidates = DbIdCodec.CandidateIds(orgGuid, "org");
+        var byCandidate = await _db.Organisations.AsNoTracking()
+            .Where(o => candidates.Contains(o.Id))
+            .Select(o => o.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (byCandidate is not null)
+        {
+            return byCandidate;
+        }
+
+        var allOrgIds = await _db.Organisations.AsNoTracking().Select(o => o.Id).ToListAsync(cancellationToken);
+        return allOrgIds.FirstOrDefault(id => DbIdCodec.ToGuid(id) == orgGuid);
     }
 }

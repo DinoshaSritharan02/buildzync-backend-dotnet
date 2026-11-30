@@ -13,11 +13,18 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Xunit;
+using Xunit.Abstractions;
 
 namespace BuildZync.IntegrationTests.Ai;
 
 public sealed class TrilingualAiIntegrationTests
 {
+    private readonly ITestOutputHelper? _output;
+
+    public TrilingualAiIntegrationTests(ITestOutputHelper? output = null)
+    {
+        _output = output;
+    }
     private const string ModelOnlyConnectionString =
         "Host=127.0.0.1;Port=9;Database=buildzync_model_check;Username=model;Password=unused";
 
@@ -216,6 +223,66 @@ public sealed class TrilingualAiIntegrationTests
         Assert.NotNull(result);
         Assert.False(result.AutoApproved);
         Assert.Equal(4, result.CheckItems.Count);
+    }
+
+    [Fact]
+    public async Task Live_demonstration_trilingual_ai_outputs()
+    {
+        await using var factory = CreateFixtureHost();
+        using var client = CreateClient(factory);
+        AddActor(client, SyntheticFixtureIds.SupervisorUserId);
+
+        _output?.WriteLine("================================================================================");
+        _output?.WriteLine(">>> BUILDZYNC LIVE TRILINGUAL AI EXECUTION RESULTS <<<");
+        _output?.WriteLine("================================================================================");
+
+        // 1. CHAT TRANSLATE TEST (Tamil -> English)
+        var translateReq = new TranslateChatMessageRequest(
+            DraftText: "இன்று காலை 8:00 மணிக்கு தூண்கள் C1 முதல் C8 வரை கான்கிரீட் போடப்பட்டது. 14 பேர் வேலை செய்தனர்.",
+            TargetLocale: "en");
+
+        using var transRes = await client.PostAsJsonAsync($"/v1/projects/{SyntheticFixtureIds.ProjectId}/chat/translate", translateReq);
+        var transBody = await transRes.Content.ReadAsStringAsync();
+        _output?.WriteLine("\n[1. LIVE CHAT TRANSLATE (Tamil -> English)]");
+        _output?.WriteLine($"Status: {transRes.StatusCode}");
+        _output?.WriteLine($"Response JSON:\n{transBody}");
+
+        // 2. CHAT FORMALIZE TEST (Informal Draft -> Professional English)
+        var formalizeReq = new FormalizeChatDraftRequest(
+            DraftText: "done pouring 8 columns today 14 guys worked well no rain",
+            TargetLocale: "en");
+
+        using var formRes = await client.PostAsJsonAsync($"/v1/projects/{SyntheticFixtureIds.ProjectId}/chat/formalize", formalizeReq);
+        var formBody = await formRes.Content.ReadAsStringAsync();
+        _output?.WriteLine("\n[2. LIVE CHAT FORMALIZE (Site Draft -> Professional English)]");
+        _output?.WriteLine($"Status: {formRes.StatusCode}");
+        _output?.WriteLine($"Response JSON:\n{formBody}");
+
+        // 3. VOICE DAILY LOG DRAFT TEST (Tamil Voice -> Structured Daily Log)
+        var voiceReq = new VoiceDailyLogDraftRequest(
+            VoiceTranscript: "இன்று காலை 8:30 மணிக்கு தூண்கள் C1 முதல் C8 வரை கான்கிரீட் போடப்பட்டது. 14 தொழிலாளர்கள் வேலை செய்தனர். மழை இல்லை.",
+            InputLocale: "தமிழ்",
+            ConsentRecorded: true);
+
+        using var voiceRes = await client.PostAsJsonAsync($"/v1/supervisor/projects/{SyntheticFixtureIds.ProjectId}/ai/daily-log-transcribe", voiceReq);
+        var voiceBody = await voiceRes.Content.ReadAsStringAsync();
+        _output?.WriteLine("\n[3. LIVE VOICE DAILY-LOG TRANSCRIBE (Tamil Voice -> Structured Report)]");
+        _output?.WriteLine($"Status: {voiceRes.StatusCode}");
+        _output?.WriteLine($"Response JSON:\n{voiceBody}");
+
+        // 4. VISUAL MILESTONE PRECHECK (Milestone Photos -> 4 Advisory Checks)
+        var precheckReq = new VisualMilestonePrecheckRequest(
+            StageHint: "Foundation and Column Reinforcement",
+            PhotoAssetIds: new List<string> { "asset-col-01", "asset-col-02" });
+
+        using var checkRes = await client.PostAsJsonAsync(
+            $"/v1/contractor/projects/{SyntheticFixtureIds.ProjectId}/milestones/{SyntheticFixtureIds.FoundationMilestoneId}/ai/visual-precheck",
+            precheckReq);
+        var checkBody = await checkRes.Content.ReadAsStringAsync();
+        _output?.WriteLine("\n[4. LIVE VISUAL MILESTONE PRECHECK (Advisory Checks + Disclaimer)]");
+        _output?.WriteLine($"Status: {checkRes.StatusCode}");
+        _output?.WriteLine($"Response JSON:\n{checkBody}");
+        _output?.WriteLine("================================================================================\n");
     }
 
     private static void AddActor(HttpClient client, Guid userId) =>

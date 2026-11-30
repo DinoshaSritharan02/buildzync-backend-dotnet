@@ -1,18 +1,22 @@
 # M8 Release Readiness Evidence, Deployment & Rollback Runbook (`BZSTD-127` / `M8-12`)
 
 **Status:** `PARTIAL — RELEASE GATE OPEN (LIVE / POLICY BLOCKERS REMAIN)`  
-**Date:** 2026-11-29  
+**Date:** 2026-11-30  
 **Owner:** Dev1 (database, shared backend identity/pre-active, CI/release package) with Dev2–Dev7 & Product Owner sign-offs pending.
 
-> This document is an evidence-backed M8 release readiness record and deployment/rollback runbook. It does **not** approve production launch, close unresolved Jira issues, or waive any `NOT_RUN` live PostgreSQL, OAuth, provider, or cross-app gate.
+> This document is an evidence-backed M8 release readiness record and deployment/rollback runbook. It does **not** approve production launch or waive any remaining external-provider (`pgvector`, Google OAuth, SMTP, Cloudflare R2, LLM), policy (`OPEN_POLICY`), or cross-app UI gate.
 
 ---
 
 ## 1. Tested Commits & Working-Tree Inventory
 
-| Repository | Branch | HEAD Commit | Local Working-Tree Modifications (Reviewed Diffs) | Latest Offline Executed Verification |
+| Repository | Branch | HEAD Commit | Local Working-Tree Modifications (Reviewed Diffs) | Latest Executed Verification |
 |---|---|---|---|---|
+<<<<<<< HEAD
+| `buildzync-backend-dotnet` | `new-dev01` | `897bd6a` + unstaged M0-04/M8-05/M8-11 & AI FK fixes | Unstaged working-tree edits over `897bd6a`: `scripts/rehearse-m004-m805.ps1` & `rehearse-m004-m805.Tests.ps1`, `PostgresTestTargetGuard.cs`, `M811PostgresSafetyGuardTests.cs`, `M004MigrationAcceptanceTests.cs`, `M2PostgresAcceptanceGate.cs`, `M213PostgresAcceptanceGuardTests.cs`, `M2PostgresAcceptanceTests.cs`, `M102SessionPostgresAcceptanceTests.cs` (`CreateAuthorizedContextOptions` credential fix + regression), `PostgresOidcAttemptPersistenceAcceptanceTests.cs` (unique proof/cleanup isolation), `TenderAgreementAdminEndToEndAcceptanceTests.cs`, `TrilingualAiEndpoints.cs` / `ITrilingualAiStore.cs` / `TrilingualFieldAndChatAiService.cs` / `EfTrilingualAiStore.cs` (PostgreSQL canonical user/project/org/chat FK resolution), `FullSurfacePostgresE2eTests.cs` (3 visual-precheck probes), and `docs/*` | **OFFLINE VERIFIED (`2026-11-30`, `897bd6a` + unstaged edits)**: `BuildZync.sln` build `0 Warning(s), 0 Error(s)`; `Domain.Tests`: `336/336`; `Application.Tests`: `266/266`; `IntegrationTests` (offline): `604 passed, 38 skipped (live/placeholder gated), 0 failed` (`642` total). **LIVE VERIFIED (`2026-11-29` & `2026-11-30`, PG `18.7`)**: `M004` Fresh (`buildzync_m004_fresh_20261128`) `1/1` + Schema Parity (`Existing_migrated_schema_matches_model_tables_columns_and_nullability`) `1/1`; `Upgrade` (`buildzync_m004_upgrade_20261128`, `17->19`) `18/18` + `GET /health` & `/health/db` `200`; `pg_dump 18.7` (`431,483` bytes, SHA-256 `1654D621DC09C4E1E254A552B51A90ED8569EAC336F98DD595E0249EF9F63084`) & `pg_restore 18.7` (`buildzync_m805_restore_20261129`, `19` mig, `99` tables, `294` FKs, `GET /health` & `/health/db` `200`); `M102SessionPostgresAcceptanceTests` (`buildzync_m102_session_acceptance_20261125_61022a9`) `23/23`; `PostgresOidcAttemptPersistenceAcceptanceTests` (`buildzync_m1_auth_test`) `19/19`; `M2PostgresAcceptanceTests` (`buildzync_m811_m2_tender_20261129`) `5/5`; `TenderAgreementAdminEndToEndAcceptanceTests` (`buildzync_m811_reset_e2e_20261129`) `4/4`; `FullSurfacePostgresE2eTests` + `EndToEndPostgresApiTests` + `OwnerFlutter`/`ContractorWeb`/`AdminWeb` Parity (`buildzync_m811_live_e2e_20261129`) `5/5` (`0` missed routes, `0` 5xx) |
+=======
 | `buildzync-backend-dotnet` | `new-dev01` | `ffe525e` + local changes | Resolved merge conflict markers over `ffe525e` (`26c59c9` + `ced3ccb` Dev2 `#50` + `bbcfe0f` Dev5 `#49`): preserved Dev2 `ITrilingualAiStore`/`ITrilingualFieldAndChatAiService` DI registrations alongside `EfAgreementLifecycleService` optional DI `IActiveProjectActivationConsumer?` (`OrdinalIgnoreCase` status check), `EfPrivateInvitationStore` & `EfQuotationStore` `IsRelational()` guards, `SprintRemainingIntegrationTests`, and M8 docs | Debug & Release `BuildZync.sln`: `0 Warning(s), 0 Error(s)`; `Domain.Tests`: `336/336`; `Application.Tests`: `266/266`; `IntegrationTests` (all `566` tests across 4 partitioned filter runs, `--blame-hang-timeout 20s` on Active/complement): `197 passed / 9 skipped` + `124 passed / 14 skipped` + `140 passed / 0 skipped` + `74 passed / 11 skipped` (`0 failed`, live PG/R2-gated only); `dotnet ef migrations has-pending-model-changes`: exit `0`; `check-pgvector.Tests.ps1`: `141/141`; `check-pgvector.ps1`: `PG 18.7 / SAFE_USAGE_ONLY` (exit `2`); `rehearse-m004-m805.ps1 -Mode DryRun`: `19 migrations / DRY_RUN_ONLY`; `verify-m0-17-openapi-source.ps1` (v2.4 YAML): `PASS` |
+>>>>>>> 9b581b29c19326e3e6cdc04f335f4c67dc8a37a8
 | `buildzync-mobile-flutter` | `Dev1-flutter-test` | `0885890` | Clean | Clean at `0885890` (not re-executed in `2026-11-29` backend sprint; earlier baseline `473 passed`) |
 | `buildzync-web-admin` | `Dev1-test` | `a4b12a8` | Clean | Clean at `a4b12a8` (not re-executed in `2026-11-29` backend sprint; earlier baseline `43 files / 132 passed`) |
 | `buildzync-web-contractor` | `Dev1-test` | `eeedbd6` | Clean | Clean at `eeedbd6` (updated past earlier `4bbd338` baseline; read-only checked in `2026-11-29` sprint) |
@@ -22,9 +26,32 @@
 
 ## 2. Database & Migration Baseline Summary (`M8-05` / `M0-04`)
 
-- **Local host environment verified (`2026-11-28`)**: PostgreSQL `18.7` (`server_version_num = 180007`), Windows service `postgresql-x64-18` `Running`, listening on `127.0.0.1:5432`, authenticated as `buildzync_app` (`CREATEDB=false`, `SUPER=false`). `pgvector` extension binaries are **absent** (`0` `vector*` files under `C:\Program Files\PostgreSQL\18`).
+- **Local host environment verified (`2026-11-28` / `2026-11-29`)**: PostgreSQL `18.7` (`server_version_num = 180007`), Windows service `postgresql-x64-18` `Running`, listening on `127.0.0.1:5432`, authenticated as `buildzync_app` (`CREATEDB=false`, `SUPER=false`). `pgvector` extension binaries are **absent** (`0` `vector*` files under `C:\Program Files\PostgreSQL\18`).
 - **Ordered EF Core migrations (`19` total)**: `20261119093531_InitialIdentityOrganisationProject` through `20261126164701_AddM3ActivationOutboxAndConfirmationState` (`BuildZyncDbContextModelSnapshot.cs`: `99` tables, `294` foreign keys, `0` pending model changes).
-- **`M8-05` live execution status**: `NOT RUN` — fresh target (`buildzync_m004_fresh_20261128`) and upgrade target (`buildzync_m004_upgrade_20261128`) are unused on `127.0.0.1:5432` and await DBA pre-creation (`template0`, UTF8, owned by `buildzync_app`, preserving `CREATEDB=false`). Backup/restore rehearsal and live seeded `ACTIVE` DB check are `NOT RUN`.
+
+### 2.1 Verified Live vs Offline Gate Matrix (`BZSTD-13` / `M0-04` & `BZSTD-120` / `M8-05`)
+
+- **LIVE VERIFIED (`2026-11-29` & `2026-11-30`, PostgreSQL `18.7`)**:
+  - **`M0-04` Fresh Acceptance & Schema Parity (`buildzync_m004_fresh_20261128`)**: `M004MigrationAcceptanceTests.Fresh_migration_schema_constraints_and_repeat_are_verified` (`1/1` passed, `19` migrations, `99` tables, `Development` `/health/db` `200 OK`) and standalone `Existing_migrated_schema_matches_model_tables_columns_and_nullability` (`1/1` passed, `294` FKs).
+  - **`M0-04` / `M8-05` Upgrade Acceptance (`buildzync_m004_upgrade_20261128`)**: Upgraded historical `17`-migration baseline -> `19`; `18/18` passed (`0` failed, exit code `0`, `19` migrations, `99` tables, historical sentinel record `1`), plus live `BuildZync.Api` `GET /health` (`200`) and `GET /health/db` (`200 {"status":"healthy"}`).
+  - **`M8-05` Custom-Format Backup (`buildzync_m004_upgrade_20261128` -> `C:\Projects\BuildZync-DB-Acceptance\buildzync_m805_upgrade_backup.dump`)**:
+    - Tooling: `pg_dump` / `pg_restore (PostgreSQL) 18.7`, exit code `0`.
+    - Archive Size: `431,483` bytes (`LastWriteTimeUtc`: `2026-11-29T16:38:13.1440522Z`).
+    - Archive Full SHA-256: `1654D621DC09C4E1E254A552B51A90ED8569EAC336F98DD595E0249EF9F63084`.
+    - TOC Inventory: `pg_restore --list` reported `921` TOC entries (`917` non-comment TOC entries / `932` total output lines).
+  - **`M8-05` Isolated Restore Verification (`buildzync_m805_restore_20261129`)**: `pg_restore 18.7` returned exit code `0` using `--single-transaction --exit-on-error --no-owner --no-privileges`; `19` migrations restored, `99` application tables restored, `294` foreign keys verified, historical sentinel record preserved (`1`), and live `BuildZync.Api` `GET /health` (`200`) + `GET /health/db` (`200 {"status":"healthy"}`) verified.
+  - **`M8-11` / Live End-to-End & Concurrency Acceptance (`2026-11-30`, PostgreSQL `18.7`)**:
+    - `PostgresOidcAttemptPersistenceAcceptanceTests` (`buildzync_m1_auth_test`): `19/19` passed (`0` failed, `0` skipped).
+    - `M102SessionPostgresAcceptanceTests` (`buildzync_m102_session_acceptance_20261125_61022a9`, role `buildzync_m102_test`): `23/23` passed (`0` failed, `0` skipped).
+    - `M2PostgresAcceptanceTests` (`buildzync_m811_m2_tender_20261129`): `5/5` passed (`0` failed, `0` skipped).
+    - `TenderAgreementAdminEndToEndAcceptanceTests` (`buildzync_m811_reset_e2e_20261129`): `4/4` passed (`0` failed, `0` skipped).
+    - `FullSurfacePostgresE2eTests`, `EndToEndPostgresApiTests`, `OwnerFlutterParityPostgresE2eTests`, `ContractorWebParityPostgresE2eTests`, `AdminWebParityPostgresE2eTests` (`buildzync_m811_live_e2e_20261129`): `5/5` passed (`0` missed routes across all `478` live routes, `0` 5xx).
+- **OFFLINE VERIFIED (`new-dev01`, `897bd6a` + unstaged edits)**:
+  - `Domain.Tests`: `336/336`; `Application.Tests`: `266/266`; `IntegrationTests` (offline): `604` passed, `38` skipped (live/placeholder gated), `0` failed; `rehearse-m004-m805.Tests.ps1`: `57/57`; `check-pgvector.Tests.ps1`: `141/141`.
+- **REMAINING NOT RUN / EXTERNAL BLOCKERS**:
+  - Remote clean-PG GitHub Actions CI run (`.github/workflows/backend-ci.yml`) after committing/pushing `new-dev01`.
+  - Off-machine / staging operational recovery drill & role-separation audit.
+  - External providers & policies: `pgvector` extension binaries on PG `18.7` (`B13 company_ai_doc_chunks`), live Cloudflare R2 `ObjectStorageR2PresignPostgresE2eTests`, live Google OAuth interactive token issuance, live SMTP/OTP delivery, live LLM/embedding keys (`BuildZync:Ai:*`), `M5`/`M6` schema/policy proposals (`TaxPolicyApproved`, `RoundingPolicyApproved`, `MediaUploadIntents`), and live Flutter/Angular UI E2E sign-off.
 
 ---
 
@@ -93,7 +120,7 @@
 
 | Gate / Blocker | Required Action / Artifact | Remaining Approvers / Owners | Current State |
 |---|---|---|---|
-| Clean-PG CI & `M0-04` Live Acceptance | Pre-create `buildzync_m004_fresh_20261128` & `buildzync_m004_upgrade_20261128` on PG 18.7; commit/push `backend-ci.yml` & `M004MigrationAcceptanceTests.cs`; run live M0-04 + Dev `/health/db` + backup/restore (`M8-05`) | Repo / DB Owner + Dev1 | `NOT RUN` |
+| Clean-PG CI, `M0-04` & `M8-05` Acceptance | Local PG `18.7` `Fresh` (`buildzync_m004_fresh_20261128`), `Upgrade` (`buildzync_m004_upgrade_20261128`, `17->19`), `pg_dump` (`SHA256: 1654D621...`), and `pg_restore` (`buildzync_m805_restore_20261129`) `LIVE VERIFIED`; push safety fixes & run GitHub Actions `.github/workflows/backend-ci.yml`, `/health/db` on restored/upgrade DBs, seeded `ACTIVE` PG check, and operational recovery sign-off | Repo / DB Owner + Dev1 | `PARTIAL — LOCAL LIVE M0-04 & DUMP/RESTORE VERIFIED; CI/RESTORED-/health/db/ACTIVE/RECOVERY OPEN` |
 | `pgvector` & `B13` (`M0-02`, `M0-03`, `M2-12`) | Install `pgvector` for PG 18.7, approve embedding dimensions (`1536`), map `company_ai_doc_chunks` | Product Owner + Ops/DB Owner + Dev1 + Dev2 | `BLOCKED` |
 | Uniqueness Constraints (`M0-03`, `M2-03`, `M6-21`) | Rule on `UNIQUE(invite,file)` (`tender_invitation_documents`) & `UNIQUE(PO,item_code)` (`purchase_order_lines`) | Dev1 + Dev2 + Product Owner | `OPEN` |
 | Shared Contract Freeze `D1–D13` (`M0-17`) | Sign off `D1–D3` (IDs/roles), `D4` (`/v1/active/modules` & `/v1/admin/modules` auth), `D5`, `D6` (LKR wire), `D7` (legal e-sign), `D9` (tenant HTTP status), `D10–D13` | Product Owner + Dev1 + Dev2 + Dev3–Dev7 | `OPEN` (`DEC-M2-CORE-2026-11-26` only covers C1–C10) |

@@ -135,6 +135,26 @@ public sealed class M004MigrationAcceptanceTests
         ORDER BY category, identity;
         """;
 
+    private static readonly HashSet<string> ProtectedDatabases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "postgres",
+        "template0",
+        "template1",
+        "buildzync_dev",
+        "buildzync_dev3_local",
+        "buildzync_migration_test",
+        "buildzync_m0_fresh_test",
+        "buildzync_m002_pgvector_sandbox",
+        "buildzync_model_check",
+        PreviousDatabaseName
+    };
+
+    private static readonly string[] RedirectingEnvironmentVariables =
+    [
+        "PGHOST", "PGHOSTADDR", "PGPORT", "PGDATABASE", "PGUSER",
+        "PGSERVICE", "PGSERVICEFILE", "PGOPTIONS", "PGPASSFILE"
+    ];
+
     public static NpgsqlConnectionStringBuilder ValidateTarget(string? raw) =>
         ValidateTarget(raw, DatabaseName);
 
@@ -146,14 +166,34 @@ public sealed class M004MigrationAcceptanceTests
         if (string.IsNullOrWhiteSpace(raw))
             throw new InvalidOperationException("M0-04 connection configuration is missing.");
 
+        var trimmedStart = raw.TrimStart();
+        if (trimmedStart.StartsWith("postgres://", StringComparison.OrdinalIgnoreCase)
+            || trimmedStart.StartsWith("postgresql://", StringComparison.OrdinalIgnoreCase)
+            || trimmedStart.Contains("://", StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("M0-04 connection configuration must not use a URI or redirection scheme.");
+        }
+
+        ValidateNoDuplicateOrForbiddenKeys(raw);
+
         NpgsqlConnectionStringBuilder target;
         try { target = new NpgsqlConnectionStringBuilder(raw); }
         catch { throw new InvalidOperationException("M0-04 connection configuration is malformed."); }
 
-        if (target.Host is not ("127.0.0.1" or "localhost") || target.Port != 5432
+        if (string.IsNullOrWhiteSpace(target.Database)
+            || ProtectedDatabases.Contains(target.Database.Trim()))
+        {
+            throw new InvalidOperationException("M0-04 target is not an approved disposable database.");
+        }
+
+        if (!IsApprovedLocalEndpoint(target.Host)
+            || target.Port != 5432
             || !string.Equals(target.Database, expectedDatabase, StringComparison.Ordinal)
             || string.IsNullOrWhiteSpace(target.Username)
-            || !string.IsNullOrWhiteSpace(target.SearchPath))
+            || !string.IsNullOrWhiteSpace(target.SearchPath)
+            || !string.IsNullOrWhiteSpace(target.Options)
+            || !string.IsNullOrWhiteSpace(target.TargetSessionAttributes)
+            || target.LoadBalanceHosts)
         {
             throw new InvalidOperationException("M0-04 target is not the exact approved local database.");
         }
@@ -161,38 +201,198 @@ public sealed class M004MigrationAcceptanceTests
         return target;
     }
 
+    internal static void EnsureNoRedirectingPostgresEnvironment(Func<string, string?>? readVariable = null)
+    {
+        var getVar = readVariable ?? Environment.GetEnvironmentVariable;
+        foreach (var variable in RedirectingEnvironmentVariables)
+        {
+            if (!string.IsNullOrWhiteSpace(getVar(variable)))
+            {
+                throw new InvalidOperationException(
+                    $"M0-04 requires clearing PostgreSQL environment variable '{variable}' to prevent redirection.");
+            }
+        }
+    }
+
+    private static bool IsApprovedLocalEndpoint(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host)
+            || host.IndexOfAny([',', '/', '\\', ':', ' ']) >= 0
+            || host is not ("127.0.0.1" or "localhost"))
+        {
+            return false;
+        }
+
+        if (string.Equals(host, "127.0.0.1", StringComparison.Ordinal))
+        {
+            return IPAddress.TryParse(host, out var ip) && IPAddress.IsLoopback(ip);
+        }
+
+        try
+        {
+            var addresses = Dns.GetHostAddresses("localhost");
+            return addresses.Length > 0 && addresses.All(IPAddress.IsLoopback);
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
+    private static void ValidateNoDuplicateOrForbiddenKeys(string raw)
+    {
+        var seenRawKeys = new HashSet<string>(StringComparer.Ordinal);
+        var seenSlots = new HashSet<string>(StringComparer.Ordinal);
+
+        var i = 0;
+        var len = raw.Length;
+        while (i < len)
+        {
+            while (i < len && (char.IsWhiteSpace(raw[i]) || raw[i] == ';'))
+                i++;
+            if (i >= len)
+                break;
+
+            var keyStart = i;
+            while (i < len && raw[i] != '=' && raw[i] != ';')
+                i++;
+            if (i >= len || raw[i] != '=')
+                throw new InvalidOperationException("M0-04 connection configuration is malformed.");
+
+            var key = raw[keyStart..i].Trim();
+            if (string.IsNullOrWhiteSpace(key))
+                throw new InvalidOperationException("M0-04 connection configuration is malformed.");
+
+            i++; // skip '='
+            while (i < len && char.IsWhiteSpace(raw[i]))
+                i++;
+
+            if (i < len && raw[i] is '"' or '\'')
+            {
+                var quote = raw[i++];
+                var closed = false;
+                while (i < len)
+                {
+                    if (raw[i] == quote)
+                    {
+                        if (i + 1 < len && raw[i + 1] == quote)
+                        {
+                            i += 2;
+                            continue;
+                        }
+
+                        i++;
+                        closed = true;
+                        break;
+                    }
+
+                    i++;
+                }
+
+                if (!closed)
+                    throw new InvalidOperationException("M0-04 connection configuration is malformed.");
+
+                while (i < len && char.IsWhiteSpace(raw[i]))
+                    i++;
+                if (i < len && raw[i] != ';')
+                    throw new InvalidOperationException("M0-04 connection configuration is malformed.");
+                if (i < len && raw[i] == ';')
+                    i++;
+            }
+            else
+            {
+                while (i < len && raw[i] != ';')
+                    i++;
+                if (i < len && raw[i] == ';')
+                    i++;
+            }
+
+            var compactKey = new string(key.Where(c => !char.IsWhiteSpace(c) && c != '_').ToArray()).ToLowerInvariant();
+            if (!seenRawKeys.Add(compactKey))
+                throw new InvalidOperationException("M0-04 connection configuration contains duplicate keys.");
+
+            var slot = compactKey switch
+            {
+                "host" or "server" or "datasource" => "host",
+                "port" => "port",
+                "database" or "initialcatalog" or "db" => "database",
+                "username" or "userid" or "uid" or "user" => "username",
+                "password" or "pwd" => "password",
+                _ => compactKey
+            };
+
+            if (!seenSlots.Add(slot))
+                throw new InvalidOperationException("M0-04 connection configuration contains conflicting target keys.");
+
+            if (compactKey is "initialcatalog" or "db")
+                throw new InvalidOperationException("M0-04 connection configuration uses an unapproved database alias.");
+
+            if (slot is "searchpath" or "options" or "targetsessionattributes" or "loadbalancehosts"
+                or "hostrecheckseconds" or "service" or "passfile" or "hostaddr")
+            {
+                throw new InvalidOperationException("M0-04 connection configuration contains a forbidden redirection or session override.");
+            }
+        }
+    }
+
     [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("invalid;connection;string")]
+    [InlineData("postgres://user:pass@127.0.0.1:5432/buildzync_m004_fresh_20261128")]
+    [InlineData("postgresql://user:pass@127.0.0.1:5432/buildzync_dev")]
     [InlineData("Host=remote.example;Port=5432;Database=buildzync_m004_fresh_20261128;Username=test")]
+    [InlineData("Host=127.0.0.1,remote.example;Port=5432;Database=buildzync_m004_fresh_20261128;Username=test")]
+    [InlineData("Host=127.0.0.1;Server=remote.example;Port=5432;Database=buildzync_m004_fresh_20261128;Username=test")]
     [InlineData("Host=127.0.0.1;Port=5433;Database=buildzync_m004_fresh_20261128;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Port=5433;Database=buildzync_m004_fresh_20261128;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_fresh_20261128;Database=buildzync_dev;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_fresh_20261128;Initial Catalog=buildzync_dev;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Initial Catalog=buildzync_m004_fresh_20261128;Username=test")]
     [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_migration_acceptance_20261125_4d9c6a;Username=test")]
     [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_upgrade_20261128;Username=test")]
     [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m002_pgvector_sandbox;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_dev;Username=test;Password=synthetic-secret")]
     [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_dev3_local;Username=test")]
-    [InlineData("Host=127.0.0.1;Port=5432;Database=postgres;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_migration_test;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m0_fresh_test;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=postgres;Username=test;Password=synthetic-secret")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=template0;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=template1;Username=test")]
     [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_fresh_20261128;Username=test;Search Path=other")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_fresh_20261128;Username=test;Options=-c search_path=other")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_fresh_20261128;Username=test;Target Session Attributes=read-write")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_fresh_20261128;Username=test;Load Balance Hosts=true")]
     public void Guard_rejects_unapproved_or_ambiguous_targets(string? raw)
     {
         var ex = Assert.Throws<InvalidOperationException>(() => ValidateTarget(raw));
         Assert.DoesNotContain("Password=", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("synthetic-secret", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
     [InlineData(null)]
     [InlineData("")]
     [InlineData("Host=remote.example;Port=5432;Database=buildzync_m004_upgrade_20261128;Username=test")]
+    [InlineData("Host=127.0.0.1,remote.example;Port=5432;Database=buildzync_m004_upgrade_20261128;Username=test")]
     [InlineData("Host=127.0.0.1;Port=5433;Database=buildzync_m004_upgrade_20261128;Username=test")]
     [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_fresh_20261128;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_upgrade_20261128;Database=postgres;Username=test")]
     [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_migration_acceptance_20261125_4d9c6a;Username=test")]
-    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_dev;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_dev;Username=test;Password=synthetic-secret")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_dev3_local;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_migration_test;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m0_fresh_test;Username=test")]
     [InlineData("Host=127.0.0.1;Port=5432;Database=postgres;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=template0;Username=test")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=template1;Username=test")]
     [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_upgrade_20261128;Username=test;Search Path=other")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_upgrade_20261128;Username=test;Options=-c search_path=other")]
     public void Upgrade_guard_rejects_unapproved_or_ambiguous_targets(string? raw)
     {
         var ex = Assert.Throws<InvalidOperationException>(() => ValidateTarget(raw, UpgradeDatabaseName));
         Assert.DoesNotContain("Password=", ex.Message, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("synthetic-secret", ex.Message, StringComparison.OrdinalIgnoreCase);
     }
 
     [Theory]
@@ -234,6 +434,7 @@ public sealed class M004MigrationAcceptanceTests
     public async Task Fresh_migration_schema_constraints_and_repeat_are_verified()
     {
         // A missing/wrong approval marker never enters this test. Connection details are never logged.
+        EnsureNoRedirectingPostgresEnvironment();
         Assert.Equal(DatabaseName, Environment.GetEnvironmentVariable(ApprovalVariable));
         var target = ValidateTarget(Environment.GetEnvironmentVariable(ConnectionVariable), DatabaseName);
         await using var connection = new NpgsqlConnection(target.ConnectionString);
@@ -342,6 +543,7 @@ public sealed class M004MigrationAcceptanceTests
     [M004ApprovedPostgresFact]
     public async Task Existing_migrated_schema_matches_model_tables_columns_and_nullability()
     {
+        EnsureNoRedirectingPostgresEnvironment();
         Assert.Equal(DatabaseName, Environment.GetEnvironmentVariable(ApprovalVariable));
         var target = ValidateTarget(Environment.GetEnvironmentVariable(ConnectionVariable), DatabaseName);
         await using var connection = new NpgsqlConnection(target.ConnectionString);
@@ -366,6 +568,7 @@ public sealed class M004MigrationAcceptanceTests
     [M004UpgradeApprovedPostgresFact]
     public async Task Upgrade_from_migration_17_preserves_baseline_and_reaches_migration_19_parity()
     {
+        EnsureNoRedirectingPostgresEnvironment();
         Assert.Equal(UpgradeDatabaseName, Environment.GetEnvironmentVariable(UpgradeApprovalVariable));
         var target = ValidateTarget(Environment.GetEnvironmentVariable(UpgradeConnectionVariable), UpgradeDatabaseName);
         await using var connection = new NpgsqlConnection(target.ConnectionString);
@@ -726,6 +929,17 @@ public sealed class M004FreshDatabaseGuardTests
         Assert.StartsWith("MIGRATION_FAILED", noneApplied.State, StringComparison.Ordinal);
         Assert.StartsWith("MIGRATION_STATE_UNKNOWN", unknown.State, StringComparison.Ordinal);
         Assert.DoesNotContain("PARTIALLY_APPLIED", unknown.State, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Redirecting_pg_environment_variables_are_rejected_without_process_mutation()
+    {
+        var ex = Assert.Throws<InvalidOperationException>(() =>
+            M004MigrationAcceptanceTests.EnsureNoRedirectingPostgresEnvironment(
+                name => name == "PGDATABASE" ? "buildzync_dev" : null));
+
+        Assert.Contains("PGDATABASE", ex.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("buildzync_dev", ex.Message, StringComparison.Ordinal);
     }
 }
 
