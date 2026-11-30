@@ -14,7 +14,7 @@ public interface ITrilingualAiStore
 {
     Task<Project?> FindProjectAsync(string projectId, CancellationToken cancellationToken);
 
-    Task<string?> FindChatMessageBodyAsync(string messageId, CancellationToken cancellationToken);
+    Task<string?> FindChatMessageBodyAsync(Guid messageId, CancellationToken cancellationToken);
 
     Task<string?> FindChatMessageBodyByIdAsync(string messageId, CancellationToken cancellationToken) =>
         Guid.TryParse(messageId, out var messageGuid)
