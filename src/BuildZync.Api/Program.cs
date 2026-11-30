@@ -206,7 +206,6 @@ builder.Services.AddCors(options =>
     options.AddPolicy("BuildZyncSessionBrowser", ConfigureBuildZyncCors);
     options.AddDefaultPolicy(ConfigureBuildZyncCors);
 });
-});
 
 // BuildZync application, object storage (Cloudflare R2 presigned / local dev fallback), and database
 builder.Services.AddBuildZyncApplication();
