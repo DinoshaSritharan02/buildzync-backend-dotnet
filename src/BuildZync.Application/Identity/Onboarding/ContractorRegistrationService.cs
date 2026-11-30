@@ -1171,6 +1171,7 @@ public sealed class ContractorRegistrationService(
         string? rawPhone,
         string? rawDistrict,
         string? rawPreferredLocale,
+        string? rawAvatarUrl = null,
         CancellationToken cancellationToken = default)
     {
         var user = await workspace.FindUserByIdAsync(userId, cancellationToken);
@@ -1201,6 +1202,11 @@ public sealed class ContractorRegistrationService(
             {
                 user.PreferredLocale = locale;
             }
+        }
+
+        if (!string.IsNullOrWhiteSpace(rawAvatarUrl))
+        {
+            user.AvatarUrl = rawAvatarUrl.Trim();
         }
 
         await workspace.SaveChangesAsync(cancellationToken);

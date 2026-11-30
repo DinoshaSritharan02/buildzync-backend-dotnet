@@ -1,4 +1,4 @@
-﻿namespace BuildZync.IntegrationTests;
+namespace BuildZync.IntegrationTests;
 
 /// <summary>
 /// Database-free proof that the M2 gate rejects every current target.
@@ -19,6 +19,9 @@ public sealed class M213PostgresAcceptanceGuardTests
     [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m2_unissued;Username=test", "other")]
     [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m2_unissued;Username=test", "buildzync_m2_unissued")]
     [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_migration_acceptance_20261125_4d9c6a;Username=test", "buildzync_m004_migration_acceptance_20261125_4d9c6a")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_fresh_20261128;Username=test", "buildzync_m004_fresh_20261128")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m004_upgrade_20261128;Username=test", "buildzync_m004_upgrade_20261128")]
+    [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m805_restore_20261129;Username=test", "buildzync_m805_restore_20261129")]
     [InlineData("Host=127.0.0.1;Port=5432;Database=buildzync_m102_session_acceptance_20261125_61022a9;Username=test", "buildzync_m102_session_acceptance_20261125_61022a9")]
     [InlineData("Host=localhost;Port=5432;Database=buildzync_m2_unissued;Username=test", "buildzync_m2_unissued")]
     [InlineData("Host=::1;Port=5432;Database=buildzync_m2_unissued;Username=test", "buildzync_m2_unissued")]
@@ -33,13 +36,18 @@ public sealed class M213PostgresAcceptanceGuardTests
     }
 
     [Fact]
-    public void Guard_keeps_the_disposable_database_unauthorized()
+    public void Guard_keeps_unconfigured_or_unapproved_disposable_targets_skipped_and_blocked()
     {
-        Assert.Null(M2PostgresAcceptanceGate.AuthorizedDatabaseName);
-        var attribute = new M2PostgresFactAttribute();
-        Assert.Contains("NOT_RUN", attribute.Skip, StringComparison.Ordinal);
+        Assert.Equal(M2PostgresAcceptanceGate.ProposedM811DatabaseName, M2PostgresAcceptanceGate.AuthorizedDatabaseName);
+        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(M2PostgresAcceptanceGate.ConnectionVariable))
+            || string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(M2PostgresAcceptanceGate.ApprovalVariable)))
+        {
+            var attribute = new M2PostgresFactAttribute();
+            Assert.Contains("NOT_RUN", attribute.Skip, StringComparison.Ordinal);
+        }
+
         var mismatch = Assert.Throws<InvalidOperationException>(() => M2PostgresAcceptanceGate.Require(
-            "Host=127.0.0.1;Port=5432;Database=buildzync_m2_unissued;Username=test",
+            $"Host=127.0.0.1;Port=5432;Database={M2PostgresAcceptanceGate.ProposedM811DatabaseName};Username=test",
             null));
         Assert.Contains("does not match", mismatch.Message, StringComparison.Ordinal);
     }
@@ -69,13 +77,17 @@ public sealed class M213PostgresAcceptanceGuardTests
     }
 
     [Fact]
-    public void Guard_accepts_only_literal_loopback_then_stays_unauthorized()
+    public void Guard_accepts_only_literal_loopback_and_exact_authorized_disposable_target()
     {
-        var ex = Assert.Throws<InvalidOperationException>(() => M2PostgresAcceptanceGate.Require(
+        var unapprovedEx = Assert.Throws<InvalidOperationException>(() => M2PostgresAcceptanceGate.Require(
             "Host=127.0.0.1;Port=5432;Database=buildzync_m2_unissued;Username=test",
             "buildzync_m2_unissued"));
-        Assert.Contains("no authorized disposable database", ex.Message, StringComparison.Ordinal);
-        Assert.Null(M2PostgresAcceptanceGate.AuthorizedDatabaseName);
+        Assert.Contains("no authorized disposable database", unapprovedEx.Message, StringComparison.Ordinal);
+
+        var approved = M2PostgresAcceptanceGate.Require(
+            $"Host=127.0.0.1;Port=5432;Database={M2PostgresAcceptanceGate.ProposedM811DatabaseName};Username=test",
+            M2PostgresAcceptanceGate.ProposedM811DatabaseName);
+        Assert.Equal(M2PostgresAcceptanceGate.ProposedM811DatabaseName, approved.Database);
     }
 
     [Fact]

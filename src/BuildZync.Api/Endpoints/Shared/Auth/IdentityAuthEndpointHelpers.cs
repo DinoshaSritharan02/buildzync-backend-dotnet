@@ -20,7 +20,9 @@ public sealed record UpdateMyProfileRequest(
     string? FullName = null,
     string? Phone = null,
     string? District = null,
-    string? PreferredLocale = null);
+    string? PreferredLocale = null,
+    string? AvatarAssetId = null,
+    string? AvatarUrl = null);
 
 /// <summary>
 /// Shared identity profile, recovery, unified sign-in/OTP verification dispatchers,
@@ -175,6 +177,12 @@ internal static class IdentityAuthEndpointHelpers
             return SessionEndpoints.Problem(StatusCodes.Status401Unauthorized, "Authentication required", "A valid BuildZync session is required.");
         }
 
+        var resolvedAvatarUrl = request?.AvatarUrl;
+        if (!string.IsNullOrWhiteSpace(request?.AvatarAssetId))
+        {
+            resolvedAvatarUrl = $"/v1/files/{request.AvatarAssetId.Trim()}/download-url";
+        }
+
         var name = request?.Name ?? request?.FullName ?? string.Empty;
         var updated = await service.UpdateCurrentUserProfileAsync(
             userId,
@@ -182,6 +190,7 @@ internal static class IdentityAuthEndpointHelpers
             request?.Phone,
             request?.District,
             request?.PreferredLocale,
+            resolvedAvatarUrl,
             cancellationToken);
 
         if (updated is null)
@@ -580,7 +589,8 @@ internal static class IdentityAuthEndpointHelpers
             PhoneNumber: user.Phone,
             District: user.Address,
             PreferredLanguage: user.PreferredLocale,
-            UserCategory: string.Equals(user.AccountCategory, AccountCategories.ProjectOwner, StringComparison.Ordinal) ? "OWNER" : user.AccountCategory);
+            UserCategory: string.Equals(user.AccountCategory, AccountCategories.ProjectOwner, StringComparison.Ordinal) ? "OWNER" : user.AccountCategory,
+            AvatarUrl: user.AvatarUrl);
 
     private static ContractorSignInResponse BuildSuccessSignInResponse(
         User user,

@@ -37,10 +37,10 @@ Scope: Cross-repository contract compatibility audit and concrete handoff specs 
 ## 2. Dev2 Active Project Consumer Handoff (`M3-08` / `BZSTD-57`)
 
 1. **Contract**: `BuildZync.Application.Abstractions.ProjectActivationEventContractV1` + `IActiveProjectActivationConsumer`.
-2. **Entry Point**: `EfAgreementLifecycleService.ConsumeActivationEventAsync(string eventId, IActiveProjectActivationConsumer? consumer, CancellationToken)`.
+2. **Entry Point & DI Wiring**: Register Dev2 handler as `services.AddScoped<IActiveProjectActivationConsumer, ...>()` in `BuildZyncPersistenceRegistration`; `EfAgreementLifecycleService.TryConsumeActivationEventAsync(string eventId, CancellationToken)` automatically passes the DI-registered `IActiveProjectActivationConsumer?` into `ConsumeActivationEventAsync(...)`.
 3. **Guarantees**:
    - Validates `SchemaVersion == 1` and exact match between `PayloadJson` and outbox columns (`EventId`, `ProjectId`, `AgreementId`, `AgreementVersion`, `QuotationId`, `QuotationVersion`).
-   - Verifies `Project.Status == "Active"` before invoking consumer.
+   - Verifies `Project.Status` equals `Active` (case-insensitive, supporting both `"Active"` and seeded `"ACTIVE"`) before invoking consumer.
    - Invokes `consumer.HandleProjectActivatedAsync(...)` **at most once** inside the relational transaction; if `consumer` returns `Accepted == false` or throws, transaction rolls back and `PublishedAt` stays `null`.
    - Duplicate calls for an already-consumed `EventId` return `AlreadyConsumed = true`, increment `DeliveryAttempts`, and do **not** re-invoke `consumer`.
    - Use `ProjectActivationEventContractV1.TryMapProjectGuid(projectId, out var guid)` to map `prj_<32hex>` -> `Guid`.
@@ -50,9 +50,12 @@ Scope: Cross-repository contract compatibility audit and concrete handoff specs 
 ## 3. Manual Cross-App & Live-Only Acceptance Checklist (`M8-06`, `M8-08`)
 
 1. **M8-06 Live Tender-to-ACTIVE (`Dev1 + Dev3 + Dev5 + DBA`)**:
-   - Provision PostgreSQL 18.7 test DB (`buildzync_migration_test` or `M0-04` targets).
+   - PostgreSQL `18.7` `M0-04` Fresh (`buildzync_m004_fresh_20261128`), `M0-04` Upgrade (`buildzync_m004_upgrade_20261128`), and `M8-05` backup/restore (`buildzync_m805_restore_20261129`, SHA-256 `1654D621DC09C4E1E254A552B51A90ED8569EAC336F98DD595E0249EF9F63084`) are `LIVE VERIFIED` locally (remaining M0-04/M8-05 gates tracked in `docs/m8-release-runbook-and-evidence.md`).
+   - Provision/designate an isolated PostgreSQL `18.7` M2/M3 test DB (`buildzync_migration_test` or a separately approved disposable target).
    - Enable `BuildZync:GoogleOidc` non-prod client IDs & signing certs.
    - Verify Owner Google login -> Project Draft (ETag) -> Competitive Invite (2–3 Verified firms) -> Contractor Accept & BOQ v1 Submit -> Owner Comparison -> Select -> Contractor Return -> Owner Revise v2 -> Separate Contractor & Owner Confirm -> `Project.Status == ACTIVE` + single Outbox row.
 2. **M8-08 Live Admin Governance (`Dev1 + Dev2 + Dev7 + DBA`)**:
    - Configure `BuildZync:Smtp:*` and Admin seed credentials.
    - Verify Admin `sign-in` -> real MFA OTP delivery -> `mfa/verify` HttpOnly cookie + CSRF -> dashboard metadata (zero wage/vault/commercial prices) -> verification checklist/decision -> user suspend/reactivate -> immutable `/v1/admin/audit-logs` trace without secret/MFA code leakage -> sign-out family revocation + `/v1/auth/session/refresh` `401`.
+3. **Recommended Next Live DB Group for `M8-11` (`Dev1 + DBA`)**:
+   - Authorize and execute `M102SessionPostgresAcceptanceTests` and `PostgresOidcAttemptPersistenceAcceptanceTests` against an isolated migrated PG `18.7` target first (validates live session/refresh concurrency, family replay revocation, and OIDC single-winner locks without R2 or Google OAuth credentials), followed by `M2PostgresAcceptanceTests` and `ObjectStorageR2PresignPostgresE2eTests`.

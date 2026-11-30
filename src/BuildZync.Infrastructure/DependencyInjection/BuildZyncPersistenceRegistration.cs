@@ -1,4 +1,5 @@
 using BuildZync.Application.Abstractions;
+using BuildZync.Application.Features.AiServices;
 using BuildZync.Application.Features.CompanyVault;
 using BuildZync.Application.Features.OwnerAdvisory;
 using BuildZync.Application.Features.OwnerDrafts;
@@ -17,6 +18,7 @@ using BuildZync.Infrastructure.Persistence;
 using BuildZync.Infrastructure.Persistence.ActiveProject;
 using BuildZync.Infrastructure.Persistence.AdminGovernance;
 using BuildZync.Infrastructure.Persistence.AgreementLifecycle;
+using BuildZync.Infrastructure.Persistence.AiServices;
 using BuildZync.Infrastructure.Persistence.CompanyVault;
 using BuildZync.Infrastructure.Persistence.OwnerAdvisory;
 using BuildZync.Infrastructure.Persistence.OwnerQuoteComparison;
@@ -96,6 +98,8 @@ public static class BuildZyncPersistenceRegistration
         services.AddScoped<IChatWorkspace, EfChatWorkspace>();
         services.AddScoped<IHandoverWorkspace, EfHandoverWorkspace>();
         services.AddScoped<IAdminGovernanceWorkspace, EfAdminGovernanceWorkspace>();
+        services.AddScoped<ITrilingualAiStore, EfTrilingualAiStore>();
+        services.AddScoped<ITrilingualFieldAndChatAiService, TrilingualFieldAndChatAiService>();
         services.AddSingleton<IObjectStorageProvider, UnconfiguredObjectStorageProvider>();
         return services;
     }

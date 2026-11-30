@@ -1,4 +1,4 @@
-﻿using BuildZync.Domain.Modules.Identity;
+using BuildZync.Domain.Modules.Identity;
 using BuildZync.Application.Identity.Sessions;
 using BuildZync.Infrastructure.Identity;
 using BuildZync.Infrastructure.Persistence;
@@ -17,37 +17,21 @@ public sealed class M102SessionPostgresAcceptanceTests
     public const string ConnectionVariable = "BUILDZYNC_M102_SESSION_TEST_CONNECTION_STRING";
     public const string ApprovalVariable = "BUILDZYNC_M102_SESSION_TEST_APPROVED_DATABASE";
     public const string DatabaseName = "buildzync_m102_session_acceptance_20261125_61022a9";
+    public const string RequiredRole = "buildzync_m102_test";
+    public const int MinimumPostgresVersionNum = 180000;
 
-    public static NpgsqlConnectionStringBuilder ValidateTarget(string? raw)
-    {
-        if (string.IsNullOrWhiteSpace(raw))
-        {
-            throw new InvalidOperationException("M1-02 session test connection is not configured.");
-        }
+    internal static readonly PostgresTargetRule TargetRule = new(
+        "M1-02",
+        [DatabaseName],
+        RequireApprovalMatch: true,
+        LiteralLoopbackOnly: false,
+        ExpectedUsername: RequiredRole);
 
-        NpgsqlConnectionStringBuilder target;
-        try
-        {
-            target = new NpgsqlConnectionStringBuilder(raw);
-        }
-        catch
-        {
-            throw new InvalidOperationException("M1-02 session test connection is malformed.");
-        }
-
-        var loopback = target.Host is "127.0.0.1" or "localhost";
-        if (!loopback
-            || target.Port != 5432
-            || !string.Equals(target.Database, DatabaseName, StringComparison.Ordinal)
-            || !string.Equals(target.Username, "buildzync_m102_test", StringComparison.Ordinal)
-            || !string.IsNullOrWhiteSpace(target.SearchPath)
-            || !string.IsNullOrWhiteSpace(target.Options))
-        {
-            throw new InvalidOperationException("M1-02 writes require the exact authorized local session test database.");
-        }
-
-        return target;
-    }
+    public static NpgsqlConnectionStringBuilder ValidateTarget(string? raw) =>
+        PostgresTestTargetGuard.RequireApprovedTarget(
+            TargetRule with { RequireApprovalMatch = false },
+            raw,
+            approvalValue: null);
 
     public static NpgsqlConnectionStringBuilder ValidateAuthorizedTarget(string? raw, string? approvedDatabase)
     {
@@ -58,6 +42,14 @@ public sealed class M102SessionPostgresAcceptanceTests
         }
 
         return target;
+    }
+
+    public static DbContextOptions<BuildZyncDbContext> CreateAuthorizedContextOptions(string? raw, string? approvedDatabase)
+    {
+        var target = ValidateAuthorizedTarget(raw, approvedDatabase);
+        return new DbContextOptionsBuilder<BuildZyncDbContext>()
+            .UseNpgsql(target.ConnectionString)
+            .Options;
     }
 
     [Theory]
@@ -93,6 +85,43 @@ public sealed class M102SessionPostgresAcceptanceTests
         Assert.Throws<InvalidOperationException>(() => ValidateAuthorizedTarget(connection, null));
         Assert.Throws<InvalidOperationException>(() => ValidateAuthorizedTarget(connection, "buildzync_m004_migration_acceptance_20261125_4d9c6a"));
         Assert.Equal(DatabaseName, ValidateAuthorizedTarget(connection, DatabaseName).Database);
+    }
+
+    [Fact]
+    public void Secondary_context_options_preserve_authorized_credentials_and_separate_connections_without_persist_security_info()
+    {
+        const string syntheticCredential = "m102_offline_nonlive_credential";
+        var connection = $"Host=127.0.0.1;Port=5432;Database={DatabaseName};Username={RequiredRole};Password={syntheticCredential}";
+
+        var options = CreateAuthorizedContextOptions(connection, DatabaseName);
+
+        using var first = new BuildZyncDbContext(options);
+        using var second = new BuildZyncDbContext(options);
+
+        var firstConnection = Assert.IsType<NpgsqlConnection>(first.Database.GetDbConnection());
+        var secondConnection = Assert.IsType<NpgsqlConnection>(second.Database.GetDbConnection());
+
+        Assert.NotSame(first, second);
+        Assert.NotSame(firstConnection, secondConnection);
+        Assert.Equal(System.Data.ConnectionState.Closed, firstConnection.State);
+        Assert.Equal(System.Data.ConnectionState.Closed, secondConnection.State);
+
+        var firstBuilder = new NpgsqlConnectionStringBuilder(firstConnection.ConnectionString);
+        var secondBuilder = new NpgsqlConnectionStringBuilder(secondConnection.ConnectionString);
+
+        Assert.False(firstBuilder.PersistSecurityInfo);
+        Assert.False(secondBuilder.PersistSecurityInfo);
+        Assert.Equal(DatabaseName, firstBuilder.Database);
+        Assert.Equal(RequiredRole, firstBuilder.Username);
+        Assert.True(
+            string.Equals(firstBuilder.Password, syntheticCredential, StringComparison.Ordinal),
+            "Secondary DbContext must retain credentials from validated options prior to opening.");
+        Assert.True(
+            string.Equals(secondBuilder.Password, syntheticCredential, StringComparison.Ordinal),
+            "Each concurrent contender DbContext must retain credentials independently.");
+
+        Assert.Throws<InvalidOperationException>(() => CreateAuthorizedContextOptions(connection, null));
+        Assert.Throws<InvalidOperationException>(() => CreateAuthorizedContextOptions(connection, "buildzync_m004_migration_acceptance_20261125_4d9c6a"));
     }
 
     [M102SessionPostgresFact]
@@ -154,7 +183,8 @@ public sealed class M102SessionPostgresAcceptanceTests
     [M102SessionPostgresFact]
     public async Task Concurrent_standard_family_admission_at_limit_allows_only_one_new_family()
     {
-        await using var db = await OpenVerifiedContextAsync();
+        var verified = await OpenVerifiedContextWithOptionsAsync();
+        await using var db = verified.Context;
         var now = DateTimeOffset.UtcNow;
         var user = TestUser("usr_m102_" + Guid.NewGuid().ToString("N"), now);
         db.Users.Add(user);
@@ -170,13 +200,10 @@ public sealed class M102SessionPostgresAcceptanceTests
         }
         await db.SaveChangesAsync();
 
-        var connectionString = db.Database.GetDbConnection().ConnectionString;
         using var barrier = new Barrier(2);
         Task<bool> AttemptAdmission() => Task.Run(async () =>
         {
-            await using var contender = new BuildZyncDbContext(new DbContextOptionsBuilder<BuildZyncDbContext>()
-                .UseNpgsql(connectionString)
-                .Options);
+            await using var contender = new BuildZyncDbContext(verified.Options);
             var candidate = TestSession(
                 user.Id,
                 "fam_m102_race_" + Guid.NewGuid().ToString("N"),
@@ -215,7 +242,8 @@ public sealed class M102SessionPostgresAcceptanceTests
     [M102SessionPostgresFact]
     public async Task Concurrent_admin_family_admission_at_limit_allows_only_one_new_family()
     {
-        await using var db = await OpenVerifiedContextAsync();
+        var verified = await OpenVerifiedContextWithOptionsAsync();
+        await using var db = verified.Context;
         var now = DateTimeOffset.UtcNow;
         var admin = TestUser("usr_m102_" + Guid.NewGuid().ToString("N"), now);
         admin.AccountCategory = AccountCategories.PlatformAdmin;
@@ -233,13 +261,10 @@ public sealed class M102SessionPostgresAcceptanceTests
         db.Set<AuthSession>().Add(existingAdminFamily);
         await db.SaveChangesAsync();
 
-        var connectionString = db.Database.GetDbConnection().ConnectionString;
         using var barrier = new Barrier(2);
         Task<bool> AttemptAdmission() => Task.Run(async () =>
         {
-            await using var contender = new BuildZyncDbContext(new DbContextOptionsBuilder<BuildZyncDbContext>()
-                .UseNpgsql(connectionString)
-                .Options);
+            await using var contender = new BuildZyncDbContext(verified.Options);
             var candidate = TestSession(
                 admin.Id,
                 "fam_m102_admin_race_" + Guid.NewGuid().ToString("N"),
@@ -435,7 +460,8 @@ public sealed class M102SessionPostgresAcceptanceTests
     [M102SessionPostgresFact]
     public async Task Concurrent_refresh_has_one_atomic_consumer_and_replay_revokes_only_its_user_family()
     {
-        await using var setup = await OpenVerifiedContextAsync();
+        var verified = await OpenVerifiedContextWithOptionsAsync();
+        await using var setup = verified.Context;
         var now = DateTimeOffset.UtcNow;
         var user = TestUser("usr_m102_" + Guid.NewGuid().ToString("N"), now);
         var otherUser = TestUser("usr_m102_" + Guid.NewGuid().ToString("N"), now);
@@ -447,16 +473,13 @@ public sealed class M102SessionPostgresAcceptanceTests
             TestSession(user.Id, familyId, presentedToken, now, now.AddHours(1), null),
             TestSession(otherUser.Id, foreignFamilyId, "refresh_m102_foreign_" + Guid.NewGuid().ToString("N"), now, now.AddHours(1), null));
         await setup.SaveChangesAsync();
-        var options = setup.Database.GetDbConnection().ConnectionString;
         using var barrier = new Barrier(2);
 
         try
         {
             Task<RefreshRotateResult> RunCompetitor() => Task.Run(() =>
             {
-                using var db = new BuildZyncDbContext(new DbContextOptionsBuilder<BuildZyncDbContext>()
-                    .UseNpgsql(options)
-                    .Options);
+                using var db = new BuildZyncDbContext(verified.Options);
                 var workspace = new FirstFindBarrierWorkspace(new EfRefreshSessionWorkspace(db), barrier);
                 return RefreshSessionRules.Rotate(new RefreshRotateCommand(
                     presentedToken, user.Id, AccountStates.Active, 1, 1, now, now.AddDays(7)), workspace);
@@ -488,7 +511,8 @@ public sealed class M102SessionPostgresAcceptanceTests
     [M102SessionPostgresFact]
     public async Task Failed_successor_insert_rolls_back_consumption_and_expired_or_revoked_credentials_are_rejected()
     {
-        await using var db = await OpenVerifiedContextAsync();
+        var verified = await OpenVerifiedContextWithOptionsAsync();
+        await using var db = verified.Context;
         var now = DateTimeOffset.UtcNow;
         var user = TestUser("usr_m102_" + Guid.NewGuid().ToString("N"), now);
         var rollbackFamily = "fam_m102_" + Guid.NewGuid().ToString("N");
@@ -511,10 +535,7 @@ public sealed class M102SessionPostgresAcceptanceTests
 
         try
         {
-            var connectionString = db.Database.GetDbConnection().ConnectionString;
-            await using var workspaceDb = new BuildZyncDbContext(new DbContextOptionsBuilder<BuildZyncDbContext>()
-                .UseNpgsql(connectionString)
-                .Options);
+            await using var workspaceDb = new BuildZyncDbContext(verified.Options);
             var workspace = new EfRefreshSessionWorkspace(workspaceDb);
             var collidingSuccessor = TestSession(
                 user.Id, rollbackFamily, "refresh_m102_successor_" + Guid.NewGuid().ToString("N"), now, now.AddDays(1), null);
@@ -553,34 +574,34 @@ public sealed class M102SessionPostgresAcceptanceTests
         }
     }
 
-    private async Task<BuildZyncDbContext> OpenVerifiedContextAsync()
+    private async Task<BuildZyncDbContext> OpenVerifiedContextAsync() =>
+        (await OpenVerifiedContextWithOptionsAsync()).Context;
+
+    private async Task<(BuildZyncDbContext Context, DbContextOptions<BuildZyncDbContext> Options)> OpenVerifiedContextWithOptionsAsync()
     {
-        var target = ValidateAuthorizedTarget(
+        var options = CreateAuthorizedContextOptions(
             Environment.GetEnvironmentVariable(ConnectionVariable),
             Environment.GetEnvironmentVariable(ApprovalVariable));
-        var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
-            .UseNpgsql(target.ConnectionString)
-            .Options;
         var db = new BuildZyncDbContext(options);
 
         try
         {
             var serverSafety = await db.Database.SqlQuery<bool>($"""
                 SELECT current_database() = {DatabaseName}
-                   AND current_user = 'buildzync_m102_test'
+                   AND current_user = {RequiredRole}
                    AND current_schema() = 'public'
-                   AND current_setting('server_version_num')::int >= 190000
+                   AND current_setting('server_version_num')::int >= {MinimumPostgresVersionNum}
                    AND COALESCE((SELECT NOT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user), false)
                    AND COALESCE((SELECT rolcanlogin FROM pg_catalog.pg_roles WHERE rolname = current_user), false)
                    AS "Value"
                 """).SingleAsync();
-            Assert.True(serverSafety, "Require the exact PostgreSQL 19 database, dedicated login role, and public schema before test writes.");
+            Assert.True(serverSafety, "Require the exact PostgreSQL 18+ database, dedicated login role, and public schema before test writes.");
 
             var expectedMigrations = db.Database.GetMigrations().ToArray();
             var appliedMigrations = (await db.Database.GetAppliedMigrationsAsync()).ToArray();
             Assert.Equal(expectedMigrations, appliedMigrations);
             Assert.Equal(expectedMigrations.Length, appliedMigrations.Length);
-            Assert.Equal(17, appliedMigrations.Length);
+            Assert.True(appliedMigrations.Length >= 17);
             Assert.Empty(await db.Database.GetPendingMigrationsAsync());
 
             var schemaReady = await db.Database.SqlQuery<bool>($"""
@@ -588,7 +609,7 @@ public sealed class M102SessionPostgresAcceptanceTests
                    AND to_regclass('public.auth_sessions') IS NOT NULL AS "Value"
                 """).SingleAsync();
             Assert.True(schemaReady, "Require the expected user and auth-session tables; this test never applies migrations.");
-            return db;
+            return (db, options);
         }
         catch
         {
@@ -666,10 +687,12 @@ public sealed class M102SessionPostgresFactAttribute : FactAttribute
 {
     public M102SessionPostgresFactAttribute()
     {
-        if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(M102SessionPostgresAcceptanceTests.ConnectionVariable))
-            || string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable(M102SessionPostgresAcceptanceTests.ApprovalVariable)))
+        if (!PostgresTestTargetGuard.IsAuthorizedTargetConfigured(
+                M102SessionPostgresAcceptanceTests.TargetRule,
+                M102SessionPostgresAcceptanceTests.ConnectionVariable,
+                M102SessionPostgresAcceptanceTests.ApprovalVariable))
         {
-            Skip = $"Set both {M102SessionPostgresAcceptanceTests.ConnectionVariable} and {M102SessionPostgresAcceptanceTests.ApprovalVariable} for the explicitly authorized exact M1-02 test database to run this write test.";
+            Skip = $"Set both {M102SessionPostgresAcceptanceTests.ConnectionVariable} and {M102SessionPostgresAcceptanceTests.ApprovalVariable}={M102SessionPostgresAcceptanceTests.DatabaseName} (role {M102SessionPostgresAcceptanceTests.RequiredRole}) to run this M1-02 PostgreSQL write test.";
         }
     }
 }

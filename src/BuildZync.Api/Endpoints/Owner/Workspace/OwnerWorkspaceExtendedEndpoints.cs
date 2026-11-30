@@ -121,9 +121,9 @@ public static class OwnerWorkspaceExtendedEndpoints
         owner.MapPost("/v1/owner/projects/{projectId}/decisions/{decisionId}/material-decision", DecideStandardMaterial);
         owner.MapPost("/v1/owner/projects/{projectId}/decisions/{decisionId}/advance-remittance", RecordMaterialAdvanceRemittance);
 
-        // Advisory Trilingual Chat Helpers
-        owner.MapPost("/v1/owner/projects/{projectId}/chat/translate", TranslateChatMessage);
-        owner.MapPost("/v1/owner/projects/{projectId}/chat/formalize", FormalizeChatDraft);
+        // Advisory Trilingual Chat Helpers mapped in TrilingualAiEndpoints.cs
+        // owner.MapPost("/v1/owner/projects/{projectId}/chat/translate", TranslateChatMessage);
+        // owner.MapPost("/v1/owner/projects/{projectId}/chat/formalize", FormalizeChatDraft);
 
         // Handover Dossier, Lifecycle History, Rectification Return & Contractor Review
         owner.MapGet("/v1/owner/projects/{projectId}/handover", GetDigitalHandoverPackage);
