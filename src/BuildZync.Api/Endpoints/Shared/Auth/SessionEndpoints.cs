@@ -356,8 +356,23 @@ public static class SessionEndpoints
     {
         var origins = configuration.GetSection("BuildZync:Session:AllowedOrigins").Get<string[]>() ?? [];
         var origin = context.Request.Headers.Origin.ToString();
-        return !string.IsNullOrWhiteSpace(origin)
-            && origins.Any(allowed => string.Equals(allowed, origin, StringComparison.Ordinal));
+        if (string.IsNullOrWhiteSpace(origin))
+        {
+            return false;
+        }
+
+        if (origins.Any(allowed => string.Equals(allowed, origin, StringComparison.OrdinalIgnoreCase)))
+        {
+            return true;
+        }
+
+        var env = context.RequestServices.GetService<IHostEnvironment>();
+        if (env?.IsDevelopment() == true && Uri.TryCreate(origin, UriKind.Absolute, out var uri))
+        {
+            return (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) && uri.IsLoopback;
+        }
+
+        return false;
     }
 
     private static bool HasRefreshCookie(HttpContext context) =>

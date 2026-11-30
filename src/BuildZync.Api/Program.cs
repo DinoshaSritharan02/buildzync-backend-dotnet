@@ -104,13 +104,45 @@ if (!string.IsNullOrEmpty(sessionSameSite)
     throw new InvalidOperationException("BuildZync:Session:SameSite must be Strict, Lax, or None.");
 }
 
-builder.Services.AddCors(options => options.AddPolicy("BuildZyncSessionBrowser", policy =>
+static bool IsAllowedCorsOrigin(string origin, string[] configuredOrigins, bool isDevelopment)
 {
-    if (sessionOrigins.Length > 0) policy.WithOrigins(sessionOrigins);
-    policy.AllowCredentials().WithMethods("GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS")
-        .WithHeaders("Authorization", "Content-Type", "X-CSRF-Token", "If-Match", "Idempotency-Key", "X-Correlation-ID", "X-BuildZync-Retried")
-        .WithExposedHeaders("ETag");
-}));
+    if (configuredOrigins.Any(allowed => string.Equals(allowed, origin, StringComparison.OrdinalIgnoreCase)))
+    {
+        return true;
+    }
+
+    if (isDevelopment && Uri.TryCreate(origin, UriKind.Absolute, out var uri))
+    {
+        return (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) && uri.IsLoopback;
+    }
+
+    return false;
+}
+
+builder.Services.AddCors(options =>
+{
+    void ConfigureBrowserPolicy(Microsoft.AspNetCore.Cors.Infrastructure.CorsPolicyBuilder policy)
+    {
+        policy.SetIsOriginAllowed(origin =>
+            IsAllowedCorsOrigin(origin, sessionOrigins, builder.Environment.IsDevelopment()));
+        policy.AllowCredentials()
+            .WithMethods("GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS")
+            .WithHeaders(
+                "Authorization",
+                "Content-Type",
+                "Accept",
+                "X-CSRF-Token",
+                "If-Match",
+                "Idempotency-Key",
+                "X-Correlation-ID",
+                "X-BuildZync-Retried",
+                "X-Requested-With")
+            .WithExposedHeaders("ETag");
+    }
+
+    options.AddPolicy("BuildZyncSessionBrowser", ConfigureBrowserPolicy);
+    options.AddDefaultPolicy(ConfigureBrowserPolicy);
+});
 
 // BuildZync application, object storage (Cloudflare R2 presigned / local dev fallback), and database
 builder.Services.AddBuildZyncApplication();
@@ -258,7 +290,7 @@ if (!app.Environment.IsDevelopment())
 {
     app.UseHttpsRedirection();
 }
-app.UseCors();
+app.UseCors("BuildZyncSessionBrowser");
 app.UseAuthentication();
 app.UseAuthorization();
 

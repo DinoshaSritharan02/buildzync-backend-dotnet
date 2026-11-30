@@ -263,6 +263,30 @@ public sealed class SessionEndpointTests
                 : null);
     }
 
+    [Fact]
+    public async Task Development_cors_allows_loopback_flutter_web_preflight_and_rejects_unapproved_remote_origin()
+    {
+        await using var factory = CreateFactory("https://owner.example.test");
+        using var client = factory.CreateClient();
+
+        using var flutterPreflight = new HttpRequestMessage(HttpMethod.Options, "/v1/auth/owner/register");
+        flutterPreflight.Headers.TryAddWithoutValidation("Origin", "http://localhost:52341");
+        flutterPreflight.Headers.TryAddWithoutValidation("Access-Control-Request-Method", "POST");
+        flutterPreflight.Headers.TryAddWithoutValidation("Access-Control-Request-Headers", "content-type");
+        using var flutterResponse = await client.SendAsync(flutterPreflight);
+
+        Assert.True(flutterResponse.Headers.TryGetValues("Access-Control-Allow-Origin", out var allowedHeaders));
+        Assert.Contains("http://localhost:52341", allowedHeaders);
+
+        using var evilPreflight = new HttpRequestMessage(HttpMethod.Options, "/v1/auth/owner/register");
+        evilPreflight.Headers.TryAddWithoutValidation("Origin", "https://attacker.example.test");
+        evilPreflight.Headers.TryAddWithoutValidation("Access-Control-Request-Method", "POST");
+        evilPreflight.Headers.TryAddWithoutValidation("Access-Control-Request-Headers", "content-type");
+        using var evilResponse = await client.SendAsync(evilPreflight);
+
+        Assert.False(evilResponse.Headers.Contains("Access-Control-Allow-Origin"));
+    }
+
     private sealed class RecordingSessionWorkspace : ISessionManagementWorkspace
     {
         public string? LastUserId { get; private set; }
