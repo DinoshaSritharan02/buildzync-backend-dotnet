@@ -171,10 +171,7 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
         var textToTranslate = request.DraftText ?? request.Text;
         if (string.IsNullOrWhiteSpace(textToTranslate) && !string.IsNullOrWhiteSpace(request.MessageId))
         {
-            if (Guid.TryParse(request.MessageId, out var msgGuid))
-            {
-                textToTranslate = await _store.FindChatMessageBodyAsync(msgGuid, cancellationToken);
-            }
+            textToTranslate = await _store.FindChatMessageBodyAsync(request.MessageId, cancellationToken);
         }
 
         if (string.IsNullOrWhiteSpace(textToTranslate))

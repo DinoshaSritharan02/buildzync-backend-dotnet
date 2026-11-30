@@ -188,7 +188,7 @@ public class TrilingualFieldAndChatAiServiceTests
     private sealed class InMemoryTrilingualAiStore : ITrilingualAiStore
     {
         private readonly Dictionary<string, Project> _projects = new();
-        private readonly Dictionary<Guid, string> _chatMessages = new();
+        private readonly Dictionary<string, string> _chatMessages = new();
         public readonly List<AiVoiceTranscript> VoiceTranscripts = new();
         public readonly List<AiGeneratedOutput> GeneratedOutputs = new();
         public readonly List<AiJobRun> JobRuns = new();
@@ -198,7 +198,7 @@ public class TrilingualFieldAndChatAiServiceTests
         public Task<Project?> FindProjectAsync(string projectId, CancellationToken cancellationToken) =>
             Task.FromResult(_projects.GetValueOrDefault(projectId));
 
-        public Task<string?> FindChatMessageBodyAsync(Guid messageId, CancellationToken cancellationToken) =>
+        public Task<string?> FindChatMessageBodyAsync(string messageId, CancellationToken cancellationToken) =>
             Task.FromResult(_chatMessages.GetValueOrDefault(messageId));
 
         public Task<MilestoneEvidenceSummary?> FindMilestoneEvidenceAsync(string projectId, string milestoneId, bool publishedOnly, CancellationToken cancellationToken)

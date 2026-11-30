@@ -14,7 +14,7 @@ public interface ITrilingualAiStore
 {
     Task<Project?> FindProjectAsync(string projectId, CancellationToken cancellationToken);
 
-    Task<string?> FindChatMessageBodyAsync(Guid messageId, CancellationToken cancellationToken);
+    Task<string?> FindChatMessageBodyAsync(string messageId, CancellationToken cancellationToken);
 
     Task<MilestoneEvidenceSummary?> FindMilestoneEvidenceAsync(string projectId, string milestoneId, bool publishedOnly, CancellationToken cancellationToken);
 

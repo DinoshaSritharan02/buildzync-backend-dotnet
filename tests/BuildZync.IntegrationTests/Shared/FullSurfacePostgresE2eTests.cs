@@ -1059,6 +1059,12 @@ public sealed class FullSurfacePostgresE2eTests(ITestOutputHelper output)
             new { messageId = strChatMsgId, targetLocale = "ta" });
         await ProbeAsync("POST /v1/owner/projects/{projectId}/chat/formalize", HttpMethod.Post, owner, $"/v1/owner/projects/{strProjectId}/chat/formalize", records,
             new { draftText = "please check tile alignment", targetLocale = "en" });
+        await ProbeAsync("POST /v1/owner/projects/{projectId}/milestones/{milestoneId}/ai/visual-precheck", HttpMethod.Post, owner,
+            $"/v1/owner/projects/{strProjectId}/milestones/{strMsId}/ai/visual-precheck", records, new { publishedOnly = true });
+        await ProbeAsync("POST /v1/contractor/projects/{projectId}/milestones/{milestoneId}/ai/visual-precheck", HttpMethod.Post, pm,
+            $"/v1/contractor/projects/{strProjectId}/milestones/{strMsId}/ai/visual-precheck", records, new { publishedOnly = false });
+        await ProbeAsync("POST /v1/projects/{projectId}/milestones/{milestoneId}/ai/visual-precheck", HttpMethod.Post, owner,
+            $"/v1/projects/{strProjectId}/milestones/{strMsId}/ai/visual-precheck", records, new { publishedOnly = true });
         await ProbeAsync("GET /v1/owner/projects/{projectId}/handover", HttpMethod.Get, owner, $"/v1/owner/projects/{strProjectId}/handover", records);
         await ProbeAsync("GET /v1/owner/projects/{projectId}/handover/events", HttpMethod.Get, owner, $"/v1/owner/projects/{strProjectId}/handover/events", records);
         // Seed a fresh unaccepted handover on a 2nd string project for /handover/return-rectification while keeping strProjectId accepted for review
