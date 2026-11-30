@@ -39,6 +39,26 @@ namespace BuildZync.IntegrationTests;
 public sealed class EndToEndPostgresApiTests
 {
     public const string ConnectionVariable = "BUILDZYNC_E2E_POSTGRES_CONNECTION";
+    public const string ApprovalVariable = "BUILDZYNC_E2E_APPROVED_DATABASE";
+    public const string LocalE2eDatabaseName = "buildzync_m811_live_e2e_20261129";
+    public const string LiveR2DatabaseName = "buildzync_m811_live_r2_20261129";
+
+    internal static PostgresTargetRule GetTargetRule(bool liveR2Mode = false) =>
+        new(
+            liveR2Mode ? "M8-11 Live R2 E2E" : "M8-11 Local PG E2E",
+            [liveR2Mode ? LiveR2DatabaseName : LocalE2eDatabaseName],
+            RequireApprovalMatch: true);
+
+    internal static string RequireApprovedE2eConnection(bool liveR2Mode = false, Func<string, string?>? readEnv = null)
+    {
+        var getVar = readEnv ?? Environment.GetEnvironmentVariable;
+        var builder = PostgresTestTargetGuard.RequireApprovedTarget(
+            GetTargetRule(liveR2Mode),
+            getVar(ConnectionVariable),
+            getVar(ApprovalVariable),
+            getVar);
+        return builder.ConnectionString;
+    }
 
     private const string Issuer = "https://e2e.buildzync.test/auth";
 
@@ -50,8 +70,7 @@ public sealed class EndToEndPostgresApiTests
     [LocalPostgresE2eFact]
     public async Task Full_End_To_End_Http_To_Postgres_Flow_Works_Across_All_Modules()
     {
-        var connection = Environment.GetEnvironmentVariable(ConnectionVariable)
-            ?? throw new InvalidOperationException($"{ConnectionVariable} must be set to run this test.");
+        var connection = RequireApprovedE2eConnection();
 
         using var rsa = RSA.Create(3072);
         var keyPem = rsa.ExportPkcs8PrivateKeyPem();
@@ -526,11 +545,13 @@ public sealed class LocalPostgresE2eFactAttribute : FactAttribute
 {
     public LocalPostgresE2eFactAttribute()
     {
-        if (string.IsNullOrWhiteSpace(
-                Environment.GetEnvironmentVariable(EndToEndPostgresApiTests.ConnectionVariable)))
+        if (!PostgresTestTargetGuard.IsAuthorizedTargetConfigured(
+                EndToEndPostgresApiTests.GetTargetRule(liveR2Mode: false),
+                EndToEndPostgresApiTests.ConnectionVariable,
+                EndToEndPostgresApiTests.ApprovalVariable))
         {
             Skip =
-                $"NOT_RUN. Set {EndToEndPostgresApiTests.ConnectionVariable} for the authorized local Postgres E2E database.";
+                $"NOT_RUN. Set {EndToEndPostgresApiTests.ConnectionVariable} and {EndToEndPostgresApiTests.ApprovalVariable}={EndToEndPostgresApiTests.LocalE2eDatabaseName} for the authorized local Postgres E2E database.";
         }
     }
 }

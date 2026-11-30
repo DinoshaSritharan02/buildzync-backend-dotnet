@@ -107,8 +107,7 @@ public sealed class FullSurfacePostgresE2eTests(ITestOutputHelper output)
     [LocalPostgresE2eFact]
     public async Task All_Mapped_Endpoints_End_To_End_Postgres_Sweep()
     {
-        var connection = Environment.GetEnvironmentVariable(EndToEndPostgresApiTests.ConnectionVariable)
-            ?? throw new InvalidOperationException($"{EndToEndPostgresApiTests.ConnectionVariable} is required.");
+        var connection = EndToEndPostgresApiTests.RequireApprovedE2eConnection();
 
         using var rsa = RSA.Create(3072);
         var keyPem = rsa.ExportPkcs8PrivateKeyPem();
@@ -1059,6 +1058,15 @@ public sealed class FullSurfacePostgresE2eTests(ITestOutputHelper output)
             new { messageId = strChatMsgId, targetLocale = "ta" });
         await ProbeAsync("POST /v1/owner/projects/{projectId}/chat/formalize", HttpMethod.Post, owner, $"/v1/owner/projects/{strProjectId}/chat/formalize", records,
             new { draftText = "please check tile alignment", targetLocale = "en" });
+        await ProbeAsync("POST /v1/owner/projects/{projectId}/milestones/{milestoneId}/ai/visual-precheck", HttpMethod.Post, owner,
+            $"/v1/owner/projects/{strProjectId}/milestones/{strMsId}/ai/visual-precheck", records,
+            new { stageHint = "Foundation & Earthworks" });
+        await ProbeAsync("POST /v1/contractor/projects/{projectId}/milestones/{milestoneId}/ai/visual-precheck", HttpMethod.Post, pm,
+            $"/v1/contractor/projects/{strProjectId}/milestones/{strMsId}/ai/visual-precheck", records,
+            new { stageHint = "Foundation & Earthworks" });
+        await ProbeAsync("POST /v1/projects/{projectId}/milestones/{milestoneId}/ai/visual-precheck", HttpMethod.Post, pm,
+            $"/v1/projects/{strProjectId}/milestones/{strMsId}/ai/visual-precheck", records,
+            new { stageHint = "Foundation & Earthworks" });
         await ProbeAsync("GET /v1/owner/projects/{projectId}/handover", HttpMethod.Get, owner, $"/v1/owner/projects/{strProjectId}/handover", records);
         await ProbeAsync("GET /v1/owner/projects/{projectId}/handover/events", HttpMethod.Get, owner, $"/v1/owner/projects/{strProjectId}/handover/events", records);
         // Seed a fresh unaccepted handover on a 2nd string project for /handover/return-rectification while keeping strProjectId accepted for review

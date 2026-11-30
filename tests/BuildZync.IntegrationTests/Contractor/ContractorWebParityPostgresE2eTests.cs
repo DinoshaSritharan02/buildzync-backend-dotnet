@@ -76,8 +76,7 @@ public sealed class ContractorWebParityPostgresE2eTests
     [LocalPostgresE2eFact]
     public async Task Web_Contractor_Full_End_To_End_Postgres_Parity_Passes()
     {
-        var connection = Environment.GetEnvironmentVariable(EndToEndPostgresApiTests.ConnectionVariable)
-            ?? throw new InvalidOperationException($"{EndToEndPostgresApiTests.ConnectionVariable} is required.");
+        var connection = EndToEndPostgresApiTests.RequireApprovedE2eConnection();
 
         using var rsa = RSA.Create(3072);
         var keyPem = rsa.ExportPkcs8PrivateKeyPem();

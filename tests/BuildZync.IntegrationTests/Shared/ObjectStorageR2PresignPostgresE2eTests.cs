@@ -75,8 +75,7 @@ public sealed class ObjectStorageR2PresignPostgresE2eTests
     [Trait("Stakeholder", "Shared")]
     public async Task Presigned_Pdf_Upload_Verification_Rbac_And_Download_Flow_Passes_On_Postgres()
     {
-        var connection = Environment.GetEnvironmentVariable(EndToEndPostgresApiTests.ConnectionVariable)
-            ?? throw new InvalidOperationException($"{EndToEndPostgresApiTests.ConnectionVariable} is required.");
+        var connection = EndToEndPostgresApiTests.RequireApprovedE2eConnection(liveR2Mode: false);
 
         await using var ctx = await SeedR2ScenarioAsync(connection, disableR2Override: true);
         var pmClient = ctx.PmClient;
@@ -195,8 +194,7 @@ public sealed class ObjectStorageR2PresignPostgresE2eTests
     [Trait("Stakeholder", "Shared")]
     public async Task Live_CloudflareR2_Presign_Cors_Pdf_Upload_Verify_Download_And_Delete_Passes()
     {
-        var connection = Environment.GetEnvironmentVariable(EndToEndPostgresApiTests.ConnectionVariable)
-            ?? throw new InvalidOperationException($"{EndToEndPostgresApiTests.ConnectionVariable} is required.");
+        var connection = EndToEndPostgresApiTests.RequireApprovedE2eConnection(liveR2Mode: true);
 
         await using var ctx = await SeedR2ScenarioAsync(connection, disableR2Override: false);
         var pmClient = ctx.PmClient;
@@ -312,8 +310,7 @@ public sealed class ObjectStorageR2PresignPostgresE2eTests
     [Trait("Stakeholder", "Shared")]
     public async Task FullCheckup_AllFourWorkflows_Travel_To_CloudflareR2_And_Persist_Ids_In_Postgres()
     {
-        var connection = Environment.GetEnvironmentVariable(EndToEndPostgresApiTests.ConnectionVariable)
-            ?? throw new InvalidOperationException($"{EndToEndPostgresApiTests.ConnectionVariable} is required.");
+        var connection = EndToEndPostgresApiTests.RequireApprovedE2eConnection(liveR2Mode: true);
 
         await using var ctx = await SeedR2ScenarioAsync(connection, disableR2Override: false);
         var uploadedKeys = new List<string>();
@@ -656,14 +653,16 @@ public sealed class LocalLiveR2E2eFactAttribute : FactAttribute
 
     public LocalLiveR2E2eFactAttribute()
     {
-        if (string.IsNullOrWhiteSpace(
-                Environment.GetEnvironmentVariable(EndToEndPostgresApiTests.ConnectionVariable))
+        if (!PostgresTestTargetGuard.IsAuthorizedTargetConfigured(
+                EndToEndPostgresApiTests.GetTargetRule(liveR2Mode: true),
+                EndToEndPostgresApiTests.ConnectionVariable,
+                EndToEndPostgresApiTests.ApprovalVariable)
             || !string.Equals(
                 Environment.GetEnvironmentVariable(EnableVariable),
                 "true",
                 StringComparison.OrdinalIgnoreCase))
         {
-            Skip = $"NOT_RUN. Set {EndToEndPostgresApiTests.ConnectionVariable} and {EnableVariable}=true to run live Cloudflare R2 verification.";
+            Skip = $"NOT_RUN. Set {EndToEndPostgresApiTests.ConnectionVariable}, {EndToEndPostgresApiTests.ApprovalVariable}={EndToEndPostgresApiTests.LiveR2DatabaseName}, and {EnableVariable}=true to run live Cloudflare R2 verification.";
         }
     }
 }

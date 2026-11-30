@@ -250,13 +250,36 @@ public static class TrilingualAiEndpoints
                 _ => ActorRole.ProjectOwner
             };
 
-            var parsedUser = Guid.TryParse(m2.Actor.UserId, out var uid) ? uid : Guid.NewGuid();
-            var parsedOrg = Guid.TryParse(m2.Actor.OrganisationId, out var oid) ? oid : (Guid?)null;
+            var parsedUser = ToDeterministicGuid(m2.Actor.UserId);
+            var parsedOrg = string.IsNullOrWhiteSpace(m2.Actor.OrganisationId)
+                ? (Guid?)null
+                : ToDeterministicGuid(m2.Actor.OrganisationId);
 
             return (new ActorContext(parsedUser, domainRole, parsedOrg, Array.Empty<Guid>(), m2.Actor.MfaVerified), null);
         }
 
         return (null, error ?? Results.Unauthorized());
+    }
+
+    private static Guid ToDeterministicGuid(string rawId)
+    {
+        var trimmed = rawId.Trim();
+        if (Guid.TryParse(trimmed, out var direct))
+        {
+            return direct;
+        }
+
+        var underscoreIndex = trimmed.IndexOf('_');
+        if (underscoreIndex > 0 && underscoreIndex < trimmed.Length - 1
+            && Guid.TryParse(trimmed[(underscoreIndex + 1)..], out var prefixed))
+        {
+            return prefixed;
+        }
+
+        var hash = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(trimmed));
+        Span<byte> bytes = stackalloc byte[16];
+        hash.AsSpan(0, 16).CopyTo(bytes);
+        return new Guid(bytes);
     }
 
     private static IResult MapAiFailure(string? code, string? message) => code switch

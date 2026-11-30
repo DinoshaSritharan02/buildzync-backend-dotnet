@@ -16,6 +16,11 @@ public interface ITrilingualAiStore
 
     Task<string?> FindChatMessageBodyAsync(Guid messageId, CancellationToken cancellationToken);
 
+    Task<string?> FindChatMessageBodyByIdAsync(string messageId, CancellationToken cancellationToken) =>
+        Guid.TryParse(messageId, out var messageGuid)
+            ? FindChatMessageBodyAsync(messageGuid, cancellationToken)
+            : Task.FromResult<string?>(null);
+
     Task<MilestoneEvidenceSummary?> FindMilestoneEvidenceAsync(string projectId, string milestoneId, bool publishedOnly, CancellationToken cancellationToken);
 
     Task SaveVoiceTranscriptAsync(AiJobRun job, AiVoiceTranscript transcript, CancellationToken cancellationToken);

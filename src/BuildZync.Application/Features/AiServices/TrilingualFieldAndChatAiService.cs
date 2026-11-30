@@ -105,13 +105,14 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
         var jobId = "job_" + Guid.NewGuid().ToString("N");
         var transcriptId = "vtr_" + Guid.NewGuid().ToString("N");
 
+        var canonicalProjectId = proj.Id;
         var orgId = actor.OrganisationId?.ToString() ?? proj.AwardedContractorOrgId ?? "org_default";
 
         var jobRun = new AiJobRun
         {
             Id = jobId,
             OrgId = orgId,
-            ProjectId = projectId,
+            ProjectId = canonicalProjectId,
             RequestedByUserId = actor.UserId.ToString(),
             JobKind = M5AiFeatures.VoiceDailyLogDraft,
             ModelId = _gemini.ModelId,
@@ -129,7 +130,7 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
             Id = transcriptId,
             JobId = jobId,
             OrgId = orgId,
-            ProjectId = projectId,
+            ProjectId = canonicalProjectId,
             SpeakerUserId = actor.UserId.ToString(),
             AudioFileId = request.AudioFileId,
             InputLocale = detectedLocale,
@@ -171,10 +172,7 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
         var textToTranslate = request.DraftText ?? request.Text;
         if (string.IsNullOrWhiteSpace(textToTranslate) && !string.IsNullOrWhiteSpace(request.MessageId))
         {
-            if (Guid.TryParse(request.MessageId, out var msgGuid))
-            {
-                textToTranslate = await _store.FindChatMessageBodyAsync(msgGuid, cancellationToken);
-            }
+            textToTranslate = await _store.FindChatMessageBodyByIdAsync(request.MessageId, cancellationToken);
         }
 
         if (string.IsNullOrWhiteSpace(textToTranslate))
@@ -359,7 +357,7 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
 
         // 3. For Owner, evidence must be published only
         var isOwner = actor.Role == ActorRole.ProjectOwner;
-        var summary = await _store.FindMilestoneEvidenceAsync(projectId, milestoneId, isOwner, cancellationToken);
+        var summary = await _store.FindMilestoneEvidenceAsync(proj.Id, milestoneId, isOwner, cancellationToken);
         if (summary is null)
         {
             return AiOperationResult<VisualMilestonePrecheckResponse>.NotFound("Milestone not found.");

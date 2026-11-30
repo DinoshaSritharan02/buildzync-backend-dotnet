@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
 using System.Security.Cryptography;
@@ -41,7 +41,53 @@ namespace BuildZync.IntegrationTests;
 public sealed class TenderAgreementAdminEndToEndAcceptanceTests : IDisposable
 {
     public const string EnvVarName = "BUILDZYNC_DEV1_TEST_CONNECTION_STRING";
-    public const string AuthorizedDatabaseName = "buildzync_migration_test";
+    public const string ApprovalVariable = "BUILDZYNC_DEV1_TEST_APPROVED_DATABASE";
+    public const string ProposedResetDatabaseName = "buildzync_m811_reset_e2e_20261129";
+
+    /// <summary>
+    /// Authorized dedicated disposable reset database provisioned for M8-11 acceptance.
+    /// Never allows resetting buildzync_dev, buildzync_migration_test, or M0-04/M8-05 DBs.
+    /// </summary>
+    public static readonly string? AuthorizedDatabaseName = ProposedResetDatabaseName;
+
+    internal static PostgresTargetRule CreateTargetRule(string? authorizedDatabase = null)
+    {
+        var db = authorizedDatabase ?? AuthorizedDatabaseName;
+        IReadOnlyCollection<string> approved = string.IsNullOrWhiteSpace(db) ? [] : [db];
+        return new PostgresTargetRule("M8-11 Reset E2E", approved, RequireApprovalMatch: true);
+    }
+
+    internal static NpgsqlConnectionStringBuilder ValidateAuthorizedResetTarget(
+        string? rawConnection,
+        string? approvalValue,
+        string? authorizedDatabase = null,
+        Func<string, string?>? readEnv = null) =>
+        PostgresTestTargetGuard.RequireApprovedTarget(
+            CreateTargetRule(authorizedDatabase),
+            rawConnection,
+            approvalValue,
+            readEnv);
+
+    internal static void EnsureSafeCatalogForReset(
+        IEnumerable<(string Category, string Identity)> objects,
+        IReadOnlySet<string> expectedEfTables)
+    {
+        foreach (var (category, identity) in objects)
+        {
+            if (category == "extension" && identity == "plpgsql")
+            {
+                continue;
+            }
+
+            if (category == "table" && (identity == "__EFMigrationsHistory" || expectedEfTables.Contains(identity)))
+            {
+                continue;
+            }
+
+            throw new InvalidOperationException(
+                $"Reset refused: unexpected database object ({category}:{identity}) found. Preserve target for manual review.");
+        }
+    }
     private const string GoogleIssuer = "https://accounts.google.com";
     private const string OwnerAud = "dev1-e2e-owner-flutter.apps.googleusercontent.com";
     private const string ContractorAud = "dev1-e2e-contractor-angular.apps.googleusercontent.com";
@@ -51,13 +97,10 @@ public sealed class TenderAgreementAdminEndToEndAcceptanceTests : IDisposable
 
     public void Dispose() => _googleRsa.Dispose();
 
-    [Fact]
+    [Dev1ResetE2eFact]
     public async Task Live_M1_Onboarding_M2_Tender_M3_Activation_And_Outbox_EndToEnd()
     {
-        if (!TryGetAuthorizedConnectionString(out var connectionString))
-        {
-            return;
-        }
+        var connectionString = RequireAuthorizedResetConnectionString();
 
         await ResetAndMigrateDatabaseAsync(connectionString);
 
@@ -407,13 +450,10 @@ public sealed class TenderAgreementAdminEndToEndAcceptanceTests : IDisposable
         }
     }
 
-    [Fact]
+    [Dev1ResetE2eFact]
     public async Task Live_M3_Transaction_Rollback_Leaves_Project_Draft_And_Outbox_Empty()
     {
-        if (!TryGetAuthorizedConnectionString(out var connectionString))
-        {
-            return;
-        }
+        var connectionString = RequireAuthorizedResetConnectionString();
 
         await ResetAndMigrateDatabaseAsync(connectionString);
 
@@ -491,13 +531,10 @@ public sealed class TenderAgreementAdminEndToEndAcceptanceTests : IDisposable
         }
     }
 
-    [Fact]
+    [Dev1ResetE2eFact]
     public async Task Live_M7_01_Admin_SignIn_Mfa_Session_Enforcement_And_Boundaries()
     {
-        if (!TryGetAuthorizedConnectionString(out var connectionString))
-        {
-            return;
-        }
+        var connectionString = RequireAuthorizedResetConnectionString();
 
         await ResetAndMigrateDatabaseAsync(connectionString);
 
@@ -585,13 +622,10 @@ public sealed class TenderAgreementAdminEndToEndAcceptanceTests : IDisposable
         Assert.Equal(HttpStatusCode.Unauthorized, (await client.SendAsync(Authed(HttpMethod.Get, "/v1/admin/verification-queue", adminToken))).StatusCode);
     }
 
-    [Fact]
+    [Dev1ResetE2eFact]
     public async Task Live_CompanyProfile_Verification_AdminDecision_AiVault_And_TenderReads_EndToEnd()
     {
-        if (!TryGetAuthorizedConnectionString(out var connectionString))
-        {
-            return;
-        }
+        var connectionString = RequireAuthorizedResetConnectionString();
 
         await ResetAndMigrateDatabaseAsync(connectionString);
 
@@ -911,34 +945,81 @@ public sealed class TenderAgreementAdminEndToEndAcceptanceTests : IDisposable
 
     private static async Task ResetAndMigrateDatabaseAsync(string connectionString)
     {
-        await using (var conn = new NpgsqlConnection(connectionString))
+        var validated = ValidateAuthorizedResetTarget(
+            connectionString,
+            Environment.GetEnvironmentVariable(ApprovalVariable));
+
+        var options = new DbContextOptionsBuilder<BuildZyncDbContext>().UseNpgsql(validated.ConnectionString).Options;
+        await using var db = new BuildZyncDbContext(options);
+        var expectedEfTables = db.Model.GetEntityTypes()
+            .Select(e => e.GetTableName())
+            .Where(name => !string.IsNullOrWhiteSpace(name))
+            .Cast<string>()
+            .ToHashSet(StringComparer.Ordinal);
+
+        await using (var conn = new NpgsqlConnection(validated.ConnectionString))
         {
             await conn.OpenAsync();
+            await using (var ownershipCmd = conn.CreateCommand())
+            {
+                ownershipCmd.CommandText = """
+                    SELECT current_database() = @expectedDb
+                       AND current_schema() = 'public'
+                       AND COALESCE((SELECT NOT rolsuper FROM pg_catalog.pg_roles WHERE rolname = current_user), false)
+                       AND COALESCE((SELECT pg_has_role(current_user, d.datdba, 'MEMBER')
+                                       FROM pg_catalog.pg_database d
+                                      WHERE d.datname = current_database()), false)
+                    """;
+                var p = ownershipCmd.CreateParameter();
+                p.ParameterName = "expectedDb";
+                p.Value = validated.Database!;
+                ownershipCmd.Parameters.Add(p);
+                var ok = await ownershipCmd.ExecuteScalarAsync() is true;
+                if (!ok)
+                {
+                    throw new InvalidOperationException(
+                        "Reset refused: verified database identity, non-superuser role, or database ownership check failed.");
+                }
+            }
+
+            var existingObjects = new List<(string Category, string Identity)>();
+            await using (var catalogCmd = conn.CreateCommand())
+            {
+                catalogCmd.CommandText = """
+                    SELECT 'schema'::text, nspname FROM pg_catalog.pg_namespace
+                    WHERE nspname NOT IN ('pg_catalog', 'information_schema', 'public')
+                      AND nspname <> 'pg_toast' AND nspname NOT LIKE 'pg_temp_%' AND nspname NOT LIKE 'pg_toast_temp_%'
+                    UNION ALL
+                    SELECT 'extension', extname FROM pg_catalog.pg_extension WHERE extname <> 'plpgsql'
+                    UNION ALL
+                    SELECT CASE c.relkind WHEN 'r' THEN 'table' WHEN 'v' THEN 'view' WHEN 'f' THEN 'foreign table' ELSE 'relation' END, c.relname
+                    FROM pg_catalog.pg_class c
+                    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = 'public' AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+                    """;
+                await using var reader = await catalogCmd.ExecuteReaderAsync();
+                while (await reader.ReadAsync())
+                {
+                    existingObjects.Add((reader.GetString(0), reader.GetString(1)));
+                }
+            }
+
+            EnsureSafeCatalogForReset(existingObjects, expectedEfTables);
+
             await using var cmd = conn.CreateCommand();
             cmd.CommandText = "DROP SCHEMA IF EXISTS public CASCADE; CREATE SCHEMA public;";
             await cmd.ExecuteNonQueryAsync();
         }
 
-        var options = new DbContextOptionsBuilder<BuildZyncDbContext>().UseNpgsql(connectionString).Options;
-        await using var db = new BuildZyncDbContext(options);
         await db.Database.MigrateAsync();
     }
 
-    private static bool TryGetAuthorizedConnectionString(out string connectionString)
+    private static string RequireAuthorizedResetConnectionString()
     {
-        connectionString = Environment.GetEnvironmentVariable(EnvVarName) ?? string.Empty;
-        if (string.IsNullOrWhiteSpace(connectionString))
-        {
-            return false;
-        }
-
-        var builder = new NpgsqlConnectionStringBuilder(connectionString);
-        if (!string.Equals(builder.Database, AuthorizedDatabaseName, StringComparison.Ordinal))
-        {
-            throw new InvalidOperationException($"Refusing to reset non-disposable database '{builder.Database}'. Expected '{AuthorizedDatabaseName}'.");
-        }
-
-        return true;
+        var validated = ValidateAuthorizedResetTarget(
+            Environment.GetEnvironmentVariable(EnvVarName),
+            Environment.GetEnvironmentVariable(ApprovalVariable));
+        return validated.ConnectionString;
     }
 
     private sealed class CapturingAdminMfaDispatcher : IAdminMfaChallengeDispatcher, IOtpNotificationSink
@@ -968,5 +1049,21 @@ public sealed class TenderAgreementAdminEndToEndAcceptanceTests : IDisposable
     {
         public void BeforeCommitActivation(string projectId, string agreementId) =>
             throw new InvalidOperationException("Simulated activation transaction failure.");
+    }
+}
+
+[AttributeUsage(AttributeTargets.Method, AllowMultiple = false)]
+[Trait("Stakeholder", "Shared")]
+public sealed class Dev1ResetE2eFactAttribute : FactAttribute
+{
+    public Dev1ResetE2eFactAttribute()
+    {
+        if (!PostgresTestTargetGuard.IsAuthorizedTargetConfigured(
+                TenderAgreementAdminEndToEndAcceptanceTests.CreateTargetRule(),
+                TenderAgreementAdminEndToEndAcceptanceTests.EnvVarName,
+                TenderAgreementAdminEndToEndAcceptanceTests.ApprovalVariable))
+        {
+            Skip = $"NOT_RUN. Destructive reset E2E requires explicit Dev1 authorization targeting a dedicated disposable database (e.g. {TenderAgreementAdminEndToEndAcceptanceTests.ProposedResetDatabaseName}) via {TenderAgreementAdminEndToEndAcceptanceTests.EnvVarName} and {TenderAgreementAdminEndToEndAcceptanceTests.ApprovalVariable}.";
+        }
     }
 }
