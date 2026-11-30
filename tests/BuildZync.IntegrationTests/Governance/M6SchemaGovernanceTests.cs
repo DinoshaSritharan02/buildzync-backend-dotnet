@@ -1,4 +1,4 @@
-﻿using BuildZync.Domain.Modules.Commercial;
+using BuildZync.Domain.Modules.Commercial;
 using BuildZync.Domain.Modules.Procurement;
 using BuildZync.Domain.Modules.Projects;
 using BuildZync.Domain.Modules.Tender;
@@ -64,7 +64,7 @@ public sealed class M6SchemaGovernanceTests
         Assert.False(project.FindProperty("TotalPaidMinorUnits")!.IsNullable);
 
         var claim = model.FindEntityType(typeof(MilestoneClaim))!;
-        Assert.Empty(claim.GetCheckConstraints());
+        Assert.Contains(claim.GetCheckConstraints(), check => check.Name == "ck_milestone_claims_total_claimed_minor_units");
         Assert.Contains(claim.GetIndexes(), index => index.IsUnique && index.Properties.Any(property => property.Name == "ClaimNumber"));
         Assert.DoesNotContain(claim.GetForeignKeys(), foreignKey => foreignKey.Properties.Count > 1);
         Assert.True(claim.FindProperty("RowVersion")!.IsConcurrencyToken);
@@ -74,15 +74,34 @@ public sealed class M6SchemaGovernanceTests
         Assert.Null(model.FindEntityType(typeof(BuildZync.Domain.Modules.Finance.ClaimLineItem)));
 
         var payment = model.FindEntityType(typeof(ExternalPaymentRecord))!;
-        Assert.Empty(payment.GetCheckConstraints());
-        Assert.DoesNotContain(payment.GetIndexes(), index => index.IsUnique);
+        Assert.Contains(payment.GetCheckConstraints(), check => check.Name == "ck_external_payment_records_amount_paid_minor_units");
+        Assert.Contains(
+            payment.GetIndexes(),
+            index => index.IsUnique
+                && index.Properties.Select(property => property.Name).SequenceEqual(["ClaimId", "PaymentRef"]));
         Assert.NotNull(payment.FindProperty("SlipImageUrl"));
 
         var allocation = model.FindEntityType(typeof(PaymentAllocation))!;
         Assert.Contains(
             allocation.GetCheckConstraints(),
             check => check.Name == "ck_payment_allocations_allocated_amount_minor_units");
-        Assert.DoesNotContain(allocation.GetIndexes(), index => index.IsUnique);
+        Assert.Contains(
+            allocation.GetIndexes(),
+            index => index.IsUnique
+                && index.Properties.Select(property => property.Name).SequenceEqual(["PaymentEventId", "ClaimId"]));
+
+        var poLine = model.FindEntityType(typeof(PurchaseOrderLine))!;
+        Assert.Contains(
+            poLine.GetIndexes(),
+            index => index.IsUnique
+                && index.Properties.Select(property => property.Name).SequenceEqual(["PurchaseOrderId", "ItemCode"])
+                && index.GetFilter() == "item_code IS NOT NULL");
+
+        var invitationDoc = model.FindEntityType(typeof(TenderInvitationDocument))!;
+        Assert.Contains(
+            invitationDoc.GetIndexes(),
+            index => index.IsUnique
+                && index.Properties.Select(property => property.Name).SequenceEqual(["TenderInvitationId", "ProjectAttachmentId"]));
 
         var adjustment = model.FindEntityType(typeof(ContractAdjustmentEntry))!;
         Assert.Contains(

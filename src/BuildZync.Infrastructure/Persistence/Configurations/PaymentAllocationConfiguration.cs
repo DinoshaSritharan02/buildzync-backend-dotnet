@@ -27,5 +27,6 @@ public class PaymentAllocationConfiguration : IEntityTypeConfiguration<PaymentAl
         builder.Property(row => row.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
         builder.HasIndex(row => row.ClaimId);
         builder.HasIndex(row => row.PaymentEventId);
+        builder.HasIndex(row => new { row.PaymentEventId, row.ClaimId }).IsUnique();
     }
 }

@@ -1,4 +1,4 @@
-﻿using BuildZync.Domain.Modules.Administration;
+using BuildZync.Domain.Modules.Administration;
 using BuildZync.Domain.Modules.Execution;
 using BuildZync.Domain.Modules.Workforce;
 using BuildZync.Infrastructure.Persistence;
@@ -33,6 +33,7 @@ public sealed class M5SchemaGovernanceTests
         Assert.Contains("task_defect_events", tables);
         Assert.Contains("quality_inspections", tables);
         Assert.Contains("file_assets", tables);
+        Assert.Contains("media_upload_intents", tables);
         Assert.Contains("file_deletion_jobs", tables);
         Assert.Contains("company_ai_vaults", tables);
         Assert.Contains("ai_job_runs", tables);
@@ -45,7 +46,10 @@ public sealed class M5SchemaGovernanceTests
         var evidence = model.FindEntityType(typeof(TaskEvidence))!;
         Assert.Equal(64, evidence.FindProperty("Id")!.GetMaxLength());
         Assert.All(evidence.GetForeignKeys(), foreignKey => Assert.Equal(DeleteBehavior.NoAction, foreignKey.DeleteBehavior));
-        Assert.DoesNotContain(evidence.GetForeignKeys(), foreignKey => foreignKey.Properties.Count > 1);
+        Assert.Contains(
+            evidence.GetForeignKeys(),
+            foreignKey => foreignKey.PrincipalEntityType.ClrType == typeof(ProjectTask)
+                && foreignKey.Properties.Select(p => p.Name).SequenceEqual(["ProjectId", "TaskId"]));
         Assert.Empty(evidence.GetCheckConstraints());
         Assert.DoesNotContain(evidence.GetIndexes(), index => index.IsUnique);
 
@@ -70,10 +74,16 @@ public sealed class M5SchemaGovernanceTests
 
         var file = model.FindEntityType(typeof(FileAsset))!;
         Assert.Contains(file.GetCheckConstraints(), check => check.Name == "ck_file_assets_size_bytes");
+        Assert.Contains(file.GetCheckConstraints(), check => check.Name == "ck_file_assets_object_key_safe");
         Assert.Contains(file.GetIndexes(), index => index.IsUnique && index.Properties.Any(property => property.Name == "ObjectKey"));
+        Assert.Contains(file.GetIndexes(), index => index.IsUnique && index.Properties.Select(property => property.Name).SequenceEqual(["ProjectId", "Id"]));
         Assert.True(file.FindProperty("ProjectId")!.IsNullable);
         Assert.True(file.FindProperty("OrgId")!.IsNullable);
-        Assert.DoesNotContain(file.GetCheckConstraints(), check => check.Name != "ck_file_assets_size_bytes");
+
+        var uploadIntent = model.FindEntityType(typeof(MediaUploadIntent))!;
+        Assert.Equal("media_upload_intents", uploadIntent.GetTableName());
+        Assert.Contains(uploadIntent.GetCheckConstraints(), check => check.Name == "ck_media_upload_intents_intended_size_bytes");
+        Assert.Contains(uploadIntent.GetCheckConstraints(), check => check.Name == "ck_media_upload_intents_attempt_count");
 
         var vault = model.FindEntityType(typeof(CompanyAiVault))!;
         Assert.Contains(vault.GetIndexes(), index => index.IsUnique && index.Properties.Any(property => property.Name == "OrgId"));

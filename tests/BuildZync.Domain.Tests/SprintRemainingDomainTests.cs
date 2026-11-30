@@ -45,13 +45,16 @@ public class SprintRemainingDomainTests
         Assert.True(LkrMinorUnits.TryMultiplyQuantityExact(1.33m, 100, out var exactCents, out _));
         Assert.Equal(133L, exactCents.Value);
         Assert.False(LkrMinorUnits.TryMultiplyQuantityExact(1.333m, 100, out _, out var roundingErr));
-        Assert.Contains("OPEN_POLICY", roundingErr, StringComparison.Ordinal);
+        Assert.Contains("approved rounding mode", roundingErr, StringComparison.Ordinal);
 
-        Assert.False(LkrMinorUnits.TryCalculateTax(LkrMinorUnits.FromMinorUnits(100_000), 18m, out _, out var taxErr));
-        Assert.Contains("OPEN_POLICY", taxErr, StringComparison.Ordinal);
+        Assert.True(LkrMinorUnits.TryMultiplyQuantityRounded(1.335m, 100, out var roundedQty, out _));
+        Assert.Equal(134L, roundedQty.Value);
 
-        Assert.False(LkrMinorUnits.TryRound(12.5m, out _, out var roundErr));
-        Assert.Contains("OPEN_POLICY", roundErr, StringComparison.Ordinal);
+        Assert.True(LkrMinorUnits.TryCalculateTax(LkrMinorUnits.FromMinorUnits(100_000), 18m, out var taxAmount, out _));
+        Assert.Equal(18_000L, taxAmount.Value);
+
+        Assert.True(LkrMinorUnits.TryRound(12.5m, out var roundedHalfUp, out _));
+        Assert.Equal(13L, roundedHalfUp.Value);
     }
 
     [Fact]
