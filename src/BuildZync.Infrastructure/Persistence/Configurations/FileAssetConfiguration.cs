@@ -14,6 +14,9 @@ public class FileAssetConfiguration : IEntityTypeConfiguration<FileAsset>
         builder.ToTable("file_assets", table =>
         {
             table.HasCheckConstraint("ck_file_assets_size_bytes", "size_bytes >= 0");
+            table.HasCheckConstraint(
+                "ck_file_assets_object_key_safe",
+                "object_key NOT LIKE 'http%' AND object_key NOT LIKE 'intent://%'");
         });
 
         builder.HasKey(row => row.Id);
@@ -33,5 +36,6 @@ public class FileAssetConfiguration : IEntityTypeConfiguration<FileAsset>
         builder.Property(row => row.StorageState).HasColumnName("storage_state").HasMaxLength(24).IsRequired();
         builder.Property(row => row.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
         builder.HasIndex(row => row.ObjectKey).IsUnique();
+        builder.HasIndex(row => new { row.ProjectId, row.Id }).IsUnique();
     }
 }

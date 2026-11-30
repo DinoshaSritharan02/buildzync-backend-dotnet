@@ -1,0 +1,43 @@
+services:
+  - type: web
+    name: buildzync-api
+    runtime: docker
+    plan: free
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: ASPNETCORE_ENVIRONMENT
+        value: Production
+      - key: BuildZync__Session__SameSite
+        value: None
+      - key: BuildZync__GoogleOidc__EnableLiveProvider
+        value: "true"
+      - key: ALLOWED_ORIGINS
+        value: "https://buildzync-contractor.pages.dev,https://buildzync-admin.pages.dev"
+      - key: ConnectionStrings__BuildZyncDb
+        sync: false
+      - key: BuildZync__Session__Issuer
+        sync: false
+      - key: BuildZync__Session__SigningKeyPem
+        sync: false
+      - key: BuildZync__GoogleOidc__OwnerFlutterAudience
+        sync: false
+      - key: BuildZync__GoogleOidc__ContractorAngularAudience
+        sync: false
+      - key: BuildZync__GoogleOidc__AllowedAudiences__0
+        sync: false
+      - key: BuildZync__GoogleOidc__AllowedAudiences__1
+        sync: false
+      - key: BuildZync__GoogleOidc__AllowedAudiences__2
+        sync: false
+      - key: Gemini__ApiKey
+        sync: false
+      - key: BuildZync__Storage__R2__AccountId
+        sync: false
+      - key: BuildZync__Storage__R2__AccessKeyId
+        sync: false
+      - key: BuildZync__Storage__R2__SecretAccessKey
+        sync: false
+      - key: BuildZync__Storage__R2__BucketName
+        sync: false

@@ -1,4 +1,4 @@
-﻿using BuildZync.Domain.Modules.Procurement;
+using BuildZync.Domain.Modules.Procurement;
 
 namespace BuildZync.IntegrationTests;
 
@@ -23,13 +23,14 @@ public class M0SchemaGovernanceTests
     [Fact]
     public void M1_and_m3_extensions_keep_ordered_migrations_and_single_canonical_snapshot()
     {
-        var inventory = SchemaChangeGovernance.InspectRepository(FindRepositoryRoot(), expectedTableCount: 99);
+        var inventory = SchemaChangeGovernance.InspectRepository(FindRepositoryRoot(), expectedTableCount: 100);
 
         Assert.True(inventory.Accepted, inventory.Reason);
-        Assert.Equal(19, inventory.MigrationIds.Count);
+        Assert.Equal(20, inventory.MigrationIds.Count);
         Assert.EndsWith("_AddOidcLoginAttempts", inventory.MigrationIds[16], StringComparison.Ordinal);
         Assert.EndsWith("_AddM102SessionFamilySecurityState", inventory.MigrationIds[17], StringComparison.Ordinal);
         Assert.EndsWith("_AddM3ActivationOutboxAndConfirmationState", inventory.MigrationIds[18], StringComparison.Ordinal);
+        Assert.EndsWith("_AddM5MediaUploadIntentsM6FinanceAndUniqueConstraints", inventory.MigrationIds[19], StringComparison.Ordinal);
     }
 
     [Fact]

@@ -70,7 +70,8 @@ public static class GoogleAuthEndpoints
         NoStore(context.Response);
         var liveDevEnabled = environment.IsDevelopment()
             && configuration.GetValue<bool>("BuildZync:LocalDev:EnableLiveGoogleOidc");
-        var enabled = liveDevEnabled || GoogleOidcProductionGate.LiveProviderDecisionsApproved;
+        var liveProviderEnabled = configuration.GetValue<bool>("BuildZync:GoogleOidc:EnableLiveProvider");
+        var enabled = liveDevEnabled || liveProviderEnabled || GoogleOidcProductionGate.LiveProviderDecisionsApproved;
         var contractorClientId = IsRealGoogleClientId(options.ContractorAngularAudience)
             ? options.ContractorAngularAudience!.Trim()
             : null;

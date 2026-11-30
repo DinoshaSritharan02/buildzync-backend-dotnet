@@ -31,9 +31,9 @@ public sealed class M004MigrationAcceptanceTests
     public const string BaselineUpgradeMigrationId = "20261124062256_AddOidcLoginAttempts";
     public const int BaselineUpgradeTableCount = 98;
     public const int BaselineUpgradeForeignKeyCount = 289;
-    public const int ExpectedMigrationCount = 19;
-    public const int ExpectedTableCount = 99;
-    public const int ExpectedForeignKeyCount = 294;
+    public const int ExpectedMigrationCount = 20;
+    public const int ExpectedTableCount = 100;
+    public const int ExpectedForeignKeyCount = 300;
 
     private const string FreshCatalogSql = """
         SELECT category, identity

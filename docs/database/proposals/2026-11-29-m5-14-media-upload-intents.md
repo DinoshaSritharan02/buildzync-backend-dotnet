@@ -2,9 +2,9 @@
 
 ```metadata
 request-id: PROP-M5-14-MEDIA-UPLOAD-INTENTS-20261129
-status: PROPOSED
-approval: NOT APPROVED
-application: NOT APPLIED
+status: APPLIED
+approval: APPROVED (DEC-M5-14-SCHEMA-2026-11-30)
+application: APPLIED (Migration 20261130083011_AddM5MediaUploadIntentsM6FinanceAndUniqueConstraints)
 proposer: Dev1 (in coordination with Dev2 FieldOperations)
 reviewer: Dev1
 module: FieldOperations / Media

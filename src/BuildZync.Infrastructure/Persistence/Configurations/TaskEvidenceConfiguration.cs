@@ -20,6 +20,7 @@ public class TaskEvidenceConfiguration : IEntityTypeConfiguration<TaskEvidence>
         builder.HasOne<ProjectTask>().WithMany().HasForeignKey(row => row.TaskId).IsRequired(true).OnDelete(DeleteBehavior.NoAction);
         builder.Property(row => row.ProjectId).HasColumnName("project_id").HasMaxLength(64).IsRequired();
         builder.HasOne<Project>().WithMany().HasForeignKey(row => row.ProjectId).IsRequired(true).OnDelete(DeleteBehavior.NoAction);
+        builder.HasOne<ProjectTask>().WithMany().HasForeignKey(row => new { row.ProjectId, row.TaskId }).HasPrincipalKey(task => new { task.ProjectId, task.Id }).IsRequired(true).OnDelete(DeleteBehavior.NoAction);
         builder.Property(row => row.FileAssetId).HasColumnName("file_asset_id").HasMaxLength(64).IsRequired();
         builder.HasOne<FileAsset>().WithMany().HasForeignKey(row => row.FileAssetId).IsRequired(true).OnDelete(DeleteBehavior.NoAction);
         builder.Property(row => row.SubmittedByUserId).HasColumnName("submitted_by_user_id").HasMaxLength(64).IsRequired();
