@@ -13,6 +13,8 @@ using BuildZync.Application.Features.AiServices;
 using BuildZync.Infrastructure.Ai.Providers;
 using BuildZync.Application.Identity.Sessions;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Cors.Infrastructure;
+using Microsoft.AspNetCore.HttpOverrides;
 using BuildZync.Api.Authentication;
 using BuildZync.Api.OpenApi;
 using BuildZync.Infrastructure.Identity;
@@ -24,6 +26,24 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Cloud Run dynamic PORT support (defaults to 8080 inside container; preserves local ASPNETCORE_URLS / --urls)
+var cloudRunPort = Environment.GetEnvironmentVariable("PORT");
+if (!string.IsNullOrWhiteSpace(cloudRunPort)
+    && int.TryParse(cloudRunPort, out var parsedPort)
+    && parsedPort is > 0 and <= 65535
+    && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ASPNETCORE_URLS")))
+{
+    builder.WebHost.UseUrls($"http://0.0.0.0:{parsedPort}");
+}
+
+// Trust reverse-proxy forwarded headers (Cloud Run / Cloudflare TLS termination)
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
 // OpenAPI document generation
 builder.Services.AddBuildZyncOpenApi();
 
@@ -32,6 +52,7 @@ builder.Services.AddBuildZyncOpenApi();
 // configuration is a startup error so a deployment cannot silently weaken validation.
 var configuredSessionIssuer = builder.Configuration["BuildZync:Session:Issuer"];
 var configuredSigningThumbprints = builder.Configuration.GetSection("BuildZync:Session:SigningCertificateThumbprints").Get<string[]>() ?? [];
+var configuredSigningKeyPem = builder.Configuration["BuildZync:Session:SigningKeyPem"];
 var isDirectApiHost = string.Equals(Assembly.GetEntryAssembly()?.GetName().Name, "BuildZync.Api", StringComparison.Ordinal);
 var localDevIssuer = builder.Configuration["BuildZync:LocalDev:SessionIssuer"];
 var localDevKeyPem = builder.Configuration["BuildZync:LocalDev:SigningKeyPem"];
@@ -45,6 +66,7 @@ var allowEphemeralForTests = builder.Configuration.GetValue("BuildZync:Session:A
 
 if (string.IsNullOrWhiteSpace(configuredSessionIssuer)
     && configuredSigningThumbprints.Length == 0
+    && string.IsNullOrWhiteSpace(configuredSigningKeyPem)
     && !configuredUseDevelopmentKey
     && !localDevGateApproved)
 {
@@ -60,6 +82,22 @@ else if (configuredSigningThumbprints.Length > 0)
 
     BuildZyncAccessTokenPolicy.ValidateIssuer(configuredSessionIssuer);
     var signingKeys = new CertificateStoreBuildZyncSigningKeyProvider(configuredSigningThumbprints);
+    builder.Services.AddSingleton<IBuildZyncSigningKeyProvider>(signingKeys);
+    builder.Services.AddBuildZyncJwtBearerAuthentication(configuredSessionIssuer, signingKeys);
+    builder.Services.AddSingleton(sp => new BuildZyncAccessTokenIssuer(
+        configuredSessionIssuer,
+        signingKeys,
+        sp.GetService<ISessionIssuanceGate>()));
+}
+else if (!string.IsNullOrWhiteSpace(configuredSigningKeyPem))
+{
+    if (string.IsNullOrWhiteSpace(configuredSessionIssuer))
+    {
+        throw new InvalidOperationException("BuildZync session issuer and PEM signing key must be configured together.");
+    }
+
+    BuildZyncAccessTokenPolicy.ValidateIssuer(configuredSessionIssuer);
+    var signingKeys = new DevelopmentUserSecretsSigningKeyProvider(configuredSigningKeyPem);
     builder.Services.AddSingleton<IBuildZyncSigningKeyProvider>(signingKeys);
     builder.Services.AddBuildZyncJwtBearerAuthentication(configuredSessionIssuer, signingKeys);
     builder.Services.AddSingleton(sp => new BuildZyncAccessTokenIssuer(
@@ -97,6 +135,65 @@ else
 builder.Services.AddAuthorization();
 
 var sessionOrigins = builder.Configuration.GetSection("BuildZync:Session:AllowedOrigins").Get<string[]>() ?? [];
+var envAllowedOrigins = (builder.Configuration["ALLOWED_ORIGINS"] ?? string.Empty)
+    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+var explicitAllowedOrigins = new HashSet<string>(
+    sessionOrigins.Concat(envAllowedOrigins)
+        .Where(o => !string.IsNullOrWhiteSpace(o))
+        .Select(o => o.Trim().TrimEnd('/')),
+    StringComparer.OrdinalIgnoreCase);
+
+static bool IsAllowedCorsOrigin(string? origin, HashSet<string> explicitOrigins)
+{
+    if (string.IsNullOrWhiteSpace(origin))
+    {
+        return false;
+    }
+
+    var normalized = origin.Trim().TrimEnd('/');
+    if (explicitOrigins.Contains(normalized))
+    {
+        return true;
+    }
+
+    if (!Uri.TryCreate(normalized, UriKind.Absolute, out var uri))
+    {
+        return false;
+    }
+
+    if ((uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) && uri.IsLoopback)
+    {
+        return true;
+    }
+
+    if (string.Equals(uri.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+        && (string.Equals(uri.Host, "pages.dev", StringComparison.OrdinalIgnoreCase)
+            || uri.Host.EndsWith(".pages.dev", StringComparison.OrdinalIgnoreCase)))
+    {
+        return true;
+    }
+
+    return false;
+}
+
+void ConfigureBuildZyncCors(CorsPolicyBuilder policy)
+{
+    policy.SetIsOriginAllowed(origin => IsAllowedCorsOrigin(origin, explicitAllowedOrigins))
+        .AllowCredentials()
+        .WithMethods("GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS")
+        .WithHeaders(
+            "Authorization",
+            "Content-Type",
+            "Accept",
+            "X-CSRF-Token",
+            "If-Match",
+            "Idempotency-Key",
+            "X-Correlation-ID",
+            "X-BuildZync-Retried",
+            "X-Requested-With")
+        .WithExposedHeaders("ETag");
+}
+
 var sessionSameSite = builder.Configuration["BuildZync:Session:SameSite"]?.Trim();
 if (!string.IsNullOrEmpty(sessionSameSite)
     && !new[] { "Lax", "Strict", "None" }.Contains(sessionSameSite, StringComparer.OrdinalIgnoreCase))
@@ -104,44 +201,10 @@ if (!string.IsNullOrEmpty(sessionSameSite)
     throw new InvalidOperationException("BuildZync:Session:SameSite must be Strict, Lax, or None.");
 }
 
-static bool IsAllowedCorsOrigin(string origin, string[] configuredOrigins, bool isDevelopment)
-{
-    if (configuredOrigins.Any(allowed => string.Equals(allowed, origin, StringComparison.OrdinalIgnoreCase)))
-    {
-        return true;
-    }
-
-    if (isDevelopment && Uri.TryCreate(origin, UriKind.Absolute, out var uri))
-    {
-        return (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) && uri.IsLoopback;
-    }
-
-    return false;
-}
-
 builder.Services.AddCors(options =>
 {
-    void ConfigureBrowserPolicy(Microsoft.AspNetCore.Cors.Infrastructure.CorsPolicyBuilder policy)
-    {
-        policy.SetIsOriginAllowed(origin =>
-            IsAllowedCorsOrigin(origin, sessionOrigins, builder.Environment.IsDevelopment()));
-        policy.AllowCredentials()
-            .WithMethods("GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS")
-            .WithHeaders(
-                "Authorization",
-                "Content-Type",
-                "Accept",
-                "X-CSRF-Token",
-                "If-Match",
-                "Idempotency-Key",
-                "X-Correlation-ID",
-                "X-BuildZync-Retried",
-                "X-Requested-With")
-            .WithExposedHeaders("ETag");
-    }
-
-    options.AddPolicy("BuildZyncSessionBrowser", ConfigureBrowserPolicy);
-    options.AddDefaultPolicy(ConfigureBrowserPolicy);
+    options.AddPolicy("BuildZyncSessionBrowser", ConfigureBuildZyncCors);
+    options.AddDefaultPolicy(ConfigureBuildZyncCors);
 });
 
 // BuildZync application, object storage (Cloudflare R2 presigned / local dev fallback), and database
@@ -163,7 +226,7 @@ if (localDevGateApproved)
 {
     builder.Services.Replace(ServiceDescriptor.Singleton<ISessionIssuanceGate>(_ => new DevelopmentConfiguredSessionIssuanceGate(true)));
 }
-else if ((configuredSigningThumbprints.Length > 0 || configuredUseDevelopmentKey)
+else if ((configuredSigningThumbprints.Length > 0 || !string.IsNullOrWhiteSpace(configuredSigningKeyPem) || configuredUseDevelopmentKey)
     && !string.IsNullOrWhiteSpace(configuredSessionIssuer))
 {
     var enableIssuance = builder.Configuration.GetValue("BuildZync:Session:EnableIssuance", true);
@@ -286,7 +349,8 @@ app.MapActiveProjectAnnouncementEndpoints();
 app.MapActiveProjectCompletionEndpoints();
 app.MapTrilingualAiEndpoints();
 
-if (!app.Environment.IsDevelopment())
+app.UseForwardedHeaders();
+if (!app.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(cloudRunPort))
 {
     app.UseHttpsRedirection();
 }
