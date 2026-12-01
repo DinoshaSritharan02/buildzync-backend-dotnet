@@ -180,17 +180,8 @@ void ConfigureBuildZyncCors(CorsPolicyBuilder policy)
 {
     policy.SetIsOriginAllowed(origin => IsAllowedCorsOrigin(origin, explicitAllowedOrigins))
         .AllowCredentials()
-        .WithMethods("GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS")
-        .WithHeaders(
-            "Authorization",
-            "Content-Type",
-            "Accept",
-            "X-CSRF-Token",
-            "If-Match",
-            "Idempotency-Key",
-            "X-Correlation-ID",
-            "X-BuildZync-Retried",
-            "X-Requested-With")
+        .AllowAnyMethod()
+        .AllowAnyHeader()
         .WithExposedHeaders("ETag");
 }
 
@@ -264,6 +255,15 @@ if (app.Environment.IsDevelopment())
 {
     app.UseBuildZyncSwaggerUi();
 }
+
+app.UseForwardedHeaders();
+if (!app.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(cloudRunPort))
+{
+    app.UseHttpsRedirection();
+}
+app.UseCors("BuildZyncSessionBrowser");
+app.UseAuthentication();
+app.UseAuthorization();
 
 // Infrastructure, Object Storage & Health
 app.MapBuildZyncHealth();
@@ -348,15 +348,6 @@ app.MapActiveProjectChatEndpoints();
 app.MapActiveProjectAnnouncementEndpoints();
 app.MapActiveProjectCompletionEndpoints();
 app.MapTrilingualAiEndpoints();
-
-app.UseForwardedHeaders();
-if (!app.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(cloudRunPort))
-{
-    app.UseHttpsRedirection();
-}
-app.UseCors("BuildZyncSessionBrowser");
-app.UseAuthentication();
-app.UseAuthorization();
 
 app.Run();
 
