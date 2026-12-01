@@ -26,17 +26,17 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 var builder = WebApplication.CreateBuilder(args);
 
-// Cloud Run dynamic PORT support (defaults to 8080 inside container; preserves local ASPNETCORE_URLS / --urls)
-var cloudRunPort = Environment.GetEnvironmentVariable("PORT");
-if (!string.IsNullOrWhiteSpace(cloudRunPort)
-    && int.TryParse(cloudRunPort, out var parsedPort)
+// Container host dynamic PORT support (e.g., Render.com injects PORT; preserves local ASPNETCORE_URLS / --urls)
+var containerPort = Environment.GetEnvironmentVariable("PORT");
+if (!string.IsNullOrWhiteSpace(containerPort)
+    && int.TryParse(containerPort, out var parsedPort)
     && parsedPort is > 0 and <= 65535
     && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ASPNETCORE_URLS")))
 {
     builder.WebHost.UseUrls($"http://0.0.0.0:{parsedPort}");
 }
 
-// Trust reverse-proxy forwarded headers (Cloud Run / Cloudflare TLS termination)
+// Trust reverse-proxy forwarded headers (Render / Cloudflare TLS termination)
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
@@ -350,7 +350,7 @@ app.MapActiveProjectCompletionEndpoints();
 app.MapTrilingualAiEndpoints();
 
 app.UseForwardedHeaders();
-if (!app.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(cloudRunPort))
+if (!app.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(containerPort))
 {
     app.UseHttpsRedirection();
 }
