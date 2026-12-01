@@ -39,6 +39,7 @@ public static class AdminAuthEndpoints
             .Produces<AdminSessionContextResponse>(StatusCodes.Status200OK)
             .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
             .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
+            .Produces<ApiProblem>(StatusCodes.Status409Conflict)
             .Produces<ApiProblem>(StatusCodes.Status429TooManyRequests)
             .Produces<ApiProblem>(StatusCodes.Status503ServiceUnavailable)
             .RequireCors("BuildZyncSessionBrowser");
@@ -174,11 +175,22 @@ public static class AdminAuthEndpoints
                 "AngularAdmin",
                 now,
                 ServerVerifiedMfaAt: now,
-                ClientLabel: "PlatformAdminMfa"),
+                ClientLabel: "PlatformAdminMfa",
+                ReplaceOldestSession: request.ReplaceOldestSession),
             cancellationToken);
 
         if (!created.Success || string.IsNullOrWhiteSpace(created.AccessToken))
         {
+            if (created.Rejection == SessionCreationRejection.ActiveFamilyLimitReached)
+            {
+                await service.ReleaseAdminMfaChallengeForSessionLimitAsync(request.ChallengeId!, cancellationToken);
+                return SessionEndpoints.ProblemWithCode(
+                    StatusCodes.Status409Conflict,
+                    "Active session limit reached",
+                    created.Reason ?? "Session family could not be admitted. Active family limit reached.",
+                    "SESSION_ACTIVE_FAMILY_LIMIT_REACHED");
+            }
+
             return SessionEndpoints.Problem(
                 StatusCodes.Status503ServiceUnavailable,
                 "Session issuance failed",

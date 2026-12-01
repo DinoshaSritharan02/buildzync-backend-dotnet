@@ -129,6 +129,8 @@ public interface IContractorRegistrationWorkspace
         User user,
         bool isNewUser,
         OrganisationMembership? membership,
+        IReadOnlyList<StaffAssignment>? assignments = null,
+        IReadOnlyList<BuildZync.Domain.Modules.Projects.ProjectMembership>? projectMemberships = null,
         CancellationToken cancellationToken = default);
 
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
@@ -858,7 +860,61 @@ public sealed class ContractorRegistrationService(
         invitation.AcceptedAt = now;
         invitation.AcceptedUserId = user.Id;
 
-        await workspace.PersistInvitationAcceptanceAsync(invitation, user, isNewUser, membership, cancellationToken);
+        var orgProjects = await workspace.ListOrganisationProjectsAsync(invitation.OrgId, cancellationToken);
+        var validOrgProjectIds = new HashSet<string>(orgProjects.Select(p => p.Id), StringComparer.Ordinal);
+        var assignedIds = (lookup.AssignedProjectIds.Count > 0
+                ? lookup.AssignedProjectIds
+                : StaffInvitation.ParseAssignedProjectIds(invitation.AssignedProjectIdsJson))
+            .Where(id => validOrgProjectIds.Contains(id))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        var existingAssignments = await workspace.ListStaffAssignmentsByOrgAsync(invitation.OrgId, cancellationToken);
+        var staffAssignments = new List<StaffAssignment>();
+        var projectMemberships = new List<BuildZync.Domain.Modules.Projects.ProjectMembership>();
+        foreach (var projectId in assignedIds)
+        {
+            var alreadyAssigned = existingAssignments.Any(a =>
+                string.Equals(a.UserId, user.Id, StringComparison.Ordinal)
+                && string.Equals(a.ProjectId, projectId, StringComparison.Ordinal)
+                && a.IsActive
+                && a.RevokedAt is null);
+            if (!alreadyAssigned)
+            {
+                staffAssignments.Add(new StaffAssignment
+                {
+                    Id = "asg_" + Guid.NewGuid().ToString("N"),
+                    OrgId = invitation.OrgId,
+                    UserId = user.Id,
+                    ProjectId = projectId,
+                    AssignedRole = category,
+                    AssignedByUserId = invitation.InvitedByUserId,
+                    IsActive = true,
+                    AssignedAt = now
+                });
+            }
+
+            projectMemberships.Add(new BuildZync.Domain.Modules.Projects.ProjectMembership
+            {
+                Id = "pmm_" + Guid.NewGuid().ToString("N"),
+                ProjectId = projectId,
+                UserId = user.Id,
+                OrgId = invitation.OrgId,
+                Role = category,
+                Status = "Active",
+                StartsAt = now,
+                CreatedAt = now
+            });
+        }
+
+        await workspace.PersistInvitationAcceptanceAsync(
+            invitation,
+            user,
+            isNewUser,
+            membership,
+            staffAssignments,
+            projectMemberships,
+            cancellationToken);
         return new ContractorRegistrationOperationResult(true, ContractorRegistrationRejection.None, user, lookup.Organisation);
     }
 
@@ -1091,6 +1147,24 @@ public sealed class ContractorRegistrationService(
         return new ContractorRegistrationOperationResult(true, ContractorRegistrationRejection.None, user, null);
     }
 
+    public async Task ReleaseAdminMfaChallengeForSessionLimitAsync(
+        string rawChallengeId,
+        CancellationToken cancellationToken = default)
+    {
+        var challengeId = (rawChallengeId ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(challengeId))
+        {
+            return;
+        }
+
+        var challenge = await workspace.FindChallengeByIdAsync(challengeId, cancellationToken);
+        if (challenge is not null && challenge.ConsumedAt is not null)
+        {
+            challenge.ConsumedAt = null;
+            await workspace.SaveChangesAsync(cancellationToken);
+        }
+    }
+
     private async Task RecordAdminSecurityAuditAsync(
         string entityType,
         string entityId,
@@ -1305,6 +1379,15 @@ public sealed class ContractorRegistrationService(
                 "A pending invitation already exists for this work email. Use Resend Invitation if needed.");
         }
 
+        var orgProjects = await workspace.ListOrganisationProjectsAsync(org.Id, cancellationToken);
+        var projectSet = requestedProjectIds is { Count: > 0 }
+            ? new HashSet<string>(requestedProjectIds.Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id.Trim()), StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
+        var matchedProjects = orgProjects.Where(p => projectSet.Contains(p.Id)).ToList();
+        var persistedProjectIds = matchedProjects.Count > 0
+            ? matchedProjects.Select(p => p.Id)
+            : projectSet;
+
         var rawToken = GenerateInvitationToken();
         var invitation = new StaffInvitation
         {
@@ -1318,7 +1401,8 @@ public sealed class ContractorRegistrationService(
             Status = "Pending",
             ExpiresAt = now.AddDays(7),
             CreatedAt = now,
-            InviteTokenHash = SecretDigest.Sha256Hex(rawToken)
+            InviteTokenHash = SecretDigest.Sha256Hex(rawToken),
+            AssignedProjectIdsJson = StaffInvitation.SerializeAssignedProjectIds(persistedProjectIds)
         };
 
         await workspace.AddStaffInvitationAsync(invitation, cancellationToken);
@@ -1333,12 +1417,6 @@ public sealed class ContractorRegistrationService(
             activationUrl,
             invitation.ExpiresAt,
             cancellationToken);
-
-        var orgProjects = await workspace.ListOrganisationProjectsAsync(org.Id, cancellationToken);
-        var projectSet = requestedProjectIds is { Count: > 0 }
-            ? new HashSet<string>(requestedProjectIds.Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id.Trim()), StringComparer.Ordinal)
-            : new HashSet<string>(StringComparer.Ordinal);
-        var matchedProjects = orgProjects.Where(p => projectSet.Contains(p.Id)).ToList();
 
         return (true, ContractorRegistrationRejection.None, invitation, org, matchedProjects, null);
     }

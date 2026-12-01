@@ -75,6 +75,17 @@ public static class ContractorOperationsEndpoints
         return app;
     }
 
+    private static string NormalizeProjectStatus(string? status)
+    {
+        var normalized = (status ?? string.Empty).Trim().ToUpperInvariant();
+        return normalized switch
+        {
+            "AGREEMENT_PENDING" => "AGREEMENT",
+            "" => "ACTIVE",
+            _ => normalized
+        };
+    }
+
     internal static async Task<(ActorContext? Actor, string? OrgId, IResult? Error)> ResolveContractorAsync(
         HttpContext http,
         BuildZyncDbContext db,
@@ -281,7 +292,7 @@ public static class ContractorOperationsEndpoints
                 clientContactEmail = owner?.Email ?? string.Empty,
                 district = project.District,
                 location = project.Location,
-                status = project.Status,
+                status = NormalizeProjectStatus(project.Status),
                 contractValueMinorUnits = project.ApprovedContractMinorUnits.ToString(),
                 baselineContractLkr = (project.BaselineBudgetMinorUnits ?? project.ApprovedContractMinorUnits) / 100m,
                 durationDays = Math.Max(30, project.RequestedHandoverMonths * 30),
@@ -416,6 +427,7 @@ public static class ContractorOperationsEndpoints
 
         foreach (var inv in invitations.Where(i => i.Status == "Pending"))
         {
+            var invProjIds = StaffInvitation.ParseAssignedProjectIds(inv.AssignedProjectIdsJson).ToArray();
             supervisors.Add(new
             {
                 id = inv.Id,
@@ -427,8 +439,8 @@ public static class ContractorOperationsEndpoints
                 invitedAt = inv.CreatedAt.ToString("O"),
                 expiresAt = inv.ExpiresAt.ToString("O"),
                 lastLoginAt = (string?)null,
-                assignedProjectIds = Array.Empty<string>(),
-                assignedProjectNames = Array.Empty<string>(),
+                assignedProjectIds = invProjIds,
+                assignedProjectNames = invProjIds.Select(pid => projById.TryGetValue(pid, out var pr) ? pr.Title : pid).ToArray(),
                 userId = (string?)null
             });
         }
@@ -484,7 +496,8 @@ public static class ContractorOperationsEndpoints
             Status = "Pending",
             ExpiresAt = now.AddDays(7),
             CreatedAt = now,
-            InviteTokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Guid.NewGuid().ToString("N")))).ToLowerInvariant()
+            InviteTokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Guid.NewGuid().ToString("N")))).ToLowerInvariant(),
+            AssignedProjectIdsJson = StaffInvitation.SerializeAssignedProjectIds(input.AssignedProjectIds)
         };
         db.Set<StaffInvitation>().Add(invite);
         await db.SaveChangesAsync(ct);

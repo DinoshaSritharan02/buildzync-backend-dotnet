@@ -92,7 +92,8 @@ public static class ProjectOwnerAuthEndpoints
         string clientLabel,
         IServiceProvider services,
         bool failClosedOnDisabledGate,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool replaceOldestSession = false)
     {
         var gate = services.GetService<ISessionIssuanceGate>() ?? new ProductionSessionIssuanceGate();
         var sessionSvc = services.GetService<ITrustedSessionCreationService>();
@@ -113,11 +114,21 @@ public static class ProjectOwnerAuthEndpoints
                 clientPlatform,
                 DateTimeOffset.UtcNow,
                 ServerVerifiedMfaAt: null,
-                ClientLabel: clientLabel),
+                ClientLabel: clientLabel,
+                ReplaceOldestSession: replaceOldestSession),
             cancellationToken);
 
         if (!created.Success || string.IsNullOrWhiteSpace(created.AccessToken))
         {
+            if (created.Rejection == SessionCreationRejection.ActiveFamilyLimitReached)
+            {
+                return SessionEndpoints.ProblemWithCode(
+                    StatusCodes.Status409Conflict,
+                    "Active session limit reached",
+                    created.Reason ?? "Session family could not be admitted. Active family limit reached.",
+                    "SESSION_ACTIVE_FAMILY_LIMIT_REACHED");
+            }
+
             return SessionEndpoints.Problem(
                 StatusCodes.Status503ServiceUnavailable,
                 "Session issuance failed",

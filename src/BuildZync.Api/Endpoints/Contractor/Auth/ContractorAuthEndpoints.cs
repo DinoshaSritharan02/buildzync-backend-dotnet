@@ -410,6 +410,12 @@ public static class ContractorAuthEndpoints
             var userAssignments = linkedUser is null
                 ? new List<ContractorStaffAssignmentDto>()
                 : assignmentDtos.Where(a => string.Equals(a.SupervisorId, linkedUser.Id, StringComparison.Ordinal) && a.IsActive).ToList();
+            var pendingProjectIds = linkedUser is null
+                ? StaffInvitation.ParseAssignedProjectIds(invite.AssignedProjectIdsJson).ToList()
+                : userAssignments.Select(a => a.ProjectId).ToList();
+            var pendingProjectNames = linkedUser is null
+                ? pendingProjectIds.Select(pid => projectMap.TryGetValue(pid, out var pr) ? pr.Title : pid).ToList()
+                : userAssignments.Select(a => a.ProjectName).ToList();
 
             supervisors.Add(new ContractorSupervisorDto(
                 Id: invite.Id,
@@ -422,8 +428,8 @@ public static class ContractorAuthEndpoints
                 InvitedAt: invite.CreatedAt,
                 ExpiresAt: invite.ExpiresAt,
                 LastLoginAt: linkedUser?.LastLoginAt,
-                AssignedProjectIds: userAssignments.Select(a => a.ProjectId).ToList(),
-                AssignedProjectNames: userAssignments.Select(a => a.ProjectName).ToList(),
+                AssignedProjectIds: pendingProjectIds,
+                AssignedProjectNames: pendingProjectNames,
                 UserId: linkedUser?.Id));
         }
 

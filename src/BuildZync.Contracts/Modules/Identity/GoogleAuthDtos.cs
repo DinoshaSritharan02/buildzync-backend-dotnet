@@ -22,7 +22,8 @@ public sealed record GoogleExchangeRequest(
     string AttemptId,
     string State,
     string ClientPlatform,
-    GoogleProofDto Proof);
+    GoogleProofDto Proof,
+    bool ReplaceOldestSession = false);
 
 public sealed record GoogleExchangeResult(
     string Outcome,

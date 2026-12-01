@@ -354,14 +354,18 @@ public static class SessionEndpoints
 
     private static bool IsAllowedBrowserOrigin(HttpContext context, IConfiguration configuration)
     {
-        var origins = configuration.GetSection("BuildZync:Session:AllowedOrigins").Get<string[]>() ?? [];
-        var origin = context.Request.Headers.Origin.ToString();
+        var sessionOrigins = configuration.GetSection("BuildZync:Session:AllowedOrigins").Get<string[]>() ?? [];
+        var envOrigins = (configuration["ALLOWED_ORIGINS"] ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        var origin = context.Request.Headers.Origin.ToString().Trim().TrimEnd('/');
         if (string.IsNullOrWhiteSpace(origin))
         {
             return false;
         }
 
-        if (origins.Any(allowed => string.Equals(allowed, origin, StringComparison.OrdinalIgnoreCase)))
+        if (sessionOrigins.Concat(envOrigins)
+            .Select(allowed => allowed.Trim().TrimEnd('/'))
+            .Any(allowed => string.Equals(allowed, origin, StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
@@ -424,4 +428,16 @@ public static class SessionEndpoints
 
     internal static IResult Problem(int status, string title, string detail) =>
         Results.Problem(statusCode: status, title: title, detail: detail, type: "about:blank");
+
+    internal static IResult ProblemWithCode(int status, string title, string detail, string errorCode) =>
+        Results.Problem(
+            statusCode: status,
+            title: title,
+            detail: detail,
+            type: "about:blank",
+            extensions: new Dictionary<string, object?>
+            {
+                ["errorCode"] = errorCode,
+                ["code"] = errorCode
+            });
 }

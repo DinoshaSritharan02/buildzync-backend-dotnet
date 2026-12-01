@@ -245,7 +245,8 @@ public static class GoogleAuthEndpoints
                 request.ClientPlatform,
                 DateTimeOffset.UtcNow,
                 ServerVerifiedMfaAt: null,
-                ClientLabel: request.ClientPlatform);
+                ClientLabel: request.ClientPlatform,
+                ReplaceOldestSession: request.ReplaceOldestSession);
 
             var sessionResult = await sessionService.CreateSessionAsync(sessionCommand, cancellationToken);
             if (!sessionResult.Success)
@@ -473,10 +474,11 @@ public static class GoogleAuthEndpoints
     private static IResult MapSessionFailure(TrustedSessionCreationResult result) => result.Rejection switch
     {
         SessionCreationRejection.ActiveFamilyLimitReached =>
-            Results.Problem(
-                statusCode: StatusCodes.Status403Forbidden,
-                title: "Session limit exceeded",
-                detail: result.Reason ?? "Active session family limit reached."),
+            SessionEndpoints.ProblemWithCode(
+                StatusCodes.Status403Forbidden,
+                "Session limit exceeded",
+                result.Reason ?? "Active session family limit reached.",
+                "SESSION_ACTIVE_FAMILY_LIMIT_REACHED"),
 
         SessionCreationRejection.AccountNotActive =>
             Results.Problem(

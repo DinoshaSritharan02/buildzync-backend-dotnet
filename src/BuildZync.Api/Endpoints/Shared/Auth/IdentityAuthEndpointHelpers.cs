@@ -98,6 +98,7 @@ internal static class IdentityAuthEndpointHelpers
             .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
             .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
             .Produces<ApiProblem>(StatusCodes.Status403Forbidden)
+            .Produces<ApiProblem>(StatusCodes.Status409Conflict)
             .Produces<ApiProblem>(StatusCodes.Status429TooManyRequests)
             .Produces<ApiProblem>(StatusCodes.Status503ServiceUnavailable)
             .RequireCors("BuildZyncSessionBrowser");
@@ -409,7 +410,8 @@ internal static class IdentityAuthEndpointHelpers
                 "OwnerMobileSignIn",
                 services,
                 failClosedOnDisabledGate: true,
-                cancellationToken))!;
+                cancellationToken,
+                replaceOldestSession: request.ReplaceOldestSession))!;
         }
 
         return await IssueActivatedOrFailOpenSignInAsync(
@@ -422,7 +424,8 @@ internal static class IdentityAuthEndpointHelpers
             services,
             failClosedOnDisabledGate: true,
             activated: true,
-            cancellationToken);
+            cancellationToken,
+            replaceOldestSession: request.ReplaceOldestSession);
     }
 
     private static async Task<IResult> StartPasswordRecovery(
@@ -484,7 +487,8 @@ internal static class IdentityAuthEndpointHelpers
         IServiceProvider services,
         bool failClosedOnDisabledGate,
         bool activated,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool replaceOldestSession = false)
     {
         var issuanceGate = services.GetService<ISessionIssuanceGate>() ?? new ProductionSessionIssuanceGate();
         var sessionService = services.GetService<ITrustedSessionCreationService>();
@@ -517,13 +521,23 @@ internal static class IdentityAuthEndpointHelpers
                 clientPlatform,
                 DateTimeOffset.UtcNow,
                 ServerVerifiedMfaAt: null,
-                ClientLabel: clientLabel),
+                ClientLabel: clientLabel,
+                ReplaceOldestSession: replaceOldestSession),
             cancellationToken);
 
         if (!createdSession.Success || string.IsNullOrWhiteSpace(createdSession.AccessToken))
         {
             if (failClosedOnDisabledGate)
             {
+                if (createdSession.Rejection == SessionCreationRejection.ActiveFamilyLimitReached)
+                {
+                    return SessionEndpoints.ProblemWithCode(
+                        StatusCodes.Status409Conflict,
+                        "Active session limit reached",
+                        createdSession.Reason ?? "Session family could not be admitted. Active family limit reached.",
+                        "SESSION_ACTIVE_FAMILY_LIMIT_REACHED");
+                }
+
                 return SessionEndpoints.Problem(
                     StatusCodes.Status503ServiceUnavailable,
                     "Session issuance failed",
