@@ -12,7 +12,7 @@ public static class M2PostgresAcceptanceGate
 
     public const string ApprovalVariable = "BUILDZYNC_M2_13_POSTGRES_APPROVAL";
 
-    public const string LatestMigrationId = "20261130083011_AddM5MediaUploadIntentsM6FinanceAndUniqueConstraints";
+    public const string LatestMigrationId = "20261130201221_AddB13CompanyAiDocChunks";
 
     public const string ProposedM811DatabaseName = "buildzync_m811_m2_tender_20261129";
 

@@ -949,7 +949,7 @@ public sealed class TenderAgreementAdminEndToEndAcceptanceTests : IDisposable
             connectionString,
             Environment.GetEnvironmentVariable(ApprovalVariable));
 
-        var options = new DbContextOptionsBuilder<BuildZyncDbContext>().UseNpgsql(validated.ConnectionString).Options;
+        var options = new DbContextOptionsBuilder<BuildZyncDbContext>().UseNpgsql(validated.ConnectionString, npgsql => npgsql.UseVector()).Options;
         await using var db = new BuildZyncDbContext(options);
         var expectedEfTables = db.Model.GetEntityTypes()
             .Select(e => e.GetTableName())

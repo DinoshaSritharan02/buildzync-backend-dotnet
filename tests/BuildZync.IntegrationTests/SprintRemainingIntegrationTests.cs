@@ -213,7 +213,7 @@ public sealed class SprintRemainingIntegrationTests
         await using var db = new BuildZyncDbContext(options);
         var model = db.GetService<IDesignTimeModel>().Model;
         var tables = model.GetEntityTypes().Select(e => e.GetTableName()).ToHashSet(StringComparer.Ordinal);
-        Assert.DoesNotContain("company_ai_doc_chunks", tables);
+        Assert.Contains("company_ai_doc_chunks", tables);
         Assert.Equal(M004MigrationAcceptanceTests.ExpectedTableCount, tables.Count);
 
         db.Set<CompanyAiKnowledgeDoc>().AddRange(

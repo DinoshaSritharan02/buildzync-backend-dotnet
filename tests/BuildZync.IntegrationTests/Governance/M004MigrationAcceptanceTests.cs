@@ -31,9 +31,9 @@ public sealed class M004MigrationAcceptanceTests
     public const string BaselineUpgradeMigrationId = "20261124062256_AddOidcLoginAttempts";
     public const int BaselineUpgradeTableCount = 98;
     public const int BaselineUpgradeForeignKeyCount = 289;
-    public const int ExpectedMigrationCount = 20;
-    public const int ExpectedTableCount = 100;
-    public const int ExpectedForeignKeyCount = 300;
+    public const int ExpectedMigrationCount = 21;
+    public const int ExpectedTableCount = 101;
+    public const int ExpectedForeignKeyCount = 303;
 
     private const string FreshCatalogSql = """
         SELECT category, identity
@@ -411,7 +411,7 @@ public sealed class M004MigrationAcceptanceTests
     public void Current_model_and_migrations_match_expected_m004_counts()
     {
         var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
-            .UseNpgsql("Host=127.0.0.1;Port=9;Database=buildzync_model_check;Username=model;Password=unused")
+            .UseNpgsql("Host=127.0.0.1;Port=9;Database=buildzync_model_check;Username=model;Password=unused", npgsql => npgsql.UseVector())
             .Options;
         using var db = new BuildZyncDbContext(options);
 
@@ -456,7 +456,7 @@ public sealed class M004MigrationAcceptanceTests
         M004FreshDatabaseGuard.EnsurePristine(unexpectedObjects);
 
         var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
-            .UseNpgsql(target.ConnectionString).Options;
+            .UseNpgsql(target.ConnectionString, npgsql => npgsql.UseVector()).Options;
         await using var db = new BuildZyncDbContext(options);
         var expected = db.Database.GetMigrations().ToArray();
         Assert.Equal(ExpectedMigrationCount, expected.Length);
@@ -549,7 +549,7 @@ public sealed class M004MigrationAcceptanceTests
         await using var connection = new NpgsqlConnection(target.ConnectionString);
         await connection.OpenAsync();
         await using var db = new BuildZyncDbContext(
-            new DbContextOptionsBuilder<BuildZyncDbContext>().UseNpgsql(target.ConnectionString).Options);
+            new DbContextOptionsBuilder<BuildZyncDbContext>().UseNpgsql(target.ConnectionString, npgsql => npgsql.UseVector()).Options);
 
         await using (var identity = new NpgsqlCommand(
             "SELECT current_database(), current_setting('server_version_num')::integer", connection))
@@ -588,7 +588,7 @@ public sealed class M004MigrationAcceptanceTests
         M004FreshDatabaseGuard.EnsurePristine(unexpectedObjects);
 
         var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
-            .UseNpgsql(target.ConnectionString).Options;
+            .UseNpgsql(target.ConnectionString, npgsql => npgsql.UseVector()).Options;
         await using var db = new BuildZyncDbContext(options);
         var migrations = db.Database.GetMigrations().ToArray();
         Assert.Equal(ExpectedMigrationCount, migrations.Length);

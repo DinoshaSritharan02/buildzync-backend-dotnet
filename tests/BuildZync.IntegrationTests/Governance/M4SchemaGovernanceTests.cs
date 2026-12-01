@@ -1,4 +1,4 @@
-﻿using BuildZync.Domain.Modules.Execution;
+using BuildZync.Domain.Modules.Execution;
 using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -17,7 +17,7 @@ public sealed class M4SchemaGovernanceTests
     public void Current_wbs_model_is_the_baseline_and_has_no_cross_project_constraints()
     {
         var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
-            .UseNpgsql("Host=127.0.0.1;Port=9;Database=m4_schema_model_only;Username=model;Password=unused")
+            .UseNpgsql("Host=127.0.0.1;Port=9;Database=m4_schema_model_only;Username=model;Password=unused", npgsql => npgsql.UseVector())
             .Options;
         using var db = new BuildZyncDbContext(options);
         var model = db.GetService<IDesignTimeModel>().Model;

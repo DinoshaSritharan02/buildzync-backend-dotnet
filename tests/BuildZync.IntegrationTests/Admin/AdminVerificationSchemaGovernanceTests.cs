@@ -1,4 +1,4 @@
-﻿using BuildZync.Domain.Modules.Identity;
+using BuildZync.Domain.Modules.Identity;
 using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -17,7 +17,7 @@ public sealed class M7SchemaGovernanceTests
     public void Admin_identity_reuses_users_sessions_and_verification_tables()
     {
         var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
-            .UseNpgsql("Host=127.0.0.1;Port=9;Database=m7_schema_model_only;Username=model;Password=unused")
+            .UseNpgsql("Host=127.0.0.1;Port=9;Database=m7_schema_model_only;Username=model;Password=unused", npgsql => npgsql.UseVector())
             .Options;
         using var db = new BuildZyncDbContext(options);
         var model = db.GetService<IDesignTimeModel>().Model;

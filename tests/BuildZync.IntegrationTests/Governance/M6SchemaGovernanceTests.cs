@@ -19,7 +19,7 @@ public sealed class M6SchemaGovernanceTests
     public void Money_columns_stay_integer_minor_units_except_documented_rate_scales()
     {
         var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
-            .UseNpgsql("Host=127.0.0.1;Port=9;Database=m6_schema_model_only;Username=model;Password=unused")
+            .UseNpgsql("Host=127.0.0.1;Port=9;Database=m6_schema_model_only;Username=model;Password=unused", npgsql => npgsql.UseVector())
             .Options;
         using var db = new BuildZyncDbContext(options);
         var model = db.GetService<IDesignTimeModel>().Model;
