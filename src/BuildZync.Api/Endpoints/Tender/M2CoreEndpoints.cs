@@ -723,7 +723,13 @@ public static class M2CoreEndpoints
             orgs.TryGetValue(inv.OrgId, out var org);
             quotes.TryGetValue(inv.Id, out var quote);
             var effectiveQuotationId = quote?.Id ?? inv.SubmittedQuotationId;
-            var effectiveStatus = quote is not null ? "QuoteSubmitted" : (inv.Status == "Invited" ? "PendingResponse" : inv.Status);
+            var effectiveStatus = inv.Status switch
+            {
+                InvitationStatuses.Awarded or InvitationStatuses.NotSelected or "Cancelled" or "Declined" or "Expired" => inv.Status,
+                _ when quote is not null => "QuoteSubmitted",
+                InvitationStatuses.Invited => "PendingResponse",
+                _ => inv.Status
+            };
 
             return new
             {

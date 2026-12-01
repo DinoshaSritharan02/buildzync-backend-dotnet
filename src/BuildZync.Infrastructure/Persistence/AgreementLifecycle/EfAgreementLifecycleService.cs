@@ -734,7 +734,7 @@ public sealed class EfAgreementLifecycleService(
                     .FirstOrDefaultAsync(i => i.Id == quotation.TenderInvitationId, cancellationToken);
                 if (winningInvitation is not null)
                 {
-                    winningInvitation.Status = "Awarded";
+                    winningInvitation.Status = InvitationStatuses.Awarded;
                     winningInvitation.SubmittedQuotationId = quotation.Id;
                     winningInvitation.UpdatedAt = now;
 
@@ -752,7 +752,7 @@ public sealed class EfAgreementLifecycleService(
                         .ToListAsync(cancellationToken);
                     foreach (var rival in rivalInvitations)
                     {
-                        rival.Status = "NotSelected";
+                        rival.Status = InvitationStatuses.NotSelected;
                         rival.UpdatedAt = now;
                     }
                 }

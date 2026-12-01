@@ -17,6 +17,10 @@ public static class InvitationKinds
 public static class InvitationStatuses
 {
     public const string Invited = "Invited";
+
+    public const string Awarded = "Awarded";
+
+    public const string NotSelected = "NotSelected";
 }
 
 public static class RoundStatuses

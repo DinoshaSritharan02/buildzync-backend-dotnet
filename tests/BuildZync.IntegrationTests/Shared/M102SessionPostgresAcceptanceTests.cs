@@ -128,7 +128,7 @@ public sealed class M102SessionPostgresAcceptanceTests
     }
 
     [M102SessionPostgresFact]
-    public async Task New_family_admission_enforces_standard_and_admin_limits_expiry_and_mfa()
+    public async Task New_family_admission_allows_unlimited_standard_sessions_and_enforces_admin_limit_expiry_and_mfa()
     {
         await using var db = await OpenVerifiedContextAsync();
         var now = DateTimeOffset.UtcNow;
@@ -156,9 +156,9 @@ public sealed class M102SessionPostgresAcceptanceTests
             Assert.Equal(ownerFamily.CreatedAt.AddDays(7), ownerFamily.ExpiresAt);
             Assert.Equal(owner.TokenVersion, ownerFamily.UserTokenVersion);
 
-            var ownerLimit = TestSession(owner.Id, "fam_m102_" + Guid.NewGuid().ToString("N"),
-                "refresh_owner_limit_" + Guid.NewGuid().ToString("N"), now, now.AddDays(30), null);
-            Assert.False(await workspace.TryCreateFamilyAsync(ownerLimit));
+            var additionalOwnerFamily = TestSession(owner.Id, "fam_m102_" + Guid.NewGuid().ToString("N"),
+                "refresh_owner_extra_" + Guid.NewGuid().ToString("N"), now, now.AddDays(30), null);
+            Assert.True(await workspace.TryCreateFamilyAsync(additionalOwnerFamily));
 
             var adminNoMfa = TestSession(admin.Id, "fam_m102_" + Guid.NewGuid().ToString("N"),
                 "refresh_admin_no_mfa_" + Guid.NewGuid().ToString("N"), now, now.AddHours(8), null);
@@ -184,7 +184,7 @@ public sealed class M102SessionPostgresAcceptanceTests
     }
 
     [M102SessionPostgresFact]
-    public async Task Concurrent_standard_family_admission_at_limit_allows_only_one_new_family()
+    public async Task Concurrent_standard_family_admission_allows_both_new_families()
     {
         var verified = await OpenVerifiedContextWithOptionsAsync();
         await using var db = verified.Context;
@@ -225,7 +225,7 @@ public sealed class M102SessionPostgresAcceptanceTests
         try
         {
             var admissions = await Task.WhenAll(AttemptAdmission(), AttemptAdmission());
-            Assert.Single(admissions, admitted => admitted);
+            Assert.All(admissions, admitted => Assert.True(admitted));
             var activeFamilyCount = await db.Set<AuthSession>().AsNoTracking()
                 .Where(session => session.UserId == user.Id
                     && session.RevokedAt == null
@@ -234,7 +234,7 @@ public sealed class M102SessionPostgresAcceptanceTests
                 .Select(session => session.FamilyId)
                 .Distinct()
                 .CountAsync();
-            Assert.Equal(5, activeFamilyCount);
+            Assert.Equal(6, activeFamilyCount);
         }
         finally
         {

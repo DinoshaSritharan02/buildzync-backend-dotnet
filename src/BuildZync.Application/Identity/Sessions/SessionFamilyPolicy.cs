@@ -11,7 +11,7 @@ public static class SessionFamilyPolicy
     {
         AccountCategories.PlatformAdmin => new(TimeSpan.FromMinutes(15), TimeSpan.FromHours(8), 2),
         AccountCategories.ProjectOwner or AccountCategories.ContractorPm or AccountCategories.SiteSupervisor =>
-            new(TimeSpan.FromDays(7), TimeSpan.FromDays(30), 5),
+            new(TimeSpan.FromDays(7), TimeSpan.FromDays(30), int.MaxValue),
         _ => throw new InvalidOperationException("The account category is not eligible for a session family.")
     };
 
