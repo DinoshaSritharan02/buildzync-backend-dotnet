@@ -559,7 +559,7 @@ public sealed class GoogleOidcSessionIntegrationTests : IDisposable
     }
 
     [Fact]
-    public async Task ActiveFamilyLimitReached_Returns403Forbidden()
+    public async Task OwnerGoogleExchange_AdmitsSixthFamily()
     {
         await using var db = CreateInMemoryDbContext();
         var owner = new User
@@ -574,7 +574,7 @@ public sealed class GoogleOidcSessionIntegrationTests : IDisposable
         };
         db.Users.Add(owner);
 
-        // Pre-seed maximum active families for ProjectOwner (limit is 5)
+        // Pre-seed five active owner families to verify the former cap is gone.
         var now = DateTimeOffset.UtcNow;
         for (int i = 0; i < 5; i++)
         {
@@ -614,10 +614,9 @@ public sealed class GoogleOidcSessionIntegrationTests : IDisposable
 
         var exchangeResponse = await client.PostAsJsonAsync("/v1/auth/google/exchange",
             new GoogleExchangeRequest(receipt.AttemptId, receipt.State, GoogleClientPlatforms.FlutterOwner, new GoogleProofDto(IdToken: idToken)));
-        Assert.Equal(HttpStatusCode.Forbidden, exchangeResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, exchangeResponse.StatusCode);
 
-        // Invariant: still exactly 5 sessions, no sixth family admitted
-        Assert.Equal(5, db.Set<AuthSession>().Count());
+        Assert.Equal(6, db.Set<AuthSession>().Count());
     }
 
     [Fact]

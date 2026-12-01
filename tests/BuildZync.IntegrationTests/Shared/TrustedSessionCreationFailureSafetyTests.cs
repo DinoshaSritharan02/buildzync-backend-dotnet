@@ -155,7 +155,7 @@ public sealed class TrustedSessionCreationFailureSafetyTests : IDisposable
         var activeCount = await db.Set<AuthSession>().CountAsync(s => s.UserId == user.Id && s.RevokedAt == null);
         Assert.Equal(0, activeCount);
 
-        // Verify slot was not leaked: user can now successfully create up to their limit (5 for ProjectOwner)
+        // Verify failed token issuance left no active family before new sessions are created.
         var validKeyProvider = new StaticTestKeyProvider(_rsa);
         var validTokenIssuer = new BuildZyncAccessTokenIssuer(Issuer, validKeyProvider, gate);
         var workingService = new EfTrustedSessionCreationService(familyWorkspace, db, validTokenIssuer, gate);
@@ -171,13 +171,13 @@ public sealed class TrustedSessionCreationFailureSafetyTests : IDisposable
             Assert.True(fillResult.Success, $"Session {i + 1} should succeed because failed session did not leak a slot.");
         }
 
-        // The 6th session correctly hits ActiveFamilyLimitReached
-        var limitExceeded = await workingService.CreateSessionAsync(new TrustedSessionCreationCommand(
+        // Standard accounts have no five-family cap; a sixth session also succeeds.
+        var sixthSession = await workingService.CreateSessionAsync(new TrustedSessionCreationCommand(
             UserId: user.Id,
             ClientPlatform: "Flutter",
             Now: now.AddSeconds(10)));
-        Assert.False(limitExceeded.Success);
-        Assert.Equal(SessionCreationRejection.ActiveFamilyLimitReached, limitExceeded.Rejection);
+        Assert.True(sixthSession.Success);
+        Assert.Equal(6, await db.Set<AuthSession>().CountAsync(s => s.UserId == user.Id && s.RevokedAt == null));
     }
 
     [Fact]
@@ -470,7 +470,7 @@ public sealed class TrustedSessionCreationFailureSafetyTests : IDisposable
     }
 
     [Fact]
-    public async Task CreateSession_WhenAtLimit_RejectsByDefault_AndEvictsOldestWhenExplicitlyRequested()
+    public async Task CreateSession_ContractorAdmitsAdditionalFamiliesWithoutEviction()
     {
         using var db = CreateInMemoryDbContext();
         var user = SeedUser(db, id: "usr_contractor_optb", category: AccountCategories.ContractorPm);
@@ -497,16 +497,15 @@ public sealed class TrustedSessionCreationFailureSafetyTests : IDisposable
         var issuer = new BuildZyncAccessTokenIssuer(Issuer, new StaticTestKeyProvider(_rsa), gate);
         var service = new EfTrustedSessionCreationService(new EfSessionFamilyWorkspace(db), db, issuer, gate);
 
-        // Strict M1-02 default rejects 6th session
-        var strictResult = await service.CreateSessionAsync(new TrustedSessionCreationCommand(
+        // Contractor sessions are uncapped and do not evict an existing family.
+        var sixthResult = await service.CreateSessionAsync(new TrustedSessionCreationCommand(
             UserId: user.Id,
             ClientPlatform: "AngularContractor",
             Now: now,
-            ClientLabel: "StrictAttempt"));
-        Assert.False(strictResult.Success);
-        Assert.Equal(SessionCreationRejection.ActiveFamilyLimitReached, strictResult.Rejection);
+            ClientLabel: "SixthSession"));
+        Assert.True(sixthResult.Success);
 
-        // Explicit user-confirmed eviction revokes ONLY the oldest family (fam_existing_0) and admits the new family
+        // A replacement request is harmless when the account is below its effective limit.
         var replaceResult = await service.CreateSessionAsync(new TrustedSessionCreationCommand(
             UserId: user.Id,
             ClientPlatform: "AngularContractor",
@@ -518,16 +517,17 @@ public sealed class TrustedSessionCreationFailureSafetyTests : IDisposable
         Assert.NotNull(replaceResult.AccessToken);
 
         var oldest = await db.Set<AuthSession>().SingleAsync(s => s.FamilyId == "fam_existing_0");
-        Assert.NotNull(oldest.RevokedAt);
+        Assert.Null(oldest.RevokedAt);
 
         var activeFamilies = await db.Set<AuthSession>()
             .Where(s => s.UserId == user.Id && s.RevokedAt == null)
             .Select(s => s.FamilyId)
             .Distinct()
             .ToListAsync();
-        Assert.Equal(5, activeFamilies.Count);
+        Assert.Equal(7, activeFamilies.Count);
+        Assert.Contains(sixthResult.FamilyId, activeFamilies);
         Assert.Contains(replaceResult.FamilyId, activeFamilies);
-        Assert.DoesNotContain("fam_existing_0", activeFamilies);
+        Assert.Contains("fam_existing_0", activeFamilies);
         Assert.Contains("fam_existing_1", activeFamilies);
     }
 
