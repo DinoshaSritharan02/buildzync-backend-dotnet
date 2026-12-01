@@ -31,6 +31,10 @@ services:
         sync: false
       - key: BuildZync__GoogleOidc__AllowedAudiences__2
         sync: false
+      - key: BuildZync__Email__BrevoApiKey
+        sync: false
+      - key: BuildZync__Email__FromAddress
+        sync: false
       - key: Gemini__ApiKey
         sync: false
       - key: BuildZync__Storage__R2__AccountId

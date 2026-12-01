@@ -21,18 +21,18 @@ RUN dotnet publish src/BuildZync.Api/BuildZync.Api.csproj \
     --no-restore \
     /p:UseAppHost=false
 
-# Stage 2: Minimal ASP.NET Core runtime image (Cloud Run Always Free optimized)
+# Stage 2: Minimal ASP.NET Core runtime image (Render.com Free Tier optimized)
 FROM mcr.microsoft.com/dotnet/aspnet:10.0 AS runtime
 WORKDIR /app
 
-# Cloud Run injects PORT dynamically (default 8080); Program.cs binds http://0.0.0.0:${PORT}
-ENV PORT=8080 \
+# Render injects PORT dynamically (default 10000); Program.cs binds http://0.0.0.0:${PORT}
+ENV PORT=10000 \
     ASPNETCORE_ENVIRONMENT=Production \
     DOTNET_EnableDiagnostics=0
 
 COPY --from=build --chown=$APP_UID:$APP_UID /app/publish ./
 
 USER $APP_UID
-EXPOSE 8080
+EXPOSE 10000
 
 ENTRYPOINT ["dotnet", "BuildZync.Api.dll"]
