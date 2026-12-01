@@ -117,8 +117,11 @@ public sealed class CompanyVaultService(
             return BoqDraftOutcome.Fail(VaultFailures.NotAvailable, "The tender is not available.");
         }
 
-        var invitations = await store.ListInvitationsAsync(input.ProjectId, resolved.OrgId!, cancellationToken);
-        if (invitations.Count != 1)
+        var invitations = (await store.ListInvitationsAsync(input.ProjectId, resolved.OrgId!, cancellationToken))
+            .Where(i => i.Status is not ("Cancelled" or "Declined" or "Expired"))
+            .OrderByDescending(i => i.CreatedAt)
+            .ToArray();
+        if (invitations.Length == 0)
         {
             return BoqDraftOutcome.Fail(VaultFailures.NotAvailable, "The tender is not available.");
         }

@@ -189,11 +189,24 @@ public static class M2CoreEndpoints
         }
 
         var allProjIds = projects.Select(p => p.Id).ToArray();
-        var tenderingProjectIds = allProjIds.Length == 0
-            ? new HashSet<string>(StringComparer.Ordinal)
+        var activeRoundsByProject = allProjIds.Length == 0
+            ? new Dictionary<string, TenderRound>(StringComparer.Ordinal)
             : (await db.Set<TenderRound>().AsNoTracking()
                 .Where(r => allProjIds.Contains(r.ProjectId) && r.Status != "Cancelled")
-                .Select(r => r.ProjectId)
+                .OrderByDescending(r => r.CreatedAt)
+                .ToListAsync(cancellationToken))
+                .GroupBy(r => r.ProjectId, StringComparer.Ordinal)
+                .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+        var pendingAgreementProjectIds = allProjIds.Length == 0
+            ? new HashSet<string>(StringComparer.Ordinal)
+            : (await db.Set<Agreement>().AsNoTracking()
+                .Where(a => allProjIds.Contains(a.ProjectId)
+                         && a.ActivatedAt == null
+                         && a.Status != "Activated"
+                         && a.Status != "ActiveConfirmed"
+                         && a.Status != "Cancelled"
+                         && a.Status != "Superseded")
+                .Select(a => a.ProjectId)
                 .Distinct()
                 .ToListAsync(cancellationToken))
                 .ToHashSet(StringComparer.Ordinal);
@@ -203,7 +216,8 @@ public static class M2CoreEndpoints
         {
             var draftItems = projects
                 .Where(p => string.Equals(p.Status, OwnerDraftRules.StoredDraftStatus, StringComparison.Ordinal)
-                    && !tenderingProjectIds.Contains(p.Id))
+                    && !activeRoundsByProject.ContainsKey(p.Id)
+                    && !pendingAgreementProjectIds.Contains(p.Id))
                 .Select(M2ResponseMaps.Project)
                 .ToArray();
             return JsonResult(StatusCodes.Status200OK, new { items = draftItems });
@@ -250,10 +264,36 @@ public static class M2CoreEndpoints
             var reported = pubTasks.Count > 0 ? pubTasks.Average(t => (double)t.CompletionPct) : (p.Status == "COMPLETED" ? 100.0 : 0.0);
             var accepted = pubTasks.Count > 0 ? pubTasks.Count(t => t.OwnerAccepted) * 100.0 / pubTasks.Count : (p.Status == "COMPLETED" ? 100.0 : 0.0);
             var mapped = M2ResponseMaps.Project(p);
-            var effectiveStatus = string.Equals(p.Status, OwnerDraftRules.StoredDraftStatus, StringComparison.Ordinal)
-                && tenderingProjectIds.Contains(p.Id)
-                ? "TENDER"
-                : mapped.Status;
+            activeRoundsByProject.TryGetValue(p.Id, out var activeRound);
+            var isDirectRound = activeRound is not null
+                && (string.Equals(activeRound.Kind, "DirectQuotation", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(activeRound.Kind, "Direct", StringComparison.OrdinalIgnoreCase));
+            string effectiveStatus;
+            if (string.Equals(p.Status, "Active", StringComparison.OrdinalIgnoreCase))
+            {
+                effectiveStatus = "ACTIVE";
+            }
+            else if (string.Equals(p.Status, "Completed", StringComparison.OrdinalIgnoreCase))
+            {
+                effectiveStatus = "COMPLETED";
+            }
+            else if (string.Equals(p.Status, "Handover", StringComparison.OrdinalIgnoreCase))
+            {
+                effectiveStatus = "HANDOVER";
+            }
+            else if (pendingAgreementProjectIds.Contains(p.Id))
+            {
+                effectiveStatus = "AGREEMENT_PENDING";
+            }
+            else if (string.Equals(p.Status, OwnerDraftRules.StoredDraftStatus, StringComparison.Ordinal)
+                && activeRound is not null)
+            {
+                effectiveStatus = isDirectRound ? "DIRECT_REQUEST" : "TENDER";
+            }
+            else
+            {
+                effectiveStatus = mapped.Status.ToUpperInvariant();
+            }
 
             return new
             {
@@ -266,6 +306,8 @@ public static class M2CoreEndpoints
                 siteLocation = mapped.Location,
                 projectType = mapped.ProjectType,
                 status = effectiveStatus,
+                isDirect = isDirectRound,
+                kind = activeRound?.Kind,
                 requestedHandoverMonths = mapped.RequestedHandoverMonths,
                 baselineBudgetMinorUnits = mapped.BaselineBudgetMinorUnits,
                 rowVersion = mapped.RowVersion,
@@ -747,12 +789,23 @@ public static class M2CoreEndpoints
         var now = DateTimeOffset.UtcNow;
         round.Status = "Cancelled";
         var invitations = await db.Set<TenderInvitation>()
-            .Where(i => i.TenderRoundId == tenderId && (i.Status == InvitationStatuses.Invited || i.Status == "Accepted"))
+            .Where(i => i.TenderRoundId == tenderId && (i.Status == InvitationStatuses.Invited || i.Status == "Accepted" || i.Status == "QuoteSubmitted"))
             .ToListAsync(cancellationToken);
+        var invIds = invitations.Select(i => i.Id).ToArray();
         foreach (var inv in invitations)
         {
             inv.Status = "Cancelled";
             inv.UpdatedAt = now;
+        }
+        if (invIds.Length > 0)
+        {
+            var docsToRevoke = await db.Set<TenderInvitationDocument>()
+                .Where(d => invIds.Contains(d.TenderInvitationId) && d.RevokedAt == null)
+                .ToListAsync(cancellationToken);
+            foreach (var doc in docsToRevoke)
+            {
+                doc.RevokedAt = now;
+            }
         }
         await db.SaveChangesAsync(cancellationToken);
         return JsonResult(StatusCodes.Status200OK, M2ResponseMaps.Round(round, invitations));
@@ -781,8 +834,16 @@ public static class M2CoreEndpoints
             return ProblemResult("invalid-transition", http.TraceIdentifier);
         }
 
+        var now = DateTimeOffset.UtcNow;
         invitation.Status = "Cancelled";
-        invitation.UpdatedAt = DateTimeOffset.UtcNow;
+        invitation.UpdatedAt = now;
+        var docsToRevoke = await db.Set<TenderInvitationDocument>()
+            .Where(d => d.TenderInvitationId == invitation.Id && d.RevokedAt == null)
+            .ToListAsync(cancellationToken);
+        foreach (var doc in docsToRevoke)
+        {
+            doc.RevokedAt = now;
+        }
         await db.SaveChangesAsync(cancellationToken);
         return JsonResult(StatusCodes.Status200OK, M2ResponseMaps.Invitation(invitation));
     }
@@ -925,11 +986,19 @@ public static class M2CoreEndpoints
         var ownerIds = projects.Values.Where(p => p.OwnerUserId != null).Select(p => p.OwnerUserId!).Distinct().ToArray();
         var owners = await db.Users.AsNoTracking().Where(u => ownerIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, cancellationToken);
         var addenda = await db.Set<TenderAddendumNote>().AsNoTracking().Where(a => roundIds.Contains(a.TenderRoundId)).OrderByDescending(a => a.VersionNo).ToListAsync(cancellationToken);
-        var acks = await db.Set<AuditLogEvent>().AsNoTracking()
+        var ackRows = await db.Set<AuditLogEvent>().AsNoTracking()
             .Where(a => a.ActionType == "AddendumAcknowledged" && invIds.Contains(a.EntityId))
-            .GroupBy(a => a.EntityId)
-            .Select(g => new { Id = g.Key, Count = g.Count() })
-            .ToDictionaryAsync(x => x.Id, x => x.Count, cancellationToken);
+            .Select(a => new { a.EntityId, a.Summary })
+            .ToListAsync(cancellationToken);
+        var ackedVersionByInv = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var row in ackRows)
+        {
+            var parsedVer = ParseAcknowledgedVersion(row.Summary);
+            if (!ackedVersionByInv.TryGetValue(row.EntityId, out var prev) || parsedVer > prev)
+            {
+                ackedVersionByInv[row.EntityId] = parsedVer;
+            }
+        }
         var scopeDescriptions = await ReadScopeDescriptionsAsync(db, storage, projectIds, cancellationToken);
         var sharedDocs = await db.Set<TenderInvitationDocument>().AsNoTracking()
             .Where(d => invIds.Contains(d.TenderInvitationId) && d.RevokedAt == null)
@@ -937,6 +1006,7 @@ public static class M2CoreEndpoints
             {
                 d.TenderInvitationId,
                 id = d.Id,
+                fileAssetId = a.FileAssetId,
                 name = a.FileName,
                 type = a.MimeType,
                 sizeBytes = a.FileSizeBytes,
@@ -953,9 +1023,12 @@ public static class M2CoreEndpoints
             User? owner = proj?.OwnerUserId != null && owners.TryGetValue(proj.OwnerUserId, out var ow) ? ow : null;
             var scopeVer = rnd?.ScopeVersion ?? 1;
             var roundAddenda = addenda.Where(a => a.TenderRoundId == inv.TenderRoundId).ToList();
-            var ackedVer = acks.ContainsKey(inv.Id) ? scopeVer : 1;
+            var ackedVer = ackedVersionByInv.TryGetValue(inv.Id, out var ver) ? ver : 1;
             var isDisclosed = rnd?.TargetBudgetDisclosed ?? false;
             var ownerBudget = isDisclosed && proj?.BaselineBudgetMinorUnits != null ? proj.BaselineBudgetMinorUnits.Value / 100m : (decimal?)null;
+            var isActivatedForOrg = proj is not null
+                && string.Equals(proj.Status, "Active", StringComparison.OrdinalIgnoreCase)
+                && string.Equals(proj.AwardedContractorOrgId, inv.OrgId, StringComparison.Ordinal);
 
             return new
             {
@@ -1000,10 +1073,12 @@ public static class M2CoreEndpoints
                         : $"{proj.ProjectType} — {proj.Title} ({proj.District})",
                     isBudgetDisclosed = isDisclosed,
                     ownerBudgetLkr = ownerBudget,
-                    privateSiteAddress = string.Equals(inv.Status, "Awarded", StringComparison.OrdinalIgnoreCase) ? proj.Location : "Disclosed upon dual agreement",
+                    privateSiteAddress = isActivatedForOrg ? proj.Location : "Disclosed upon dual agreement",
+                    unlockedSiteAddress = isActivatedForOrg ? proj.Location : null,
                     attachments = sharedDocs.Where(d => d.TenderInvitationId == inv.Id).Select(d => new
                     {
                         id = d.id,
+                        fileAssetId = d.fileAssetId,
                         name = d.name,
                         sizeLabel = $"{Math.Max(1, d.sizeBytes / 1024)} KB",
                         type = d.type
@@ -1013,6 +1088,18 @@ public static class M2CoreEndpoints
         }).ToArray();
 
         return JsonResult(StatusCodes.Status200OK, new { items = enriched });
+    }
+
+    private static int ParseAcknowledgedVersion(string? summary)
+    {
+        if (string.IsNullOrWhiteSpace(summary)) return 1;
+        const string marker = "scope version ";
+        var idx = summary.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+        if (idx < 0) return 2;
+        var rest = summary[(idx + marker.Length)..].Trim().TrimEnd('.');
+        return int.TryParse(rest, NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed >= 1
+            ? parsed
+            : 2;
     }
 
     private static async Task<IResult> ReadContractorTender(
@@ -1045,6 +1132,7 @@ public static class M2CoreEndpoints
                 {
                     documentId = d.Id,
                     d.ProjectAttachmentId,
+                    a.FileAssetId,
                     a.FileName,
                     a.MimeType,
                     a.FileSizeBytes,
@@ -1058,6 +1146,9 @@ public static class M2CoreEndpoints
             .Where(a => a.TenderRoundId == invitation.TenderRoundId)
             .OrderByDescending(a => a.VersionNo)
             .ToArrayAsync(cancellationToken);
+        var isActivatedForOrg = project is not null
+            && string.Equals(project.Status, "Active", StringComparison.OrdinalIgnoreCase)
+            && string.Equals(project.AwardedContractorOrgId, invitation.OrgId, StringComparison.Ordinal);
 
         return JsonResult(StatusCodes.Status200OK, new
         {
@@ -1067,7 +1158,7 @@ public static class M2CoreEndpoints
                 project.Id,
                 project.Title,
                 project.District,
-                project.Location,
+                location = isActivatedForOrg ? project.Location : "Disclosed upon dual agreement",
                 project.ProjectType,
                 scopeSummary = scopeDescriptions.TryGetValue(project.Id, out var scopeDesc) && !string.IsNullOrWhiteSpace(scopeDesc)
                     ? scopeDesc
@@ -1105,6 +1196,7 @@ public static class M2CoreEndpoints
             outcome.Document.DocumentId,
             outcome.Document.InvitationId,
             outcome.Document.ProjectAttachmentId,
+            attachment?.FileAssetId,
             attachment?.FileName,
             attachment?.MimeType,
             attachment?.FileSizeBytes
@@ -1405,6 +1497,38 @@ public static class M2CoreEndpoints
             }
         }
 
+        var clarificationRows = await db.Set<QuotationClarification>().AsNoTracking()
+            .Where(c => c.QuotationId == quotationId)
+            .OrderBy(c => c.SentAt)
+            .ToArrayAsync(cancellationToken);
+        var clrSenderIds = clarificationRows.Select(r => r.SenderUserId).Distinct().ToArray();
+        var clrSenders = clrSenderIds.Length == 0
+            ? new Dictionary<string, User>(StringComparer.Ordinal)
+            : await db.Users.AsNoTracking().Where(u => clrSenderIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, cancellationToken);
+        var clarificationMessages = clarificationRows.Select(c =>
+        {
+            clrSenders.TryGetValue(c.SenderUserId, out var u);
+            var isContractor = string.Equals(u?.AccountCategory, AccountCategories.ContractorPm, StringComparison.Ordinal);
+            var role = isContractor ? "ContractorPM" : "Owner";
+            return new
+            {
+                id = c.Id,
+                quotationId = c.QuotationId,
+                senderUserId = c.SenderUserId,
+                recipientUserId = c.RecipientUserId,
+                senderRole = role,
+                authorRole = isContractor ? "CONTRACTOR" : "OWNER",
+                senderName = u?.FullName ?? role,
+                authorName = u?.FullName ?? role,
+                isOwner = !isContractor,
+                messageText = c.MessageText,
+                message = c.MessageText,
+                attachmentUrl = c.AttachmentUrl,
+                sentAt = c.SentAt,
+                timestamp = c.SentAt.ToString("O")
+            };
+        }).ToArray();
+
         return JsonResult(StatusCodes.Status200OK, new
         {
             id = d.QuotationId,
@@ -1437,6 +1561,7 @@ public static class M2CoreEndpoints
             storedTotalMatchesPricedLines = d.StoredTotalMatchesPricedLines,
             inclusions,
             exclusions,
+            clarificationMessages,
             lines = d.Lines
         });
     }
@@ -1467,6 +1592,7 @@ public static class M2CoreEndpoints
         var items = rows.Select(c =>
         {
             senders.TryGetValue(c.SenderUserId, out var u);
+            var isContractor = string.Equals(u?.AccountCategory, AccountCategories.ContractorPm, StringComparison.Ordinal);
             var role = u?.AccountCategory switch
             {
                 AccountCategories.ContractorPm => "ContractorPM",
@@ -1480,7 +1606,10 @@ public static class M2CoreEndpoints
                 senderUserId = c.SenderUserId,
                 recipientUserId = c.RecipientUserId,
                 senderRole = role,
+                authorRole = isContractor ? "CONTRACTOR" : "OWNER",
                 senderName = u?.FullName ?? role,
+                authorName = u?.FullName ?? role,
+                isOwner = !isContractor,
                 messageText = c.MessageText,
                 message = c.MessageText,
                 attachmentUrl = c.AttachmentUrl,
@@ -1527,7 +1656,8 @@ public static class M2CoreEndpoints
         await db.SaveChangesAsync(cancellationToken);
 
         var sender = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == resolved.Actor.UserId, cancellationToken);
-        var role = resolved.Actor.Role == ActorRole.ContractorPm ? "ContractorPM" : "Owner";
+        var isContractor = resolved.Actor.Role == ActorRole.ContractorPm;
+        var role = isContractor ? "ContractorPM" : "Owner";
         return JsonResult(StatusCodes.Status201Created, new
         {
             id = message.Id,
@@ -1536,7 +1666,10 @@ public static class M2CoreEndpoints
             senderUserId = message.SenderUserId,
             recipientUserId = message.RecipientUserId,
             senderRole = role,
+            authorRole = isContractor ? "CONTRACTOR" : "OWNER",
             senderName = sender?.FullName ?? role,
+            authorName = sender?.FullName ?? role,
+            isOwner = !isContractor,
             messageText = message.MessageText,
             message = message.MessageText,
             attachmentUrl = message.AttachmentUrl,
@@ -1602,8 +1735,8 @@ public static class M2CoreEndpoints
         var district = req.District ?? (string.IsNullOrWhiteSpace(req.Text) ? null : "Colombo");
         var location = req.Location ?? district;
         var description = req.OwnerDescription ?? req.Text;
-        var locale = req.Locale ?? req.TargetBudgetSummary;
-        var workAreas = req.WorkAreas ?? (string.IsNullOrWhiteSpace(req.FinishTier) ? null : new[] { req.FinishTier });
+        var locale = string.IsNullOrWhiteSpace(req.Locale) ? "en" : req.Locale.Trim();
+        var workAreas = req.WorkAreas;
 
         var result = await advisory.DraftScopeAsync(
             resolved.Actor,
@@ -1671,17 +1804,8 @@ public static class M2CoreEndpoints
             return AdvisoryOutcomeToResult(false, result.Failure, result, http.TraceIdentifier);
         }
 
-        var areaSqFt = req.AreaSqFt is > 0 ? req.AreaSqFt.Value : 2500.0;
-        const double minRate = 7500.0;
-        const double maxRate = 9500.0;
-        var calcMinMinor = (long)Math.Round(areaSqFt * minRate * 100.0);
-        var calcMaxMinor = (long)Math.Round(areaSqFt * maxRate * 100.0);
-        var targetMinor = result.TargetMinorUnits ?? calcMinMinor;
-        var midMinor = (calcMinMinor + calcMaxMinor) / 2.0;
-        var variancePct = midMinor > 0 ? Math.Round(((targetMinor - midMinor) / midMinor) * 100.0, 1) : 0.0;
-        var status = targetMinor < calcMinMinor
-            ? "belowMarket"
-            : (targetMinor > calcMaxMinor ? "aboveMarket" : "withinMarket");
+        var hasEvidence = result.SufficientEvidence;
+        var status = hasEvidence ? "withinMarket" : "insufficientEvidence";
 
         return JsonResult(StatusCodes.Status200OK, new
         {
@@ -1697,14 +1821,14 @@ public static class M2CoreEndpoints
             result.Assumptions,
             result.Limitations,
             status,
-            benchmarkMinPerSqFtLkr = minRate,
-            benchmarkMaxPerSqFtLkr = maxRate,
-            calculatedMinBudgetMinorUnits = calcMinMinor,
-            calculatedMaxBudgetMinorUnits = calcMaxMinor,
-            variancePercentage = variancePct,
+            benchmarkMinPerSqFtLkr = (double?)null,
+            benchmarkMaxPerSqFtLkr = (double?)null,
+            calculatedMinBudgetMinorUnits = (long?)null,
+            calculatedMaxBudgetMinorUnits = (long?)null,
+            variancePercentage = (double?)null,
             advisoryMessage = result.Message,
-            confidence = result.SufficientEvidence ? "High (CIDA Benchmark Index)" : "Estimated",
-            provenance = string.Join("; ", (result.Sources ?? []).Select(s => s.Detail).DefaultIfEmpty("Sri Lankan Construction Market Advisory")),
+            confidence = hasEvidence ? "High (Approved Reference Pricing)" : "Unavailable (Reference pricing index not configured)",
+            provenance = string.Join("; ", (result.Sources ?? []).Select(s => s.Detail).DefaultIfEmpty("No approved construction price reference configured")),
             analyzedAt = DateTimeOffset.UtcNow
         });
     }
@@ -2034,14 +2158,22 @@ public static class M2CoreEndpoints
             : await CancelOwnerTenderRound(round.Id, http, db, cancellationToken);
     }
 
-    private static Task<IResult> CancelSingleInvitationByProject(
+    private static async Task<IResult> CancelSingleInvitationByProject(
         string projectId,
         string tenderId,
         string invitationId,
         HttpContext http,
         BuildZyncDbContext db,
-        CancellationToken cancellationToken) =>
-        CancelSingleInvitation(tenderId, invitationId, http, db, cancellationToken);
+        CancellationToken cancellationToken)
+    {
+        var matchesProject = await db.Set<TenderInvitation>().AsNoTracking()
+            .AnyAsync(i => i.Id == invitationId && i.TenderRoundId == tenderId && i.ProjectId == projectId, cancellationToken);
+        if (!matchesProject)
+        {
+            return ProblemResult("not-found", http.TraceIdentifier);
+        }
+        return await CancelSingleInvitation(tenderId, invitationId, http, db, cancellationToken);
+    }
 
     private static async Task<IResult> ListTenderAddenda(
         string tenderId,

@@ -82,7 +82,8 @@ public static class M2ResponseMaps
             quotation.SubmittedByUserId,
             quotation.RowVersion.ToString(CultureInfo.InvariantCulture),
             M2Preconditions.StrongETag(quotation.RowVersion),
-            lines.Select(Line).ToArray());
+            lines.Select(Line).ToArray(),
+            quotation.PaymentTermsText);
 
     public static M2Mapped<BidsComparisonResponse> Comparison(OwnerComparisonOutcome outcome, string? tenderRoundId)
     {

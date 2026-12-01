@@ -293,6 +293,10 @@ public static class GoogleAuthEndpoints
             }
             else
             {
+                var normalizedCategory = string.Equals(decision.AccountCategory, AccountCategories.ProjectOwner, StringComparison.OrdinalIgnoreCase)
+                    || string.IsNullOrWhiteSpace(decision.AccountCategory)
+                    ? "OWNER"
+                    : decision.AccountCategory;
                 sessionPayload = new GoogleAuthSessionDto(
                     AccessToken: sessionResult.AccessToken,
                     RefreshToken: sessionResult.RawRefreshToken,
@@ -301,12 +305,12 @@ public static class GoogleAuthEndpoints
                     UserId: decision.UserId!,
                     Email: decision.Email ?? "",
                     FullName: decision.FullName ?? "",
-                    UserCategory: decision.AccountCategory ?? AccountCategories.ProjectOwner,
+                    UserCategory: normalizedCategory,
                     User: new GoogleAuthUserDto(
                         decision.UserId!,
                         decision.Email ?? "",
                         decision.FullName ?? "",
-                        decision.AccountCategory ?? AccountCategories.ProjectOwner));
+                        normalizedCategory));
             }
 
             NoStore(context.Response);

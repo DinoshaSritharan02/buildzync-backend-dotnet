@@ -460,7 +460,12 @@ public static partial class FileStorageEndpoints
         if (actor.Role is ActorRole.ContractorPm or ActorRole.SiteSupervisor)
         {
             var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == actor.UserId, ct);
-            var orgId = user?.OrganisationId;
+            var activeMemberOrgIds = await db.Set<OrganisationMembership>().AsNoTracking()
+                .Where(m => m.UserId == actor.UserId && m.Status == "Active" && m.RevokedAt == null)
+                .Select(m => m.OrgId)
+                .ToListAsync(ct);
+
+            var orgId = activeMemberOrgIds.FirstOrDefault() ?? user?.OrganisationId;
             if (string.IsNullOrWhiteSpace(orgId))
             {
                 orgId = await db.Organisations.AsNoTracking()
@@ -469,15 +474,49 @@ public static partial class FileStorageEndpoints
                     .FirstOrDefaultAsync(ct);
             }
 
-            var orgAuthorized = !string.IsNullOrWhiteSpace(orgId) && string.Equals(asset.OrgId, orgId, StringComparison.Ordinal);
-            if (!orgAuthorized && !string.IsNullOrWhiteSpace(asset.ProjectId) && !string.IsNullOrWhiteSpace(orgId))
-            {
-                orgAuthorized = await db.Projects.AsNoTracking()
-                    .AnyAsync(p => p.Id == asset.ProjectId && p.AwardedContractorOrgId == orgId, ct);
-            }
+            if (string.IsNullOrWhiteSpace(orgId)) return false;
 
-            if (!orgAuthorized) return false;
-            if (actor.Role == ActorRole.ContractorPm) return true;
+            var isOwnOrgAsset = string.Equals(asset.OrgId, orgId, StringComparison.Ordinal);
+            var isAwardedProject = !string.IsNullOrWhiteSpace(asset.ProjectId)
+                && await db.Projects.AsNoTracking()
+                    .AnyAsync(p => p.Id == asset.ProjectId && p.AwardedContractorOrgId == orgId, ct);
+
+            // Pre-award & post-award: allow ContractorPm to read tender attachments explicitly shared via unrevoked TenderInvitationDocument
+            var isSharedTenderDoc = actor.Role == ActorRole.ContractorPm
+                && await db.Set<BuildZync.Domain.Modules.Tender.TenderInvitationDocument>().AsNoTracking()
+                    .Where(d => d.RevokedAt == null)
+                    .Join(
+                        db.Set<BuildZync.Domain.Modules.Projects.ProjectAttachment>().AsNoTracking()
+                            .Where(a => a.FileAssetId == asset.Id),
+                        d => d.ProjectAttachmentId,
+                        a => a.Id,
+                        (d, _) => d.TenderInvitationId)
+                    .Join(
+                        db.Set<BuildZync.Domain.Modules.Tender.TenderInvitation>().AsNoTracking()
+                            .Where(i => i.OrgId == orgId && i.Status != "Cancelled" && i.Status != "Declined"),
+                        invId => invId,
+                        i => i.Id,
+                        (_, i) => i.Id)
+                    .AnyAsync(ct);
+
+            if (!isOwnOrgAsset && !isAwardedProject && !isSharedTenderDoc) return false;
+
+            if (actor.Role == ActorRole.ContractorPm)
+            {
+                if (isOwnOrgAsset || isSharedTenderDoc || string.Equals(asset.UploadedByUserId, actor.UserId, StringComparison.Ordinal))
+                {
+                    return true;
+                }
+
+                // For awarded projects, prevent reading unshared owner-private files (Workflow T06 §9)
+                if (string.Equals(asset.AccessClass, "ProjectPrivate", StringComparison.Ordinal))
+                {
+                    return await db.Set<DocumentRevision>().AsNoTracking()
+                        .AnyAsync(r => r.FileAssetId == asset.Id && r.ProjectId == asset.ProjectId, ct);
+                }
+
+                return true;
+            }
 
             if (asset.ObjectKey.StartsWith("vault/", StringComparison.OrdinalIgnoreCase)
                 || asset.ObjectKey.Contains("/vault/", StringComparison.OrdinalIgnoreCase))

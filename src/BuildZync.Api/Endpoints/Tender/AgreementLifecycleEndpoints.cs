@@ -676,7 +676,11 @@ public static class AgreementLifecycleEndpoints
         var durationMonths = quote?.ProposedDurationMonths ?? project?.RequestedHandoverMonths ?? 8;
         var amendmentAudits = await db.Set<BuildZync.Domain.Modules.Administration.AuditLogEvent>()
             .AsNoTracking()
-            .Where(a => a.EntityId == agreement.Id && (a.ActionType == "AgreementReturned" || a.ActionType == "OwnerAmendmentRequested"))
+            .Where(a => a.EntityId == agreement.Id && (
+                a.ActionType == "AgreementReturnedForAmendment" ||
+                a.ActionType == "AgreementOwnerAmendmentRequested" ||
+                a.ActionType == "AgreementReturned" ||
+                a.ActionType == "OwnerAmendmentRequested"))
             .OrderByDescending(a => a.OccurredAt)
             .Take(20)
             .ToListAsync(ct);
@@ -689,14 +693,14 @@ public static class AgreementLifecycleEndpoints
             new { milestoneNumber = 4, name = "Finishes & Handover", percentage = 15, amountLkr = Math.Round(contractSumLkr * 0.15m, 2), description = "Painting, fixtures & digital handover sign-off" }
         };
 
-        var isActive = outcome.ProjectActivated || agreement.ActivatedAt is not null || string.Equals(agreement.Status, "Activated", StringComparison.OrdinalIgnoreCase) || string.Equals(project?.Status, AgreementLifecyclePolicy.ActiveStatusLabel, StringComparison.OrdinalIgnoreCase);
+        var isActive = outcome.ProjectActivated || agreement.ActivatedAt is not null || string.Equals(agreement.Status, "Activated", StringComparison.OrdinalIgnoreCase) || string.Equals(agreement.Status, "ActiveConfirmed", StringComparison.OrdinalIgnoreCase) || string.Equals(project?.Status, AgreementLifecyclePolicy.ActiveStatusLabel, StringComparison.OrdinalIgnoreCase);
         var flutterStatus = isActive
             ? "active"
             : agreement.Status switch
             {
                 "ReturnedForAmendment" or "AmendmentRequested" => "amendmentRequested",
-                "OwnerSigned" or "PendingContractor" => "pendingContractor",
-                "ContractorSigned" or "PendingOwner" => "pendingOwner",
+                "OwnerConfirmed" or "OwnerSigned" or "PendingContractor" => "pendingContractor",
+                "ContractorConfirmed" or "ContractorSigned" or "PendingOwner" => "pendingOwner",
                 _ => "draft"
             };
 
