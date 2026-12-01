@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:18
+        image: pgvector/pgvector:pg18
         env:
           POSTGRES_DB: buildzync_ci_clean
           POSTGRES_USER: buildzync_ci
@@ -51,5 +51,5 @@ jobs:
       - name: Test
         run: dotnet test BuildZync.sln --no-build
 
-# This workflow uses only its ephemeral CI postgres:18 container (buildzync_ci_clean).
+# This workflow uses only its ephemeral CI pgvector/pgvector:pg18 container (buildzync_ci_clean).
 # It never connects to buildzync_dev, buildzync_migration_test, or buildzync_m0_fresh_test.
