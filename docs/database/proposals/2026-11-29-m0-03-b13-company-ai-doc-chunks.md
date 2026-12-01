@@ -2,9 +2,9 @@
 
 ```metadata
 request-id: PROP-B13-AI-DOC-CHUNKS-20261129
-status: PROPOSED
-approval: NOT APPROVED
-application: NOT APPLIED
+status: APPLIED
+approval: APPROVED (PO/Dev2 2026-12-01; vector(1536) verified via gemini-embedding-001)
+application: APPLIED (Migration 21: 20261130201221_AddB13CompanyAiDocChunks)
 proposer: Dev1 (coordination with Dev2 Active/Vault)
 reviewer: Dev1
 module: Advisory / CompanyAiVault

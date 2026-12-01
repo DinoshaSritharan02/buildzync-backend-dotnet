@@ -1,4 +1,4 @@
-﻿using BuildZync.Domain.Modules.Tender;
+using BuildZync.Domain.Modules.Tender;
 using BuildZync.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
@@ -18,7 +18,7 @@ public sealed class M3PersistenceDesignTests
     public void Agreement_rows_and_activation_outbox_match_approved_m3_schema()
     {
         var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
-            .UseNpgsql("Host=127.0.0.1;Port=9;Database=m3_schema_model_only;Username=model;Password=unused")
+            .UseNpgsql("Host=127.0.0.1;Port=9;Database=m3_schema_model_only;Username=model;Password=unused", npgsql => npgsql.UseVector())
             .Options;
         using var db = new BuildZyncDbContext(options);
         var model = db.GetService<IDesignTimeModel>().Model;

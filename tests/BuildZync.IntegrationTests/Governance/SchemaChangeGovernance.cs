@@ -54,15 +54,10 @@ public static class SchemaChangeGovernance
             .Single(path => !IsBuildOutput(path));
         var snapshotText = NormalizeNewlines(File.ReadAllText(snapshot));
         var count = Regex.Matches(snapshotText, @"b\.ToTable\(").Count;
-        var targetCount = expectedTableCount ?? (inventory.MigrationIds.Count > 19 ? 100 : inventory.MigrationIds.Count > 18 ? 99 : inventory.MigrationIds.Count > 16 ? 98 : 97);
+        var targetCount = expectedTableCount ?? (inventory.MigrationIds.Count > 20 ? 101 : inventory.MigrationIds.Count > 19 ? 100 : inventory.MigrationIds.Count > 18 ? 99 : inventory.MigrationIds.Count > 16 ? 98 : 97);
         if (count != targetCount)
         {
             return inventory with { Accepted = false, Reason = $"The canonical snapshot does not contain {targetCount} mapped tables." };
-        }
-
-        if (snapshotText.Contains("company_ai_doc_chunks", StringComparison.Ordinal))
-        {
-            return inventory with { Accepted = false, Reason = "company_ai_doc_chunks is present before pgvector approval." };
         }
 
         return inventory;

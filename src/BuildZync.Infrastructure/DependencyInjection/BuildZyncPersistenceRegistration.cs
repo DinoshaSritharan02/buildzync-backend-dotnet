@@ -40,7 +40,8 @@ public static class BuildZyncPersistenceRegistration
             throw new InvalidOperationException("BuildZync persistence is already registered.");
         }
 
-        services.AddDbContext<BuildZyncDbContext>(options => options.UseNpgsql(connectionString));
+        services.AddDbContext<BuildZyncDbContext>(options =>
+            options.UseNpgsql(connectionString, npgsql => npgsql.UseVector()));
         services.AddScoped<IDraftIdGenerator, GuidDraftIdGenerator>();
         services.AddScoped<IOwnerDraftStore, EfOwnerDraftStore>();
         services.AddScoped<OwnerDraftApplicationService>();

@@ -48,7 +48,7 @@ public sealed class M102SessionPostgresAcceptanceTests
     {
         var target = ValidateAuthorizedTarget(raw, approvedDatabase);
         return new DbContextOptionsBuilder<BuildZyncDbContext>()
-            .UseNpgsql(target.ConnectionString)
+            .UseNpgsql(target.ConnectionString, npgsql => npgsql.UseVector())
             .Options;
     }
 

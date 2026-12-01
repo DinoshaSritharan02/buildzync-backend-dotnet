@@ -18,7 +18,7 @@ public sealed class M5SchemaGovernanceTests
     public void Current_field_event_model_is_mapped_and_still_missing_same_project_constraints()
     {
         var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
-            .UseNpgsql("Host=127.0.0.1;Port=9;Database=m5_schema_model_only;Username=model;Password=unused")
+            .UseNpgsql("Host=127.0.0.1;Port=9;Database=m5_schema_model_only;Username=model;Password=unused", npgsql => npgsql.UseVector())
             .Options;
         using var db = new BuildZyncDbContext(options);
         var model = db.GetService<IDesignTimeModel>().Model;

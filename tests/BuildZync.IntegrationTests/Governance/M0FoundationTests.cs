@@ -65,7 +65,7 @@ public class M0FoundationTests
         var manifest = JsonSerializer.Deserialize<ModelManifest>(
             File.ReadAllText(Path.Combine(FindRepositoryRoot(), "docs", "database", "v32-model-manifest.json")),
             new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase })!;
-        var options = new DbContextOptionsBuilder<BuildZyncDbContext>().UseNpgsql(ModelOnlyConnectionString).Options;
+        var options = new DbContextOptionsBuilder<BuildZyncDbContext>().UseNpgsql(ModelOnlyConnectionString, npgsql => npgsql.UseVector()).Options;
         using var db = new BuildZyncDbContext(options);
         var entityTypes = db.GetService<IDesignTimeModel>().Model.GetEntityTypes().ToArray();
         var byTable = entityTypes.ToDictionary(entityType => entityType.GetTableName()!, StringComparer.Ordinal);
@@ -80,14 +80,15 @@ public class M0FoundationTests
         Assert.Contains("oidc_login_attempts", byTable.Keys);
         Assert.Contains("project_activation_outbox", byTable.Keys);
         Assert.Contains("media_upload_intents", byTable.Keys);
-        Assert.Equal(100, entityTypes.Length);
+        Assert.Contains("company_ai_doc_chunks", byTable.Keys);
+        Assert.Equal(101, entityTypes.Length);
         Assert.Equal("company_ai_doc_chunks", Assert.Single(manifest.Blocked).Table);
         Assert.Equal(0, entityTypes.SelectMany(entityType => entityType.GetProperties()).Count(property => property.IsShadowProperty()));
-        Assert.Equal(manifest.ForeignKeys.Count + 11, foreignKeys.Length);
-        Assert.Equal(2, foreignKeys.Count(foreignKey => foreignKey.DeleteBehavior == DeleteBehavior.Cascade));
-        Assert.Equal(foreignKeys.Length - 2, foreignKeys.Count(foreignKey => foreignKey.DeleteBehavior == DeleteBehavior.NoAction));
+        Assert.Equal(manifest.ForeignKeys.Count + 14, foreignKeys.Length);
+        Assert.Equal(3, foreignKeys.Count(foreignKey => foreignKey.DeleteBehavior == DeleteBehavior.Cascade));
+        Assert.Equal(foreignKeys.Length - 3, foreignKeys.Count(foreignKey => foreignKey.DeleteBehavior == DeleteBehavior.NoAction));
         Assert.DoesNotContain(foreignKeys, foreignKey => foreignKey.DeleteBehavior is DeleteBehavior.Cascade or DeleteBehavior.ClientCascade
-            && foreignKey.DeclaringEntityType.GetTableName() is not ("organisation_portfolio_items" or "quotation_line_items"));
+            && foreignKey.DeclaringEntityType.GetTableName() is not ("organisation_portfolio_items" or "quotation_line_items" or "company_ai_doc_chunks"));
 
         foreach (var expected in manifest.ForeignKeys)
         {
@@ -167,7 +168,7 @@ public class M0FoundationTests
     [Fact]
     public void Ai_registry_indexes_follow_the_dictionary_and_the_snapshot()
     {
-        var options = new DbContextOptionsBuilder<BuildZyncDbContext>().UseNpgsql(ModelOnlyConnectionString).Options;
+        var options = new DbContextOptionsBuilder<BuildZyncDbContext>().UseNpgsql(ModelOnlyConnectionString, npgsql => npgsql.UseVector()).Options;
         using var db = new BuildZyncDbContext(options);
         var model = db.GetService<IDesignTimeModel>().Model;
         var featureIndexes = model.GetEntityTypes().Single(entity => entity.GetTableName() == "ai_feature_configs").GetIndexes().Where(index => index.IsUnique).ToArray();
@@ -180,7 +181,7 @@ public class M0FoundationTests
         Assert.Contains(versionIndexes, index => Columns(index).SequenceEqual(["org_id", "model_key", "model_version"]) && index.GetFilter() is null);
         Assert.Contains(versionIndexes, index => Columns(index).SequenceEqual(["model_key", "model_version"]) && index.GetFilter() == "org_id IS NULL");
         var snapshotText = File.ReadAllText(Path.Combine(FindRepositoryRoot(), "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "BuildZyncDbContextModelSnapshot.cs"));
-        Assert.Equal(100, Regex.Matches(snapshotText, @"b\.ToTable\(").Count);
+        Assert.Equal(101, Regex.Matches(snapshotText, @"b\.ToTable\(").Count);
         Assert.Contains("b.HasIndex(\"OrgId\", \"FeatureCode\")", snapshotText, StringComparison.Ordinal);
         Assert.Contains("b.HasIndex(\"FeatureCode\")", snapshotText, StringComparison.Ordinal);
         Assert.Contains(".HasFilter(\"org_id IS NULL\")", snapshotText, StringComparison.Ordinal);
@@ -301,7 +302,7 @@ public class M0FoundationTests
         Assert.Equal(5, Regex.Matches(projectAccessDown, "DropTable").Count);
         var snapshotPath = Path.Combine(repositoryRoot, "src", "BuildZync.Infrastructure", "Persistence", "Migrations", "BuildZyncDbContextModelSnapshot.cs");
         var snapshot = File.ReadAllText(snapshotPath);
-        Assert.Equal(100, Regex.Matches(snapshot, @"b\.ToTable\(").Count);
+        Assert.Equal(101, Regex.Matches(snapshot, @"b\.ToTable\(").Count);
         Assert.Contains("oidc_login_attempts", snapshot, StringComparison.Ordinal);
         Assert.Contains("media_upload_intents", snapshot, StringComparison.Ordinal);
         Assert.Contains("organisation_portfolio_items", snapshot, StringComparison.Ordinal);
@@ -333,12 +334,13 @@ public class M0FoundationTests
         Assert.Contains("verification_requests", snapshot, StringComparison.Ordinal);
         Assert.Contains("ai_feature_configs", snapshot, StringComparison.Ordinal);
         Assert.Contains("ai_model_versions", snapshot, StringComparison.Ordinal);
-        Assert.DoesNotContain("company_ai_doc_chunks", snapshot, StringComparison.Ordinal);
+        Assert.Contains("company_ai_doc_chunks", snapshot, StringComparison.Ordinal);
         var expectedHash = Regex.Matches(snapshot, @"b\.ToTable\(").Count switch
         {
             98 => "ABE75D24D7BCDD888F00B1262BEA1D42C77FF244EFF8D148ED6EBD5E3761AE14",
             99 => "7A858A5B8429CCF28038D03DED6E4C71312F28AE4D8371D6B209BBD68AF18D1C",
             100 => "428E80310679B03440A30980EE47E74E2ACACD1022675A5C2C51785DD60252CF",
+            101 => "6AC97EC9C058FBF3F23E4DD4983ACB1EC5815C09401A23E492EBC8F6D056789A",
             _ => "66F63E19569AAB3A1972864F47154BBD5B664BFA82F0FD84DB5E6A9E486B2FA8"
         };
         Assert.Equal(expectedHash, HashFile(snapshotPath));
