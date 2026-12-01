@@ -207,7 +207,8 @@ public sealed record QuotationDetail(
     string SubmittedByUserId,
     string RowVersion,
     string ETag,
-    IReadOnlyList<QuotationLineDetail> Lines);
+    IReadOnlyList<QuotationLineDetail> Lines,
+    string? PaymentTermsText = null);
 
 public sealed record ComparedBidDetail(
     string InvitationId,

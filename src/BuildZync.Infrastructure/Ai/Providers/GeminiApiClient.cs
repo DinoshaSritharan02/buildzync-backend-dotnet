@@ -13,7 +13,7 @@ public class GeminiOptions
 
     public string ApiKey { get; set; } = string.Empty;
 
-    public string Model { get; set; } = "gemini-1.5-flash";
+    public string Model { get; set; } = "gemini-3.5-flash-lite";
 
     public string Endpoint { get; set; } = "https://generativelanguage.googleapis.com/v1beta";
 
@@ -36,6 +36,10 @@ public class GeminiApiClient : IGeminiApiClient
         _httpClient = httpClient;
         _options = options.Value;
         _logger = logger;
+        if (_options.TimeoutSeconds > 0)
+        {
+            _httpClient.Timeout = TimeSpan.FromSeconds(_options.TimeoutSeconds);
+        }
     }
 
     public bool IsConfigured => !string.IsNullOrWhiteSpace(_options.ApiKey) && _options.Enabled;
@@ -57,7 +61,7 @@ public class GeminiApiClient : IGeminiApiClient
 
         try
         {
-            var url = $"{_options.Endpoint.TrimEnd('/')}/models/{_options.Model}:generateContent?key={_options.ApiKey}";
+            var url = $"{_options.Endpoint.TrimEnd('/')}/models/{_options.Model}:generateContent";
 
             var parts = new List<object>();
 
@@ -112,7 +116,12 @@ public class GeminiApiClient : IGeminiApiClient
                 };
             }
 
-            using var response = await _httpClient.PostAsJsonAsync(url, payload, cancellationToken);
+            using var request = new HttpRequestMessage(HttpMethod.Post, url)
+            {
+                Content = JsonContent.Create(payload)
+            };
+            request.Headers.Add("x-goog-api-key", _options.ApiKey);
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
             if (!response.IsSuccessStatusCode)
             {
                 var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);

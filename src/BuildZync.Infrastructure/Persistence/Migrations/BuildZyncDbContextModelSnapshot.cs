@@ -5,6 +5,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Storage.ValueConversion;
 using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
+using Pgvector;
 
 #nullable disable
 
@@ -20,6 +21,7 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                 .HasAnnotation("ProductVersion", "10.0.4")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
+            NpgsqlModelBuilderExtensions.HasPostgresExtension(modelBuilder, "vector");
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
 
             modelBuilder.Entity("BuildZync.Domain.Modules.AdminGovernance.AccountRestrictionRecord", b =>
@@ -1208,6 +1210,82 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                     b.ToTable("audit_log_events", (string)null);
                 });
 
+            modelBuilder.Entity("BuildZync.Domain.Modules.Administration.CompanyAiDocChunk", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("id");
+
+                    b.Property<int>("ChunkIndex")
+                        .HasColumnType("integer")
+                        .HasColumnName("chunk_index");
+
+                    b.Property<string>("ChunkText")
+                        .IsRequired()
+                        .HasColumnType("text")
+                        .HasColumnName("chunk_text");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("DocId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("doc_id");
+
+                    b.Property<Vector>("Embedding")
+                        .IsRequired()
+                        .HasColumnType("vector(1536)")
+                        .HasColumnName("embedding");
+
+                    b.Property<string>("EmbeddingModel")
+                        .IsRequired()
+                        .HasMaxLength(100)
+                        .HasColumnType("character varying(100)")
+                        .HasColumnName("embedding_model");
+
+                    b.Property<string>("MetadataJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValue("{}")
+                        .HasColumnName("metadata");
+
+                    b.Property<string>("OrgId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("org_id");
+
+                    b.Property<int>("TokenCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("token_count");
+
+                    b.Property<string>("VaultId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("vault_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DocId");
+
+                    b.HasIndex("Embedding");
+
+                    NpgsqlIndexBuilderExtensions.HasMethod(b.HasIndex("Embedding"), "hnsw");
+                    NpgsqlIndexBuilderExtensions.HasOperators(b.HasIndex("Embedding"), new[] { "vector_cosine_ops" });
+
+                    b.HasIndex("VaultId");
+
+                    b.HasIndex("OrgId", "DocId");
+
+                    b.ToTable("company_ai_doc_chunks", (string)null);
+                });
+
             modelBuilder.Entity("BuildZync.Domain.Modules.Administration.CompanyAiKnowledgeDoc", b =>
                 {
                     b.Property<string>("Id")
@@ -1435,12 +1513,15 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("OrgId");
 
-                    b.HasIndex("ProjectId");
-
                     b.HasIndex("UploadedByUserId");
+
+                    b.HasIndex("ProjectId", "Id")
+                        .IsUnique();
 
                     b.ToTable("file_assets", null, t =>
                         {
+                            t.HasCheckConstraint("ck_file_assets_object_key_safe", "object_key NOT LIKE 'http%' AND object_key NOT LIKE 'intent://%'");
+
                             t.HasCheckConstraint("ck_file_assets_size_bytes", "size_bytes >= 0");
                         });
                 });
@@ -1496,6 +1577,86 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                     b.HasIndex("Status", "QueuedAt");
 
                     b.ToTable("file_deletion_jobs", (string)null);
+                });
+
+            modelBuilder.Entity("BuildZync.Domain.Modules.Administration.MediaUploadIntent", b =>
+                {
+                    b.Property<string>("Id")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("id");
+
+                    b.Property<int>("AttemptCount")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("attempt_count");
+
+                    b.Property<string>("CompletedFileAssetId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("completed_file_asset_id");
+
+                    b.Property<DateTimeOffset>("CreatedAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("IntendedMimeType")
+                        .IsRequired()
+                        .HasMaxLength(120)
+                        .HasColumnType("character varying(120)")
+                        .HasColumnName("intended_mime_type");
+
+                    b.Property<long>("IntendedSizeBytes")
+                        .HasColumnType("bigint")
+                        .HasColumnName("intended_size_bytes");
+
+                    b.Property<string>("OrgId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("org_id");
+
+                    b.Property<string>("ProjectId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("project_id");
+
+                    b.Property<string>("Status")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasColumnName("status");
+
+                    b.Property<string>("TaskId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("task_id");
+
+                    b.Property<string>("UploadedByUserId")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("uploaded_by_user_id");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CompletedFileAssetId");
+
+                    b.HasIndex("OrgId");
+
+                    b.HasIndex("ProjectId");
+
+                    b.HasIndex("TaskId");
+
+                    b.HasIndex("UploadedByUserId");
+
+                    b.ToTable("media_upload_intents", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_media_upload_intents_attempt_count", "attempt_count >= 1");
+
+                            t.HasCheckConstraint("ck_media_upload_intents_intended_size_bytes", "intended_size_bytes > 0 AND intended_size_bytes <= 15728640");
+                        });
                 });
 
             modelBuilder.Entity("BuildZync.Domain.Modules.Administration.Notification", b =>
@@ -2694,15 +2855,19 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
-                    b.HasIndex("ClaimId");
-
                     b.HasIndex("ProjectId");
 
                     b.HasIndex("SlipFileAssetId");
 
                     b.HasIndex("VerifiedByPmUserId");
 
-                    b.ToTable("external_payment_records", (string)null);
+                    b.HasIndex("ClaimId", "PaymentRef")
+                        .IsUnique();
+
+                    b.ToTable("external_payment_records", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_external_payment_records_amount_paid_minor_units", "amount_paid_minor_units > 0");
+                        });
                 });
 
             modelBuilder.Entity("BuildZync.Domain.Modules.Commercial.HandoverEvent", b =>
@@ -2942,7 +3107,10 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("ProjectId");
 
-                    b.ToTable("milestone_claims", (string)null);
+                    b.ToTable("milestone_claims", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_milestone_claims_total_claimed_minor_units", "total_claimed_minor_units >= 0");
+                        });
                 });
 
             modelBuilder.Entity("BuildZync.Domain.Modules.Commercial.OwnerDecisionItem", b =>
@@ -3078,6 +3246,9 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                     b.HasIndex("ClaimId");
 
                     b.HasIndex("PaymentEventId");
+
+                    b.HasIndex("PaymentEventId", "ClaimId")
+                        .IsUnique();
 
                     b.ToTable("payment_allocations", null, t =>
                         {
@@ -3813,8 +3984,6 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("MilestoneId");
 
-                    b.HasIndex("ProjectId");
-
                     b.HasIndex("PublishedByPmUserId");
 
                     b.HasIndex("RectificationSubtaskId");
@@ -4129,13 +4298,13 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("FileAssetId");
 
-                    b.HasIndex("ProjectId");
-
                     b.HasIndex("PublishedByPmUserId");
 
                     b.HasIndex("SubmittedByUserId");
 
                     b.HasIndex("TaskId");
+
+                    b.HasIndex("ProjectId", "TaskId");
 
                     b.ToTable("task_evidence", (string)null);
                 });
@@ -5836,7 +6005,9 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("MaterialRequestId");
 
-                    b.HasIndex("PurchaseOrderId");
+                    b.HasIndex("PurchaseOrderId", "ItemCode")
+                        .IsUnique()
+                        .HasFilter("item_code IS NOT NULL");
 
                     b.ToTable("purchase_order_lines", null, t =>
                         {
@@ -7256,7 +7427,8 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("ProjectAttachmentId");
 
-                    b.HasIndex("TenderInvitationId");
+                    b.HasIndex("TenderInvitationId", "ProjectAttachmentId")
+                        .IsUnique();
 
                     b.ToTable("tender_invitation_documents", (string)null);
                 });
@@ -8179,6 +8351,27 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .OnDelete(DeleteBehavior.NoAction);
                 });
 
+            modelBuilder.Entity("BuildZync.Domain.Modules.Administration.CompanyAiDocChunk", b =>
+                {
+                    b.HasOne("BuildZync.Domain.Modules.Administration.CompanyAiKnowledgeDoc", null)
+                        .WithMany()
+                        .HasForeignKey("DocId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.HasOne("BuildZync.Domain.Modules.Organisations.Organisation", null)
+                        .WithMany()
+                        .HasForeignKey("OrgId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.HasOne("BuildZync.Domain.Modules.Administration.CompanyAiVault", null)
+                        .WithMany()
+                        .HasForeignKey("VaultId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
             modelBuilder.Entity("BuildZync.Domain.Modules.Administration.CompanyAiKnowledgeDoc", b =>
                 {
                     b.HasOne("BuildZync.Domain.Modules.Administration.FileAsset", null)
@@ -8238,6 +8431,36 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                     b.HasOne("BuildZync.Domain.Modules.Administration.FileAsset", null)
                         .WithMany()
                         .HasForeignKey("FileAssetId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+                });
+
+            modelBuilder.Entity("BuildZync.Domain.Modules.Administration.MediaUploadIntent", b =>
+                {
+                    b.HasOne("BuildZync.Domain.Modules.Administration.FileAsset", null)
+                        .WithMany()
+                        .HasForeignKey("CompletedFileAssetId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
+                    b.HasOne("BuildZync.Domain.Modules.Organisations.Organisation", null)
+                        .WithMany()
+                        .HasForeignKey("OrgId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
+                    b.HasOne("BuildZync.Domain.Modules.Projects.Project", null)
+                        .WithMany()
+                        .HasForeignKey("ProjectId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.HasOne("BuildZync.Domain.Modules.Execution.ProjectTask", null)
+                        .WithMany()
+                        .HasForeignKey("TaskId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
+                    b.HasOne("BuildZync.Domain.Modules.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("UploadedByUserId")
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
                 });
@@ -8947,6 +9170,13 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                     b.HasOne("BuildZync.Domain.Modules.Execution.ProjectTask", null)
                         .WithMany()
                         .HasForeignKey("TaskId")
+                        .OnDelete(DeleteBehavior.NoAction)
+                        .IsRequired();
+
+                    b.HasOne("BuildZync.Domain.Modules.Execution.ProjectTask", null)
+                        .WithMany()
+                        .HasForeignKey("ProjectId", "TaskId")
+                        .HasPrincipalKey("ProjectId", "Id")
                         .OnDelete(DeleteBehavior.NoAction)
                         .IsRequired();
                 });

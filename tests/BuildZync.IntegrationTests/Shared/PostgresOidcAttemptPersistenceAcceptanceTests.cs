@@ -201,7 +201,7 @@ public sealed class PostgresOidcAttemptPersistenceAcceptanceTests
         var builder = ValidateAndAuthorizeEnvironment();
 
         var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
-            .UseNpgsql(builder.ConnectionString)
+            .UseNpgsql(builder.ConnectionString, npgsql => npgsql.UseVector())
             .Options;
 
         var now = DateTimeOffset.UtcNow;
@@ -280,7 +280,7 @@ public sealed class PostgresOidcAttemptPersistenceAcceptanceTests
         var builder = ValidateAndAuthorizeEnvironment();
 
         var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
-            .UseNpgsql(builder.ConnectionString)
+            .UseNpgsql(builder.ConnectionString, npgsql => npgsql.UseVector())
             .Options;
 
         var now = DateTimeOffset.UtcNow;
@@ -404,7 +404,7 @@ public sealed class PostgresOidcAttemptPersistenceAcceptanceTests
         var builder = ValidateAndAuthorizeEnvironment();
 
         var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
-            .UseNpgsql(builder.ConnectionString)
+            .UseNpgsql(builder.ConnectionString, npgsql => npgsql.UseVector())
             .Options;
 
         var now = DateTimeOffset.UtcNow;
@@ -490,7 +490,7 @@ public sealed class PostgresOidcAttemptPersistenceAcceptanceTests
         var builder = ValidateAndAuthorizeEnvironment();
 
         var options = new DbContextOptionsBuilder<BuildZyncDbContext>()
-            .UseNpgsql(builder.ConnectionString)
+            .UseNpgsql(builder.ConnectionString, npgsql => npgsql.UseVector())
             .Options;
 
         var now = DateTimeOffset.UtcNow;

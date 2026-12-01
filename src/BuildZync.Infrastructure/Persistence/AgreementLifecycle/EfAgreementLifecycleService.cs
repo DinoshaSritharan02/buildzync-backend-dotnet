@@ -717,10 +717,46 @@ public sealed class EfAgreementLifecycleService(
             project.CurrentPhase = AgreementLifecyclePolicy.ActiveStatusLabel;
             project.AwardedContractorOrgId = agreement.OrgId;
             project.ApprovedContractMinorUnits = agreement.AgreedContractSumMinorUnits;
+            if (quotation is not null)
+            {
+                project.StartDate ??= agreement.AgreedStartDate ?? quotation.ProposedStartDate;
+                project.ExpectedCompletionDate ??= quotation.EstimatedCompletionDate;
+            }
             project.UpdatedAt = now;
             project.RowVersion += 1;
 
             agreement.ActivatedAt = now;
+
+            // Transition winning invitation & tender round to Awarded, and close rival open invitations
+            if (quotation is not null)
+            {
+                var winningInvitation = await db.Set<TenderInvitation>()
+                    .FirstOrDefaultAsync(i => i.Id == quotation.TenderInvitationId, cancellationToken);
+                if (winningInvitation is not null)
+                {
+                    winningInvitation.Status = "Awarded";
+                    winningInvitation.SubmittedQuotationId = quotation.Id;
+                    winningInvitation.UpdatedAt = now;
+
+                    var tenderRound = await db.Set<TenderRound>()
+                        .FirstOrDefaultAsync(r => r.Id == winningInvitation.TenderRoundId, cancellationToken);
+                    if (tenderRound is not null && !string.Equals(tenderRound.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
+                    {
+                        tenderRound.Status = "Awarded";
+                    }
+
+                    var rivalInvitations = await db.Set<TenderInvitation>()
+                        .Where(i => i.TenderRoundId == winningInvitation.TenderRoundId
+                                 && i.Id != winningInvitation.Id
+                                 && (i.Status == "Invited" || i.Status == "Accepted" || i.Status == "QuoteSubmitted"))
+                        .ToListAsync(cancellationToken);
+                    foreach (var rival in rivalInvitations)
+                    {
+                        rival.Status = "NotSelected";
+                        rival.UpdatedAt = now;
+                    }
+                }
+            }
 
             db.Set<ProjectStatusHistory>().Add(new ProjectStatusHistory
             {

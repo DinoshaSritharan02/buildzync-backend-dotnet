@@ -2,9 +2,9 @@
 
 ```metadata
 request-id: PROP-M6-21-FINANCE-CONSTRAINTS-20261129
-status: PROPOSED
-approval: NOT APPROVED
-application: NOT APPLIED
+status: APPLIED
+approval: APPROVED (DEC-M6-21-POLICY-2026-11-30)
+application: APPLIED (Migration 20261130083011_AddM5MediaUploadIntentsM6FinanceAndUniqueConstraints)
 proposer: Dev1 (in coordination with Dev2 Commercial/Finance)
 reviewer: Dev1
 module: Procurement / Finance

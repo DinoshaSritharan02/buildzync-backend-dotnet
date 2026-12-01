@@ -20,6 +20,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 
@@ -70,6 +71,8 @@ public sealed class GoogleOidcSessionIntegrationTests : IDisposable
             builder.UseSetting("BuildZync:GoogleOidc:UseInMemoryAttemptStore", "true");
             builder.UseSetting("BuildZync:Session:SameSite", "Lax");
             builder.UseSetting("BuildZync:Session:AllowedOrigins:0", "https://contractor.example.test");
+            builder.UseEnvironment("Development");
+            builder.ConfigureLogging(logging => logging.ClearProviders());
 
             builder.ConfigureTestServices(services =>
             {
@@ -201,7 +204,7 @@ public sealed class GoogleOidcSessionIntegrationTests : IDisposable
         Assert.Equal("Bearer", tokenType);
         Assert.Equal(owner.Id, userId);
         Assert.Equal(owner.Email, email);
-        Assert.Equal(AccountCategories.ProjectOwner, userCategory);
+        Assert.Equal(GoogleWireCategories.Owner, userCategory);
 
         // 4. Validate JWT Claims and Signature
         var handler = new JsonWebTokenHandler();

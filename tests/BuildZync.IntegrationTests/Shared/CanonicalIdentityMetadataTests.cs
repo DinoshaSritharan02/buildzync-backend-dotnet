@@ -1,4 +1,4 @@
-﻿using BuildZync.Infrastructure.Persistence;
+using BuildZync.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -14,7 +14,7 @@ public class CanonicalIdentityMetadataTests
     [Fact]
     public void Identity_project_and_money_metadata_matches_the_reviewed_model_without_opening_a_database()
     {
-        var options = new DbContextOptionsBuilder<BuildZyncDbContext>().UseNpgsql(ModelOnlyConnectionString).Options;
+        var options = new DbContextOptionsBuilder<BuildZyncDbContext>().UseNpgsql(ModelOnlyConnectionString, npgsql => npgsql.UseVector()).Options;
         using var db = new BuildZyncDbContext(options);
         var model = db.GetService<IDesignTimeModel>().Model;
 

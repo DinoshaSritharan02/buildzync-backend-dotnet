@@ -118,7 +118,7 @@ public static class ContractorOperationsEndpoints
         }
 
         var projects = await db.Projects.AsNoTracking()
-            .Where(p => p.AwardedContractorOrgId == orgId && (p.Status == "ACTIVE" || p.Status == "HANDOVER" || p.Status == "COMPLETED"))
+            .Where(p => p.AwardedContractorOrgId == orgId && (p.Status.ToUpper() == "ACTIVE" || p.Status.ToUpper() == "HANDOVER" || p.Status.ToUpper() == "COMPLETED"))
             .OrderByDescending(p => p.UpdatedAt)
             .ToListAsync(ct);
 
@@ -137,7 +137,12 @@ public static class ContractorOperationsEndpoints
         var openTendersCount = await db.Set<TenderInvitation>().AsNoTracking()
             .CountAsync(i => i.OrgId == orgId && (i.Status == "Invited" || i.Status == "Accepted"), ct);
         var pendingAgreementsCount = await db.Set<Agreement>().AsNoTracking()
-            .CountAsync(a => a.OrgId == orgId && a.Status != "Activated", ct);
+            .CountAsync(a => a.OrgId == orgId
+                && a.ActivatedAt == null
+                && a.Status != "Activated"
+                && a.Status != "ActiveConfirmed"
+                && a.Status != "Superseded"
+                && a.Status != "Cancelled", ct);
         var activeStaffCount = await db.Set<StaffAssignment>().AsNoTracking()
             .CountAsync(sa => sa.OrgId == orgId && sa.IsActive, ct);
         var openIssuesCount = tasks.Count(t => t.OwnerIssueStatus == "Flagged");
@@ -145,15 +150,16 @@ public static class ContractorOperationsEndpoints
         var projectDtos = projects.Select(p =>
         {
             var pTasks = tasks.Where(t => t.ProjectId == p.Id).ToList();
-            var reported = pTasks.Count > 0 ? (int)Math.Round(pTasks.Average(t => t.CompletionPct)) : (p.Status == "COMPLETED" ? 100 : 25);
-            var accepted = pTasks.Count > 0 ? (int)Math.Round(pTasks.Where(t => t.OwnerAccepted).Sum(t => 100.0) / pTasks.Count) : (p.Status == "COMPLETED" ? 100 : 15);
+            var isCompleted = string.Equals(p.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase);
+            var reported = pTasks.Count > 0 ? (int)Math.Round(pTasks.Average(t => t.CompletionPct)) : (isCompleted ? 100 : 0);
+            var accepted = pTasks.Count > 0 ? (int)Math.Round(pTasks.Where(t => t.OwnerAccepted).Sum(t => 100.0) / pTasks.Count) : (isCompleted ? 100 : 0);
             return new
             {
                 id = p.Id,
                 title = p.Title,
                 district = p.District,
                 originType = p.OriginType == "ContractorOriginated" ? "ContractorOriginated" : "OwnerProject",
-                status = p.Status == "COMPLETED" ? "Completed" : "Active",
+                status = isCompleted ? "Completed" : "Active",
                 reportedProgress = reported,
                 acceptedProgress = accepted,
                 contractAmount = $"LKR {p.ApprovedContractMinorUnits / 100_000_000.0:0.00}M",
@@ -204,7 +210,11 @@ public static class ContractorOperationsEndpoints
         {
             User? owner = p.OwnerUserId is not null && owners.TryGetValue(p.OwnerUserId, out var o) ? o : null;
             var pTasks = tasks.Where(t => t.ProjectId == p.Id).ToList();
-            var progress = pTasks.Count > 0 ? (int)Math.Round(pTasks.Average(t => t.CompletionPct)) : (p.Status == "COMPLETED" ? 100 : 10);
+            var isCompleted = string.Equals(p.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase);
+            var progress = pTasks.Count > 0 ? (int)Math.Round(pTasks.Average(t => t.CompletionPct)) : (isCompleted ? 100 : 0);
+            var normalizedStatus = string.Equals(p.Status, "AGREEMENT_PENDING", StringComparison.OrdinalIgnoreCase)
+                ? "AGREEMENT"
+                : p.Status.ToUpperInvariant();
             return new
             {
                 id = p.Id,
@@ -213,7 +223,7 @@ public static class ContractorOperationsEndpoints
                 clientContactEmail = owner?.Email ?? string.Empty,
                 district = p.District,
                 location = p.Location,
-                status = p.Status == "AGREEMENT_PENDING" ? "AGREEMENT" : p.Status,
+                status = normalizedStatus,
                 contractValueMinorUnits = p.ApprovedContractMinorUnits.ToString(),
                 currency = "LKR",
                 startDate = (p.StartDate ?? DateOnly.FromDateTime(p.CreatedAt.UtcDateTime)).ToString("yyyy-MM-dd"),
@@ -1595,7 +1605,7 @@ public static class ContractorOperationsEndpoints
                         district = pr.District,
                         privateSiteAddress = pr.Location,
                         sizeDescription = $"{pr.RequestedHandoverMonths} Months",
-                        status = pr.Status == "COMPLETED" ? "Completed" : "Active",
+                        status = string.Equals(pr.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase) ? "Completed" : "Active",
                         reportedProgressPercent = rep,
                         acceptedProgressPercent = acc,
                         originalContractLkr = (pr.BaselineBudgetMinorUnits ?? pr.ApprovedContractMinorUnits) / 100,
@@ -1604,8 +1614,12 @@ public static class ContractorOperationsEndpoints
                         coverImageUrl = "/assets/images/Project 4tos/2058710d-574f-48eb-b61c-d06277e5a9fe.webp"
                     };
                 }).ToArray(),
-                ActiveCount: ownerProjects.Count(p => p.Status == "ACTIVE" || p.Status == "AGREEMENT_PENDING"),
-                CompletedCount: ownerProjects.Count(p => p.Status == "COMPLETED" || p.Status == "HANDOVER"),
+                ActiveCount: ownerProjects.Count(p =>
+                    string.Equals(p.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(p.Status, "AGREEMENT_PENDING", StringComparison.OrdinalIgnoreCase)),
+                CompletedCount: ownerProjects.Count(p =>
+                    string.Equals(p.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase) ||
+                    string.Equals(p.Status, "HANDOVER", StringComparison.OrdinalIgnoreCase)),
                 TotalContractLkr: ownerProjects.Sum(p => p.ApprovedContractMinorUnits) / 100,
                 AcknowledgedPaidLkr: paidMinor / 100,
                 PendingPaymentLkr: Math.Max(0, claimedMinor - paidMinor) / 100,

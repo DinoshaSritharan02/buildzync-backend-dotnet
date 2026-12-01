@@ -90,9 +90,13 @@ public static class GoogleOidcServiceRegistration
                 return new IdentityModelGoogleIdTokenAuthenticator(opt.AllowedIssuers, opt.SigningKeys);
             }
 
-            if (environment.IsDevelopment() &&
-                string.Equals(
-                    configuration["BuildZync:LocalDev:EnableLiveGoogleOidc"],
+            if ((environment.IsDevelopment() &&
+                    string.Equals(
+                        configuration["BuildZync:LocalDev:EnableLiveGoogleOidc"],
+                        "true",
+                        StringComparison.OrdinalIgnoreCase))
+                || string.Equals(
+                    configuration["BuildZync:GoogleOidc:EnableLiveProvider"],
                     "true",
                     StringComparison.OrdinalIgnoreCase))
             {

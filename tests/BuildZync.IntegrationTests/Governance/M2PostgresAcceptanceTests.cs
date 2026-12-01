@@ -779,7 +779,7 @@ internal sealed class M2PostgresSession : IAsyncDisposable
     }
 
     private static BuildZyncDbContext Create(string connectionString) =>
-        new(new DbContextOptionsBuilder<BuildZyncDbContext>().UseNpgsql(connectionString).Options);
+        new(new DbContextOptionsBuilder<BuildZyncDbContext>().UseNpgsql(connectionString, npgsql => npgsql.UseVector()).Options);
 }
 
 /// <summary>

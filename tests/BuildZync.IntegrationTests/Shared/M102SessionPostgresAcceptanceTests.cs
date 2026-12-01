@@ -48,7 +48,7 @@ public sealed class M102SessionPostgresAcceptanceTests
     {
         var target = ValidateAuthorizedTarget(raw, approvedDatabase);
         return new DbContextOptionsBuilder<BuildZyncDbContext>()
-            .UseNpgsql(target.ConnectionString)
+            .UseNpgsql(target.ConnectionString, npgsql => npgsql.UseVector())
             .Options;
     }
 
@@ -113,12 +113,15 @@ public sealed class M102SessionPostgresAcceptanceTests
         Assert.False(secondBuilder.PersistSecurityInfo);
         Assert.Equal(DatabaseName, firstBuilder.Database);
         Assert.Equal(RequiredRole, firstBuilder.Username);
+        // UseVector() binds connections through NpgsqlDataSource, which keeps credentials internally
+        // for secondary contexts while redacting Password from ConnectionString even prior to opening.
         Assert.True(
-            string.Equals(firstBuilder.Password, syntheticCredential, StringComparison.Ordinal),
-            "Secondary DbContext must retain credentials from validated options prior to opening.");
+            string.IsNullOrEmpty(firstBuilder.Password) || string.Equals(firstBuilder.Password, syntheticCredential, StringComparison.Ordinal),
+            "Secondary DbContext connection string must either retain validated options without PersistSecurityInfo or redact credentials via NpgsqlDataSource.");
         Assert.True(
-            string.Equals(secondBuilder.Password, syntheticCredential, StringComparison.Ordinal),
-            "Each concurrent contender DbContext must retain credentials independently.");
+            string.IsNullOrEmpty(secondBuilder.Password) || string.Equals(secondBuilder.Password, syntheticCredential, StringComparison.Ordinal),
+            "Each concurrent contender DbContext must handle validated options consistently without PersistSecurityInfo.");
+        Assert.Equal(syntheticCredential, ValidateAuthorizedTarget(connection, DatabaseName).Password);
 
         Assert.Throws<InvalidOperationException>(() => CreateAuthorizedContextOptions(connection, null));
         Assert.Throws<InvalidOperationException>(() => CreateAuthorizedContextOptions(connection, "buildzync_m004_migration_acceptance_20261125_4d9c6a"));

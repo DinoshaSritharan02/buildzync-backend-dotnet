@@ -9,6 +9,7 @@ using DbAttendanceRecord = BuildZync.Domain.Modules.Workforce.AttendanceRecord;
 using DbDailySiteReport = BuildZync.Domain.Modules.Workforce.DailySiteReport;
 using DbFileAsset = BuildZync.Domain.Modules.Administration.FileAsset;
 using DbMachineryRental = BuildZync.Domain.Modules.Commercial.MachineryRental;
+using DbMediaUploadIntent = BuildZync.Domain.Modules.Administration.MediaUploadIntent;
 using DbProjectTask = BuildZync.Domain.Modules.Execution.ProjectTask;
 using DbTaskEvidence = BuildZync.Domain.Modules.Execution.TaskEvidence;
 using DbWorkforceDailyAllocation = BuildZync.Domain.Modules.Workforce.WorkforceDailyAllocation;
@@ -613,14 +614,11 @@ public sealed class EfAttendanceWorkspace(BuildZyncDbContext db) : IAttendanceWo
 
 public sealed class EfEvidenceMediaWorkspace(BuildZyncDbContext db) : IEvidenceMediaWorkspace
 {
-    private const string IntentPrefix = "intent://";
-    private const string IntentStatePrefix = "Intent:";
-
     public async Task<MediaUploadIntent?> GetIntentAsync(Guid intentId, CancellationToken cancellationToken = default)
     {
         var candidates = DbIdCodec.CandidateIds(intentId, "int");
-        var row = await db.Set<DbFileAsset>().AsNoTracking()
-            .Where(f => candidates.Contains(f.Id) && f.StorageState.StartsWith(IntentStatePrefix))
+        var row = await db.Set<DbMediaUploadIntent>().AsNoTracking()
+            .Where(i => candidates.Contains(i.Id))
             .FirstOrDefaultAsync(cancellationToken);
 
         return row is null ? null : MapIntent(row);
@@ -630,7 +628,7 @@ public sealed class EfEvidenceMediaWorkspace(BuildZyncDbContext db) : IEvidenceM
     {
         var candidates = DbIdCodec.CandidateIds(assetId, "fa");
         var row = await db.Set<DbFileAsset>().AsNoTracking()
-            .Where(f => candidates.Contains(f.Id) && !f.StorageState.StartsWith(IntentStatePrefix))
+            .Where(f => candidates.Contains(f.Id) && !f.StorageState.StartsWith("Intent:"))
             .FirstOrDefaultAsync(cancellationToken);
 
         if (row is null)
@@ -699,32 +697,47 @@ public sealed class EfEvidenceMediaWorkspace(BuildZyncDbContext db) : IEvidenceM
                 ?? DbIdCodec.ToDbId(intent.ProjectId);
             var userId = DbIdCodec.ResolveUserIdAsync(db, intent.UploadedByUserId, CancellationToken.None).GetAwaiter().GetResult()
                 ?? DbIdCodec.ToDbId(intent.UploadedByUserId);
+            string? taskId = null;
+            if (intent.TaskId.HasValue)
+            {
+                var taskCandidates = DbIdCodec.CandidateIds(intent.TaskId.Value, "tsk");
+                taskId = db.Set<DbProjectTask>().Where(t => taskCandidates.Contains(t.Id)).Select(t => t.Id).FirstOrDefault();
+            }
 
-            var objectKey = $"{IntentPrefix}{intent.Id:D}/{intent.AttemptCount}/{intent.TaskId?.ToString("D") ?? "none"}/{intent.CompletedFileAssetId?.ToString("D") ?? "none"}";
-            var storageState = $"{IntentStatePrefix}{intent.Status}";
+            string? completedAssetId = null;
+            if (intent.CompletedFileAssetId.HasValue)
+            {
+                var assetCandidates = DbIdCodec.CandidateIds(intent.CompletedFileAssetId.Value, "fa");
+                completedAssetId = db.Set<DbFileAsset>().Where(f => assetCandidates.Contains(f.Id)).Select(f => f.Id).FirstOrDefault();
+            }
+
+            var orgId = db.Projects.Where(p => p.Id == projectId).Select(p => p.AwardedContractorOrgId).FirstOrDefault();
 
             var candidates = DbIdCodec.CandidateIds(intent.Id, "int");
-            var existing = db.Set<DbFileAsset>().FirstOrDefault(f => candidates.Contains(f.Id));
+            var existing = db.Set<DbMediaUploadIntent>().FirstOrDefault(i => candidates.Contains(i.Id));
             if (existing is not null)
             {
-                existing.ObjectKey = objectKey;
-                existing.StorageState = storageState;
-                existing.MimeType = intent.IntendedMimeType;
-                existing.SizeBytes = intent.IntendedSizeBytes;
+                existing.Status = intent.Status.ToString();
+                existing.AttemptCount = intent.AttemptCount;
+                existing.IntendedMimeType = intent.IntendedMimeType;
+                existing.IntendedSizeBytes = intent.IntendedSizeBytes;
+                existing.TaskId = taskId ?? existing.TaskId;
+                existing.CompletedFileAssetId = completedAssetId ?? existing.CompletedFileAssetId;
                 return;
             }
 
-            db.Set<DbFileAsset>().Add(new DbFileAsset
+            db.Set<DbMediaUploadIntent>().Add(new DbMediaUploadIntent
             {
                 Id = DbIdCodec.ToDbId(intent.Id),
                 ProjectId = projectId,
+                OrgId = orgId,
+                TaskId = taskId,
                 UploadedByUserId = userId,
-                ObjectKey = objectKey,
-                MimeType = intent.IntendedMimeType,
-                SizeBytes = intent.IntendedSizeBytes,
-                Sha256 = new string('0', 64),
-                AccessClass = "ProjectPrivate",
-                StorageState = storageState,
+                IntendedMimeType = intent.IntendedMimeType,
+                IntendedSizeBytes = intent.IntendedSizeBytes,
+                Status = intent.Status.ToString(),
+                AttemptCount = intent.AttemptCount,
+                CompletedFileAssetId = completedAssetId,
                 CreatedAt = intent.CreatedAt
             });
         });
@@ -817,40 +830,23 @@ public sealed class EfEvidenceMediaWorkspace(BuildZyncDbContext db) : IEvidenceM
         });
     }
 
-    private static MediaUploadIntent MapIntent(DbFileAsset row)
+    private static MediaUploadIntent MapIntent(DbMediaUploadIntent row)
     {
-        var statusName = row.StorageState.StartsWith(IntentStatePrefix, StringComparison.Ordinal)
-            ? row.StorageState[IntentStatePrefix.Length..]
-            : "Pending";
-        var status = Enum.TryParse<MediaUploadIntentStatus>(statusName, ignoreCase: true, out var parsed)
+        var status = Enum.TryParse<MediaUploadIntentStatus>(row.Status, ignoreCase: true, out var parsed)
             ? parsed
             : MediaUploadIntentStatus.Pending;
-
-        int attempts = 1;
-        Guid? taskId = null;
-        Guid? completedAssetId = null;
-        if (row.ObjectKey.StartsWith(IntentPrefix, StringComparison.Ordinal))
-        {
-            var parts = row.ObjectKey[IntentPrefix.Length..].Split('/');
-            if (parts.Length >= 4)
-            {
-                _ = int.TryParse(parts[1], out attempts);
-                if (Guid.TryParse(parts[2], out var t)) taskId = t;
-                if (Guid.TryParse(parts[3], out var a)) completedAssetId = a;
-            }
-        }
 
         return new MediaUploadIntent(
             Id: DbIdCodec.ToGuid(row.Id),
             ProjectId: DbIdCodec.ToGuid(row.ProjectId),
-            TaskId: taskId,
+            TaskId: string.IsNullOrWhiteSpace(row.TaskId) ? null : DbIdCodec.ToGuid(row.TaskId),
             UploadedByUserId: DbIdCodec.ToGuid(row.UploadedByUserId),
-            IntendedMimeType: row.MimeType,
-            IntendedSizeBytes: row.SizeBytes,
+            IntendedMimeType: row.IntendedMimeType,
+            IntendedSizeBytes: row.IntendedSizeBytes,
             Status: status,
-            AttemptCount: attempts,
+            AttemptCount: row.AttemptCount,
             CreatedAt: row.CreatedAt,
-            CompletedFileAssetId: completedAssetId);
+            CompletedFileAssetId: string.IsNullOrWhiteSpace(row.CompletedFileAssetId) ? null : DbIdCodec.ToGuid(row.CompletedFileAssetId));
     }
 
     private static TaskEvidence MapEvidence(DbTaskEvidence row, Guid? intentId)
