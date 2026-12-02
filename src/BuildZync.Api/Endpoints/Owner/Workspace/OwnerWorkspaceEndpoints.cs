@@ -1,3 +1,4 @@
+using System.Text.Json;
 using BuildZync.Application.Identity;
 using BuildZync.Domain.Modules.Administration;
 using BuildZync.Domain.Modules.Commercial;
@@ -140,6 +141,22 @@ public static class OwnerWorkspaceEndpoints
         var handover = await db.Set<DigitalHandover>().AsNoTracking().FirstOrDefaultAsync(h => h.ProjectId == projectId, ct);
         var notifications = await db.Set<Notification>().AsNoTracking().Where(n => n.RecipientUserId == actor.UserId && n.ProjectId == projectId).OrderByDescending(n => n.CreatedAt).ToListAsync(ct);
 
+        var assigneeIds = publishedTasks.Where(t => !string.IsNullOrWhiteSpace(t.AssignedToUserId)).Select(t => t.AssignedToUserId!).Distinct().ToArray();
+        var assignees = assigneeIds.Length == 0
+            ? new Dictionary<string, string>()
+            : await db.Users.AsNoTracking().Where(u => assigneeIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+
+        var milestoneIds = milestones.Select(m => m.Id).ToArray();
+        var aiOutputs = milestoneIds.Length == 0
+            ? new List<AiGeneratedOutput>()
+            : await db.Set<AiGeneratedOutput>().AsNoTracking()
+                .Where(o => o.ProjectId == projectId && o.OutputKind == "MilestoneVisualPrecheck" && o.SourceEntityId != null && milestoneIds.Contains(o.SourceEntityId))
+                .OrderByDescending(o => o.CreatedAt)
+                .ToListAsync(ct);
+        var latestAiByMilestone = aiOutputs
+            .GroupBy(o => o.SourceEntityId!)
+            .ToDictionary(g => g.Key, g => ParseOwnerAiPrecheck(g.First().OutputJson, g.First().SummaryText));
+
         var reported = publishedTasks.Count > 0 ? publishedTasks.Average(t => (double)t.CompletionPct) : (project.Status == "COMPLETED" ? 100.0 : 0.0);
         var accepted = publishedTasks.Count > 0 ? publishedTasks.Count(t => t.OwnerAccepted) * 100.0 / publishedTasks.Count : (project.Status == "COMPLETED" ? 100.0 : 0.0);
 
@@ -169,17 +186,32 @@ public static class OwnerWorkspaceEndpoints
                 status = m.Status,
                 plannedAmountMinorUnits = m.PlannedAmountMinorUnits,
                 targetDate = m.TargetDate.ToString("O"),
+                acceptedDate = m.ApprovedByOwnerAt?.ToString("O"),
+                aiCheck = latestAiByMilestone.TryGetValue(m.Id, out var ai) ? ai : null,
                 tasks = publishedTasks.Where(t => t.MilestoneId == m.Id).Select(t => new
                 {
                     id = t.Id,
                     milestoneId = t.MilestoneId,
                     title = t.Title,
                     description = t.Description ?? string.Empty,
-                    status = t.OwnerAccepted ? "Accepted" : "Published",
+                    status = t.OwnerAccepted
+                        ? "Accepted"
+                        : t.OwnerIssueStatus == "Flagged"
+                            ? "FlaggedIssue"
+                            : t.OwnerIssueStatus == "Rectified"
+                                ? "ReinspectionRequired"
+                                : "Published",
                     completionPct = t.CompletionPct,
+                    assigneeName = t.AssignedToUserId is not null && assignees.TryGetValue(t.AssignedToUserId, out var an) ? an : "Site Supervisor",
+                    isCompletedOnSite = t.SupervisorSignedOff || t.CompletionPct >= 100 || t.PublishedToOwner,
+                    publishedToOwner = t.PublishedToOwner,
                     ownerAccepted = t.OwnerAccepted,
+                    ownerAcceptedAt = t.OwnerAcceptedAt?.ToString("O"),
                     ownerIssueStatus = t.OwnerIssueStatus,
-                    ownerIssueNote = t.OwnerIssueNote,
+                    ownerIssueNote = t.OwnerIssueStatus == "Flagged" ? t.OwnerIssueNote : null,
+                    completionNote = t.OwnerIssueStatus == "None" ? t.OwnerIssueNote : null,
+                    completedAt = (t.SupervisorSignedOffAt ?? t.PublishedAt ?? t.UpdatedAt).ToString("O"),
+                    isRectificationTask = t.TaskCode.StartsWith("RCT-", StringComparison.OrdinalIgnoreCase),
                     evidencePhotosJson = t.EvidencePhotos,
                     version = (int)t.RowVersion
                 }).ToArray()
@@ -200,16 +232,32 @@ public static class OwnerWorkspaceEndpoints
     {
         var (actor, error) = await ResolveOwnerAsync(http, ct);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.OwnerUserId == actor.UserId, ct)) return Results.NotFound();
+        var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId && p.OwnerUserId == actor.UserId, ct);
+        if (project is null) return Results.NotFound();
 
         var task = await db.Set<ProjectTask>().FirstOrDefaultAsync(t => t.Id == taskId && t.ProjectId == projectId && t.PublishedToOwner, ct);
         if (task is null) return Results.NotFound();
 
+        var now = DateTimeOffset.UtcNow;
         task.OwnerAccepted = true;
-        task.OwnerAcceptedAt = DateTimeOffset.UtcNow;
+        task.OwnerAcceptedAt = now;
         task.OwnerIssueStatus = "None";
         task.Status = "Accepted";
+        task.UpdatedAt = now;
         task.RowVersion += 1;
+
+        db.Set<TaskDefectEvent>().Add(new TaskDefectEvent
+        {
+            Id = "tde_" + Guid.NewGuid().ToString("N")[..14],
+            TaskId = task.Id,
+            ProjectId = projectId,
+            RoundNo = (int)task.RowVersion,
+            EventType = "Accepted",
+            ActorUserId = actor.UserId,
+            IssueNote = "Site verification photos approved and task accepted by Project Owner.",
+            CreatedAt = now
+        });
+
         await db.SaveChangesAsync(ct);
         return Results.Ok(new { id = task.Id, ownerAccepted = task.OwnerAccepted, version = task.RowVersion });
     }
@@ -218,7 +266,8 @@ public static class OwnerWorkspaceEndpoints
     {
         var (actor, error) = await ResolveOwnerAsync(http, ct);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.OwnerUserId == actor.UserId, ct)) return Results.NotFound();
+        var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId && p.OwnerUserId == actor.UserId, ct);
+        if (project is null) return Results.NotFound();
 
         var input = await http.Request.ReadFromJsonAsync<OwnerTaskDecisionInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.IssueNote)) return Results.BadRequest();
@@ -226,11 +275,58 @@ public static class OwnerWorkspaceEndpoints
         var task = await db.Set<ProjectTask>().FirstOrDefaultAsync(t => t.Id == taskId && t.ProjectId == projectId && t.PublishedToOwner, ct);
         if (task is null) return Results.NotFound();
 
+        var now = DateTimeOffset.UtcNow;
+        var cleanNote = input.IssueNote.Trim();
         task.OwnerAccepted = false;
         task.OwnerIssueStatus = "Flagged";
-        task.OwnerIssueNote = input.IssueNote.Trim();
-        task.OwnerIssueFlaggedAt = DateTimeOffset.UtcNow;
+        task.Status = "FlaggedIssue";
+        task.OwnerIssueNote = cleanNote;
+        task.OwnerIssueFlaggedAt = now;
+        task.UpdatedAt = now;
         task.RowVersion += 1;
+
+        db.Set<TaskDefectEvent>().Add(new TaskDefectEvent
+        {
+            Id = "tde_" + Guid.NewGuid().ToString("N")[..14],
+            TaskId = task.Id,
+            ProjectId = projectId,
+            RoundNo = (int)task.RowVersion,
+            EventType = "OwnerFlaggedIssue",
+            ActorUserId = actor.UserId,
+            IssueNote = cleanNote,
+            CreatedAt = now
+        });
+
+        var ms = await db.Set<Milestone>().FirstOrDefaultAsync(m => m.Id == task.MilestoneId && m.ProjectId == projectId, ct);
+        if (ms is not null && ms.Status == "Reported")
+        {
+            ms.Status = "InProgress";
+        }
+
+        if (!string.IsNullOrWhiteSpace(project.AwardedContractorOrgId))
+        {
+            var pmUserId = await db.Organisations.AsNoTracking()
+                .Where(o => o.Id == project.AwardedContractorOrgId)
+                .Select(o => o.OwnerPmUserId)
+                .FirstOrDefaultAsync(ct);
+            if (!string.IsNullOrWhiteSpace(pmUserId))
+            {
+                db.Set<Notification>().Add(new Notification
+                {
+                    Id = "ntf_" + Guid.NewGuid().ToString("N")[..14],
+                    RecipientUserId = pmUserId,
+                    ProjectId = projectId,
+                    Category = "Quality",
+                    Title = $"Owner Flagged Defect: {task.Title}",
+                    Body = cleanNote,
+                    SourceEntityId = task.Id,
+                    DeepLinkRoute = $"/contractor/projects/{projectId}?tab=wbs",
+                    IsRead = false,
+                    CreatedAt = now
+                });
+            }
+        }
+
         await db.SaveChangesAsync(ct);
         return Results.Ok(new { id = task.Id, ownerIssueStatus = task.OwnerIssueStatus, version = task.RowVersion });
     }
@@ -244,10 +340,52 @@ public static class OwnerWorkspaceEndpoints
         var ms = await db.Set<Milestone>().FirstOrDefaultAsync(m => m.Id == milestoneId && m.ProjectId == projectId, ct);
         if (ms is null) return Results.NotFound();
 
+        var msTasks = await db.Set<ProjectTask>().AsNoTracking()
+            .Where(t => t.ProjectId == projectId && t.MilestoneId == milestoneId && t.PublishedToOwner)
+            .ToListAsync(ct);
+        if (msTasks.Any(t => !t.OwnerAccepted || t.OwnerIssueStatus == "Flagged"))
+        {
+            return Results.Conflict(new { error = "All published tasks must be inspected and accepted before formal milestone sign-off." });
+        }
+
         ms.Status = "Accepted";
         ms.ApprovedByOwnerAt = DateTimeOffset.UtcNow;
         await db.SaveChangesAsync(ct);
         return Results.Ok(new { id = ms.Id, status = ms.Status });
+    }
+
+    private static object? ParseOwnerAiPrecheck(string? outputJson, string? summaryFallback)
+    {
+        if (string.IsNullOrWhiteSpace(outputJson)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(outputJson);
+            var root = doc.RootElement;
+            var readinessScore = root.TryGetProperty("readinessScore", out var rs) && rs.TryGetInt32(out var score) ? score : 75;
+            var summary = root.TryGetProperty("summaryText", out var st) ? st.GetString() : summaryFallback;
+            var disclaimer = root.TryGetProperty("disclaimer", out var disc)
+                ? disc.GetString()
+                : "Visual photo aid only — not structural certification. Final acceptance remains with Project Owner.";
+            var checkItems = new List<object>();
+            if (root.TryGetProperty("checkItems", out var items) && items.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in items.EnumerateArray())
+                {
+                    var category = item.TryGetProperty("category", out var c) ? c.GetString()
+                        : item.TryGetProperty("Category", out var c2) ? c2.GetString() : "Visual Check";
+                    var obs = item.TryGetProperty("observation", out var o) ? o.GetString()
+                        : item.TryGetProperty("Observation", out var o2) ? o2.GetString() : string.Empty;
+                    var passed = item.TryGetProperty("passed", out var p) ? p.GetBoolean()
+                        : item.TryGetProperty("Passed", out var p2) && p2.GetBoolean();
+                    checkItems.Add(new { category, observation = obs, passed });
+                }
+            }
+            return new { readinessScore, summary = summary ?? "Visual readiness pre-check complete.", checkItems, disclaimer };
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     private static async Task<IResult> RejectMilestoneQuality(string projectId, string milestoneId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)

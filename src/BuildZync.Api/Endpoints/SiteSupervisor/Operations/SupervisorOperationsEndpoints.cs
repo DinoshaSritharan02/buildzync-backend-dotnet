@@ -484,9 +484,14 @@ public static class SupervisorOperationsEndpoints
         t.PublishedToOwner = false;
         t.SupervisorSignedOff = true;
         t.SupervisorSignedOffAt = now;
+        if (t.OwnerIssueStatus == "Returned")
+        {
+            t.OwnerIssueStatus = "None";
+        }
         t.EvidencePhotos = JsonSerializer.Serialize(input.Photos, Json);
         t.OwnerIssueNote = input.Notes?.Trim() ?? t.OwnerIssueNote;
         t.UpdatedAt = now;
+        t.RowVersion += 1;
 
         db.Set<TaskStateEvent>().Add(new TaskStateEvent { Id = "tse_" + Guid.NewGuid().ToString("N")[..14], TaskId = t.Id, ProjectId = projectId, EventType = "CompletionSubmitted", ToState = "ReportedComplete", ActorUserId = actor.UserId, Reason = input.Notes?.Trim(), OccurredAt = now });
         await db.SaveChangesAsync(ct);
@@ -507,8 +512,10 @@ public static class SupervisorOperationsEndpoints
 
         t.Status = "InProgress";
         t.PublishedToOwner = false;
+        t.OwnerIssueStatus = "Returned";
         t.OwnerIssueNote = input.Reason.Trim();
         t.UpdatedAt = DateTimeOffset.UtcNow;
+        t.RowVersion += 1;
         await db.SaveChangesAsync(ct);
         return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(t, new Dictionary<string, string>()));
     }
@@ -522,11 +529,15 @@ public static class SupervisorOperationsEndpoints
         var t = await db.Set<ProjectTask>().FirstOrDefaultAsync(x => x.Id == taskId && x.ProjectId == projectId, ct);
         if (t is null) return Results.NotFound();
 
-        t.Status = "Published";
+        var wasFlagged = t.OwnerIssueStatus == "Flagged";
+        t.Status = wasFlagged ? "ReinspectionRequired" : "Published";
+        if (wasFlagged) t.OwnerIssueStatus = "Rectified";
+        else if (t.OwnerIssueStatus == "Returned") t.OwnerIssueStatus = "None";
         t.PublishedToOwner = true;
         t.PublishedByPmUserId = actor.UserId;
         t.PublishedAt = DateTimeOffset.UtcNow;
         t.UpdatedAt = DateTimeOffset.UtcNow;
+        t.RowVersion += 1;
         await db.SaveChangesAsync(ct);
         return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(t, new Dictionary<string, string>()));
     }

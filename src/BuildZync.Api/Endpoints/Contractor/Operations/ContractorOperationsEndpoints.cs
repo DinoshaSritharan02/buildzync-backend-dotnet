@@ -1519,8 +1519,20 @@ public static class ContractorOperationsEndpoints
     {
         string[] evidencePhotos = [];
         try { evidencePhotos = JsonSerializer.Deserialize<string[]>(t.EvidencePhotos, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? []; } catch (JsonException) { }
-        var status = t.OwnerAccepted ? "Accepted" : t.PublishedToOwner ? "Published" : t.Status;
-        var pmReview = t.PublishedToOwner ? "Published" : t.Status == "ReportedComplete" ? "AwaitingReview" : t.Status == "InProgress" && !string.IsNullOrWhiteSpace(t.OwnerIssueNote) ? "Returned" : "NotSubmitted";
+        var status = t.OwnerAccepted
+            ? "Accepted"
+            : t.OwnerIssueStatus == "Flagged"
+                ? "FlaggedIssue"
+                : t.PublishedToOwner
+                    ? "Published"
+                    : t.Status;
+        var pmReview = t.PublishedToOwner
+            ? "Published"
+            : t.Status == "ReportedComplete"
+                ? "AwaitingReview"
+                : (t.Status == "InProgress" && t.OwnerIssueStatus == "Returned")
+                    ? "Returned"
+                    : "NotSubmitted";
         return new
         {
             id = t.Id,
@@ -1533,16 +1545,22 @@ public static class ContractorOperationsEndpoints
             acceptedPercentage = t.OwnerAccepted ? 100 : 0,
             status,
             pmReviewStatus = pmReview,
+            ownerIssueStatus = t.OwnerIssueStatus,
             assignedSupervisorId = t.AssignedToUserId,
             assigneeName = t.AssignedToUserId is not null && users.TryGetValue(t.AssignedToUserId, out var n) ? n : "Assigned Staff",
             dueDate = t.PlannedEndDate.ToString("yyyy-MM-dd"),
             evidencePhotos,
             photoUrls = evidencePhotos,
             publishedToOwner = t.PublishedToOwner,
-            ownerIssueNote = t.OwnerIssueNote,
+            ownerIssueNote = t.OwnerIssueStatus == "Flagged" ? t.OwnerIssueNote : null,
+            supervisorCompletionNotes = t.SupervisorSignedOff && t.OwnerIssueStatus != "Flagged" && t.OwnerIssueStatus != "Returned"
+                ? t.OwnerIssueNote
+                : null,
             blockerReason = status == "Blocked" ? t.OwnerIssueNote : null,
             pmReturnReason = pmReview == "Returned" ? t.OwnerIssueNote : null,
             isRectificationTask = t.TaskCode.StartsWith("RCT-", StringComparison.OrdinalIgnoreCase),
+            completedAt = t.SupervisorSignedOffAt?.ToString("O"),
+            pmPublishedAt = t.PublishedAt?.ToString("O"),
             evidenceHistory = Array.Empty<object>(),
             version = (int)t.RowVersion
         };
