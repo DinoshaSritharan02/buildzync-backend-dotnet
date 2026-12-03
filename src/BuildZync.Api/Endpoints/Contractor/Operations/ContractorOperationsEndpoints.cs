@@ -709,6 +709,21 @@ public static class ContractorOperationsEndpoints
         var now = DateTimeOffset.UtcNow;
         var claimType = !string.IsNullOrWhiteSpace(input.ClaimCategory) ? input.ClaimCategory
             : !string.IsNullOrWhiteSpace(input.ClaimType) ? input.ClaimType : "MilestoneProgress";
+
+        if (string.Equals(claimType, "LabourDraw", StringComparison.OrdinalIgnoreCase) && milestoneId is not null)
+        {
+            var msTasks = await db.Set<ProjectTask>().AsNoTracking()
+                .Where(t => t.ProjectId == projectId && t.MilestoneId == milestoneId)
+                .ToListAsync(ct);
+            if (msTasks.Count > 0 && !msTasks.Any(t => t.CompletionPct > 0 || t.SupervisorSignedOff || t.PublishedToOwner || t.OwnerAccepted))
+            {
+                return Results.Conflict(new
+                {
+                    error = "At least one WBS task in this milestone must have completed/verified execution progress before requesting a Labour Salary Draw."
+                });
+            }
+        }
+
         var row = new MilestoneClaim
         {
             Id = "clm_" + Guid.NewGuid().ToString("N")[..14],
