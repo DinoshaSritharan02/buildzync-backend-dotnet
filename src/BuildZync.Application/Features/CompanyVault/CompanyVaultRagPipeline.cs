@@ -62,7 +62,9 @@ public sealed record VaultPersistedChunk(
     string Text,
     int TokenCount,
     string ContentHashSha256,
-    bool HasEmbeddingVector);
+    bool HasEmbeddingVector,
+    float[]? EmbeddingVector = null,
+    string? EmbeddingModel = null);
 
 public interface IVaultTextExtractor
 {
@@ -253,6 +255,8 @@ public sealed class CompanyVaultIngestionOrchestrator(
         foreach (var draft in drafts)
         {
             var hasVector = false;
+            float[]? vector = null;
+            string? embeddingModel = null;
             if (embeddingProvider.IsConfigured)
             {
                 VaultEmbeddingResult emb;
@@ -280,6 +284,8 @@ public sealed class CompanyVaultIngestionOrchestrator(
                 }
 
                 hasVector = true;
+                vector = emb.Vector;
+                embeddingModel = emb.ModelKey ?? embeddingProvider.ModelKey;
             }
             else
             {
@@ -296,7 +302,9 @@ public sealed class CompanyVaultIngestionOrchestrator(
                 Text: draft.ChunkText,
                 TokenCount: draft.TokenCount,
                 ContentHashSha256: draft.ContentHashSha256,
-                HasEmbeddingVector: hasVector));
+                HasEmbeddingVector: hasVector,
+                EmbeddingVector: vector,
+                EmbeddingModel: embeddingModel));
         }
 
         await chunkStore.SaveDocumentChunksAsync(orgId!, vault.Id, docId, version, persisted, cancellationToken);

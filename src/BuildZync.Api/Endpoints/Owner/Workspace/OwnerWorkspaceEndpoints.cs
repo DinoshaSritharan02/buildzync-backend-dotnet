@@ -79,13 +79,20 @@ public static class OwnerWorkspaceEndpoints
         var orgs = await db.Organisations.AsNoTracking().Where(o => orgIds.Contains(o.Id)).ToDictionaryAsync(o => o.Id, ct);
         var projIds = projects.Select(p => p.Id).ToArray();
         var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => projIds.Contains(t.ProjectId) && t.PublishedToOwner).ToListAsync(ct);
-        var claims = await db.Set<MilestoneClaim>().AsNoTracking().Where(c => projIds.Contains(c.ProjectId)).ToListAsync(ct);
+        var claims = await db.Set<MilestoneClaim>().AsNoTracking().Where(c => projIds.Contains(c.ProjectId) && c.Status != "Draft").ToListAsync(ct);
+        var verifiedPayments = await db.Set<ExternalPaymentRecord>().AsNoTracking()
+            .Where(p => projIds.Contains(p.ProjectId) && p.PmVerificationStatus == "Verified")
+            .ToListAsync(ct);
 
         var items = projects.Select(p =>
         {
             Organisation? org = p.AwardedContractorOrgId is not null && orgs.TryGetValue(p.AwardedContractorOrgId, out var o) ? o : null;
             var pubTasks = tasks.Where(t => t.ProjectId == p.Id).ToList();
             var claimed = claims.Where(c => c.ProjectId == p.Id).Sum(c => c.TotalClaimedMinorUnits);
+            var verifiedPaid = verifiedPayments
+                .Where(pay => pay.ProjectId == p.Id)
+                .Sum(pay => pay.ReceivedAmountMinorUnits ?? pay.AmountPaidMinorUnits);
+            var paidMinorUnits = Math.Max(p.TotalPaidMinorUnits, verifiedPaid);
             var reported = pubTasks.Count > 0 ? pubTasks.Average(t => (double)t.CompletionPct) : (p.Status == "COMPLETED" ? 100.0 : 0.0);
             var accepted = pubTasks.Count > 0 ? pubTasks.Count(t => t.OwnerAccepted) * 100.0 / pubTasks.Count : (p.Status == "COMPLETED" ? 100.0 : 0.0);
 
@@ -102,7 +109,7 @@ public static class OwnerWorkspaceEndpoints
                 contractorGrade = org?.CidaGrade ?? "Pending",
                 contractAmountMinorUnits = p.ApprovedContractMinorUnits,
                 claimedAmountMinorUnits = claimed,
-                paidAmountMinorUnits = p.TotalPaidMinorUnits,
+                paidAmountMinorUnits = paidMinorUnits,
                 reportedProgress = Math.Round(reported, 1),
                 acceptedProgress = Math.Round(accepted, 1),
                 startDate = (p.StartDate ?? DateOnly.FromDateTime(p.CreatedAt.UtcDateTime)).ToString("yyyy-MM-dd"),
@@ -129,15 +136,51 @@ public static class OwnerWorkspaceEndpoints
             .Where(t => t.ProjectId == projectId && t.PublishedToOwner)
             .OrderBy(t => t.TaskCode)
             .ToListAsync(ct);
-        var claims = await db.Set<MilestoneClaim>().AsNoTracking().Where(c => c.ProjectId == projectId).OrderByDescending(c => c.CreatedAt).ToListAsync(ct);
+        // Hard privacy rules: Owner never sees PM draft claims/variations or InternalTeam (PM<->Supervisor) chat threads.
+        var claims = await db.Set<MilestoneClaim>().AsNoTracking()
+            .Where(c => c.ProjectId == projectId && c.Status != "Draft")
+            .OrderByDescending(c => c.CreatedAt)
+            .ToListAsync(ct);
         var payments = await db.Set<ExternalPaymentRecord>().AsNoTracking().Where(p => p.ProjectId == projectId).OrderByDescending(p => p.CreatedAt).ToListAsync(ct);
-        var variations = await db.Set<VariationRequest>().AsNoTracking().Where(v => v.ProjectId == projectId).OrderByDescending(v => v.CreatedAt).ToListAsync(ct);
+        var variations = await db.Set<VariationRequest>().AsNoTracking()
+            .Where(v => v.ProjectId == projectId && v.Status != "Draft")
+            .OrderByDescending(v => v.CreatedAt)
+            .ToListAsync(ct);
         var documents = await db.Set<ProjectDocument>().AsNoTracking().Where(d => d.ProjectId == projectId && d.OwnerPublicationStatus != "Draft").ToListAsync(ct);
         var decisions = await db.Set<OwnerDecisionItem>().AsNoTracking().Where(d => d.ProjectId == projectId).ToListAsync(ct);
         var decisionIds = decisions.Select(d => d.Id).ToArray();
         var options = await db.Set<DecisionOption>().AsNoTracking().Where(o => decisionIds.Contains(o.DecisionItemId)).ToListAsync(ct);
-        var threads = await db.Set<ProjectChatThread>().AsNoTracking().Where(t => t.ProjectId == projectId).ToListAsync(ct);
-        var messages = await db.Set<ProjectChatMessage>().AsNoTracking().Where(m => m.ProjectId == projectId).OrderBy(m => m.SentAt).ToListAsync(ct);
+        var threads = await db.Set<ProjectChatThread>().AsNoTracking()
+            .Where(t => t.ProjectId == projectId && t.Visibility != "InternalTeam")
+            .ToListAsync(ct);
+        var visibleThreadIds = threads.Select(t => t.Id).ToHashSet(StringComparer.Ordinal);
+        var rawMessages = await db.Set<ProjectChatMessage>().AsNoTracking()
+            .Where(m => m.ProjectId == projectId)
+            .OrderBy(m => m.SentAt)
+            .ToListAsync(ct);
+        var visibleMessages = rawMessages.Where(m => visibleThreadIds.Contains(m.ThreadId)).ToList();
+        var senderIds = visibleMessages.Select(m => m.SenderUserId).Distinct().ToArray();
+        var senderLookup = senderIds.Length == 0
+            ? new Dictionary<string, string>()
+            : await db.Users.AsNoTracking()
+                .Where(u => senderIds.Contains(u.Id))
+                .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+        var messages = visibleMessages.Select(m =>
+        {
+            var isOwner = string.Equals(m.SenderUserId, project.OwnerUserId, StringComparison.Ordinal);
+            return new
+            {
+                id = m.Id,
+                threadId = m.ThreadId,
+                projectId = m.ProjectId,
+                senderUserId = m.SenderUserId,
+                senderRole = isOwner ? "Owner" : "ContractorPM",
+                senderName = isOwner ? "You" : senderLookup.GetValueOrDefault(m.SenderUserId, "Contractor PM"),
+                bodyText = m.BodyText,
+                sourceLocale = m.SourceLocale,
+                sentAt = m.SentAt
+            };
+        }).ToArray();
         var handover = await db.Set<DigitalHandover>().AsNoTracking().FirstOrDefaultAsync(h => h.ProjectId == projectId, ct);
         var notifications = await db.Set<Notification>().AsNoTracking().Where(n => n.RecipientUserId == actor.UserId && n.ProjectId == projectId).OrderByDescending(n => n.CreatedAt).ToListAsync(ct);
 
@@ -165,6 +208,7 @@ public static class OwnerWorkspaceEndpoints
             project = new
             {
                 id = project.Id,
+                ownerUserId = project.OwnerUserId,
                 title = project.Title,
                 siteLocation = project.Location,
                 contractorName = org?.TradingName ?? "Awaiting Award",
@@ -491,7 +535,18 @@ public static class OwnerWorkspaceEndpoints
         var input = await http.Request.ReadFromJsonAsync<OwnerSendChatInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.BodyText)) return Results.BadRequest();
 
-        var threadId = input.ThreadId ?? await db.Set<ProjectChatThread>().Where(t => t.ProjectId == projectId).Select(t => t.Id).FirstOrDefaultAsync(ct);
+        string? threadId = null;
+        if (!string.IsNullOrWhiteSpace(input.ThreadId))
+        {
+            threadId = await db.Set<ProjectChatThread>()
+                .Where(t => t.Id == input.ThreadId && t.ProjectId == projectId && t.Visibility != "InternalTeam")
+                .Select(t => t.Id)
+                .FirstOrDefaultAsync(ct);
+        }
+        threadId ??= await db.Set<ProjectChatThread>()
+            .Where(t => t.ProjectId == projectId && t.Visibility == "OwnerAndPm")
+            .Select(t => t.Id)
+            .FirstOrDefaultAsync(ct);
         if (threadId is null)
         {
             var thr = new ProjectChatThread { Id = "thr_" + Guid.NewGuid().ToString("N")[..12], ProjectId = projectId, ThreadKind = "ProjectGeneral", Visibility = "OwnerAndPm", CreatedByUserId = actor.UserId, CreatedAt = DateTimeOffset.UtcNow };
@@ -518,14 +573,31 @@ public static class OwnerWorkspaceEndpoints
     {
         var (actor, error) = await ResolveOwnerAsync(http, ct);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.OwnerUserId == actor.UserId, ct)) return Results.NotFound();
+        var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId && p.OwnerUserId == actor.UserId, ct);
+        if (project is null) return Results.NotFound();
 
         var handover = await db.Set<DigitalHandover>().FirstOrDefaultAsync(h => h.ProjectId == projectId, ct);
         if (handover is null) return Results.NotFound();
 
+        var now = DateTimeOffset.UtcNow;
         handover.Status = "Accepted";
         handover.AcknowledgedByOwnerUserId = actor.UserId;
-        handover.AcceptedByOwnerAt = DateTimeOffset.UtcNow;
+        handover.AcceptedByOwnerAt = now;
+
+        project.Status = "COMPLETED";
+        project.UpdatedAt = now;
+
+        db.Set<HandoverEvent>().Add(new HandoverEvent
+        {
+            Id = "hev_" + Guid.NewGuid().ToString("N")[..14],
+            HandoverId = handover.Id,
+            ProjectId = projectId,
+            EventType = "OwnerAcknowledged",
+            ActorUserId = actor.UserId,
+            Reason = "Project Owner acknowledged digital handover package and accepted completion.",
+            OccurredAt = now
+        });
+
         await db.SaveChangesAsync(ct);
         return Results.Ok(handover);
     }

@@ -119,6 +119,27 @@ public static class ContractorOperationsEndpoints
         return (resolved.Actor, orgId, null);
     }
 
+    internal static async Task<bool> HasProjectAccessAsync(
+        BuildZyncDbContext db,
+        string projectId,
+        string? orgId,
+        ActorContext actor,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(orgId)) return false;
+        var belongsToOrg = await db.Projects.AsNoTracking()
+            .AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct);
+        if (!belongsToOrg) return false;
+
+        if (actor.Role == ActorRole.SiteSupervisor)
+        {
+            return await db.Set<StaffAssignment>().AsNoTracking()
+                .AnyAsync(sa => sa.ProjectId == projectId && sa.UserId == actor.UserId && sa.IsActive, ct);
+        }
+
+        return true;
+    }
+
     private static async Task<IResult> GetDashboard(HttpContext http, BuildZyncDbContext db, CancellationToken ct)
     {
         var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
@@ -252,6 +273,7 @@ public static class ContractorOperationsEndpoints
     {
         var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
+        if (!await HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct);
         if (project is null) return Results.NotFound();
@@ -802,13 +824,27 @@ public static class ContractorOperationsEndpoints
             claim.Status = allVerifiedMinor >= claim.TotalClaimedMinorUnits ? "PaidAcknowledged" : "PartiallyPaid";
         }
 
+        var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == pay.ProjectId, ct);
+        if (project is not null)
+        {
+            var projectPays = await db.Set<ExternalPaymentRecord>()
+                .AsNoTracking()
+                .Where(p => p.ProjectId == pay.ProjectId)
+                .ToListAsync(ct);
+            project.TotalPaidMinorUnits = projectPays.Sum(p =>
+                p.Id == pay.Id
+                    ? (pay.ReceivedAmountMinorUnits ?? pay.AmountPaidMinorUnits)
+                    : (p.PmVerificationStatus == "Verified" ? (p.ReceivedAmountMinorUnits ?? p.AmountPaidMinorUnits) : 0L));
+            project.UpdatedAt = now;
+        }
+
         await db.SaveChangesAsync(ct);
         return Results.Ok(MapRemittanceDto(pay));
     }
 
     private static async Task<IResult> ListProjectVariations(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
     {
-        var (_, orgId, error) = await ResolveContractorAsync(http, db, ct);
+        var (_, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null) return error!;
         var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct);
         if (project is null) return Results.Forbid();
@@ -884,7 +920,7 @@ public static class ContractorOperationsEndpoints
     {
         var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var items = await BuildProjectDocumentDtosAsync(db, projectId, actor.Role == ActorRole.SiteSupervisor, ct);
         return Results.Ok(new { items });
@@ -895,6 +931,7 @@ public static class ContractorOperationsEndpoints
         var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
         if (string.IsNullOrWhiteSpace(orgId)) return Results.Forbid();
+        if (!await HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var isSupervisor = actor.Role == ActorRole.SiteSupervisor;
         var vendors = await db.Set<ExternalVendor>().AsNoTracking().Where(v => v.OrgId == orgId).ToListAsync(ct);
@@ -935,9 +972,9 @@ public static class ContractorOperationsEndpoints
 
     private static async Task<IResult> GetProjectHandover(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
     {
-        var (_, orgId, error) = await ResolveContractorAsync(http, db, ct);
-        if (error is not null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
+        if (error is not null || actor is null) return error!;
+        if (!await HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var handover = await db.Set<DigitalHandover>().AsNoTracking().FirstOrDefaultAsync(h => h.ProjectId == projectId, ct);
         var packages = await BuildHandoverPackagesAsync(db, projectId, handover, ct);
@@ -948,7 +985,7 @@ public static class ContractorOperationsEndpoints
     {
         var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var isSupervisor = actor.Role == ActorRole.SiteSupervisor;
         var threads = await db.Set<ProjectChatThread>().AsNoTracking().Where(t => t.ProjectId == projectId).ToListAsync(ct);
@@ -971,7 +1008,7 @@ public static class ContractorOperationsEndpoints
     {
         var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var input = await http.Request.ReadFromJsonAsync<ContractorChatSendInput>(ct);
         var bodyText = (!string.IsNullOrWhiteSpace(input?.Text) ? input!.Text : input?.BodyText)?.Trim();

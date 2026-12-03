@@ -172,7 +172,7 @@ public sealed class CompanyVaultService(
                 .ToHashSet(StringComparer.Ordinal);
         }
 
-        var batch = await retriever.RetrieveAsync(new VaultRetrievalScope(orgId, vault.Id, documentIds), cancellationToken);
+        var batch = await retriever.RetrieveAsync(new VaultRetrievalScope(orgId, vault.Id, documentIds, input.Question), cancellationToken);
         return CompanyVaultRules.Query(orgId, vault, documents, batch, input, quota);
     }
 

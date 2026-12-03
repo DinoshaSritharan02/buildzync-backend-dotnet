@@ -616,7 +616,7 @@ public static class ContractorActiveExecutionEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var input = await http.Request.ReadFromJsonAsync<PostDocumentNoteInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.Text)) return Results.BadRequest();
@@ -647,7 +647,7 @@ public static class ContractorActiveExecutionEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var input = await http.Request.ReadFromJsonAsync<CreateProcurementRequestInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.MaterialName) || input.RequestedQty <= 0)
@@ -805,7 +805,7 @@ public static class ContractorActiveExecutionEndpoints
         {
             return Results.Json(new { error = "PM cannot self-attest physical site gate receipts. Assigned Site Supervisor attestation is required." }, statusCode: 403);
         }
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var input = await http.Request.ReadFromJsonAsync<AttestProcurementReceiptInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.PoId) || string.IsNullOrWhiteSpace(input.DeliveryNoteNo))
@@ -1024,7 +1024,8 @@ public static class ContractorActiveExecutionEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct);
+        if (project is null) return Results.Forbid();
 
         var input = await http.Request.ReadFromJsonAsync<UpsertHandoverPackageInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.Action)) return Results.BadRequest();
@@ -1048,6 +1049,11 @@ public static class ContractorActiveExecutionEndpoints
         {
             handover.Status = "Submitted";
             handover.SubmittedAt = now;
+            if (string.Equals(project.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+            {
+                project.Status = "HANDOVER";
+                project.UpdatedAt = now;
+            }
         }
         else if (string.Equals(input.Action, "openCorrection", StringComparison.OrdinalIgnoreCase))
         {

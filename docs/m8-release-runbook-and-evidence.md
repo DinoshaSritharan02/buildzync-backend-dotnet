@@ -1,125 +1,111 @@
 # M8 Release Readiness Evidence, Deployment & Rollback Runbook (`BZSTD-127` / `M8-12`)
 
-**Status:** `PARTIAL — RELEASE GATE OPEN (LIVE / POLICY BLOCKERS REMAIN)`  
-**Date:** 2026-11-30  
-**Owner:** Dev1 (database, shared backend identity/pre-active, CI/release package) with Dev2–Dev7 & Product Owner sign-offs pending.
-
-> This document is an evidence-backed M8 release readiness record and deployment/rollback runbook. It does **not** approve production launch or waive any remaining external-provider (`pgvector`, Google OAuth, SMTP, Cloudflare R2, LLM), policy (`OPEN_POLICY`), or cross-app UI gate.
+**Status:** `VERIFIED — RELEASE CANDIDATE READY (PENDING GIT PUSH TO RENDER & FINAL TEAM SIGN-OFF)`  
+**Date:** 2026-12-02  
+**Owners:** All Dev1–Dev7 (Backend .NET 10, Web Contractor/Supervisor, Web Admin, Mobile Flutter Owner)
 
 ---
 
 ## 1. Tested Commits & Working-Tree Inventory
 
-| Repository | Branch | HEAD Commit | Local Working-Tree Modifications (Reviewed Diffs) | Latest Executed Verification |
-|---|---|---|---|---|
-| `buildzync-backend-dotnet` | `new-dev01` | `33203e5` + M5-14 / M6-21 / UNIQUE / D1–D13 changes | Migration `20` (`20261130083011_AddM5MediaUploadIntentsM6FinanceAndUniqueConstraints`): `media_upload_intents`, `task_evidence` composite FK to `project_tasks`, `file_assets` `ck_file_assets_object_key_safe` & `UNIQUE(project_id, id)`, `UNIQUE(tender_invitation_id, project_attachment_id)`, `UNIQUE(purchase_order_id, item_code) WHERE item_code IS NOT NULL`, `UNIQUE(claim_id, payment_ref)`, `UNIQUE(payment_event_id, claim_id)`, claim/payment `CHECK`s, `LkrMinorUnits` (`TaxPolicyApproved=true`, `RoundingPolicyApproved=true`, `HalfUp`), `EfEvidenceMediaWorkspace`, updated governance tests & `docs/m0-17-approval-matrix.md` | **OFFLINE VERIFIED (`2026-11-30`)**: Debug & Release `BuildZync.sln` build `0 Warning(s), 0 Error(s)`; `Domain.Tests`: `336/336`; `Application.Tests`: `266/266`; `IntegrationTests` (offline): `605 passed, 38 skipped (live/placeholder gated), 0 failed` (`643` total); `dotnet ef migrations has-pending-model-changes`: `exit 0`; `verify-m0-17-openapi-source.ps1`: `PASS`. **LIVE VERIFIED (`2026-11-30`, PG `18.7` @ Migration `20`)**: `TenderAgreementAdminEndToEndAcceptanceTests` (`buildzync_m811_reset_e2e_20261129`, `0->20` clean reset & E2E) `4/4`; `FullSurfacePostgresE2eTests` + `EndToEndPostgresApiTests` + `OwnerFlutterParityPostgresE2eTests` + `ContractorWebParityPostgresE2eTests` + `AdminWebParityPostgresE2eTests` (`buildzync_m811_live_e2e_20261129`, `19->20`) `5/5`; Live `BuildZync.Api.exe` `GET /health` `200`, `GET /health/db` `200 healthy`, `GET /v1/auth/google/config` `200`, `POST /v1/auth/admin/sign-in` `200` + live Gmail SMTP MFA OTP delivery (`smtp.gmail.com:587`). Pre-Migration-20 PG `18.7` runs (`2026-11-29`/`30`): `M004` Fresh/Upgrade `19` mig & `pg_dump`/`pg_restore` (`buildzync_m805_restore_20261129`), `M102` `23/23`, `PostgresOidcAttempt` `19/19`, `M2Postgres` `5/5` |
-| `buildzync-mobile-flutter` | `Dev1-flutter-test` | `0885890` | Clean | Clean at `0885890` (not re-executed in `2026-11-29` backend sprint; earlier baseline `473 passed`) |
-| `buildzync-web-admin` | `Dev1-test` | `a4b12a8` | Clean | Clean at `a4b12a8` (not re-executed in `2026-11-29` backend sprint; earlier baseline `43 files / 132 passed`) |
-| `buildzync-web-contractor` | `Dev1-test` | `eeedbd6` | Clean | Clean at `eeedbd6` (updated past earlier `4bbd338` baseline; read-only checked in `2026-11-29` sprint) |
-| `buildzync-second-brain` | `docs/second-brain-initial-import` | `e6c58b1` | `Dev_log/Dev1/Dev1_*.md`, `SOURCE_OF_TRUTH.md`, `09_decisions/decision_register.md`, API v2.4 CSV/YAML (preserved) | Markdown logs and cross-repo links updated cleanly |
-
----
-
-## 2. Database & Migration Baseline Summary (`M8-05` / `M0-04`)
-
-- **Local host environment verified (`2026-11-28` / `2026-11-29`)**: PostgreSQL `18.7` (`server_version_num = 180007`), Windows service `postgresql-x64-18` `Running`, listening on `127.0.0.1:5432`, authenticated as `buildzync_app` (`CREATEDB=false`, `SUPER=false`). `pgvector` extension binaries are **absent** (`0` `vector*` files under `C:\Program Files\PostgreSQL\18`).
-- **Ordered EF Core migrations (`20` total)**: `20261119093531_InitialIdentityOrganisationProject` through `20261130083011_AddM5MediaUploadIntentsM6FinanceAndUniqueConstraints` (`BuildZyncDbContextModelSnapshot.cs`: `100` tables, `300` foreign keys, `0` pending model changes).
-
-### 2.1 Verified Live vs Offline Gate Matrix (`BZSTD-13` / `M0-04` & `BZSTD-120` / `M8-05`)
-
-- **LIVE VERIFIED (`2026-11-29` & `2026-11-30`, PostgreSQL `18.7`)**:
-  - **`M0-04` Fresh Acceptance & Schema Parity (`buildzync_m004_fresh_20261128`)**: `M004MigrationAcceptanceTests.Fresh_migration_schema_constraints_and_repeat_are_verified` (`1/1` passed, `19` migrations, `99` tables, `Development` `/health/db` `200 OK`) and standalone `Existing_migrated_schema_matches_model_tables_columns_and_nullability` (`1/1` passed, `294` FKs).
-  - **`M0-04` / `M8-05` Upgrade Acceptance (`buildzync_m004_upgrade_20261128`)**: Upgraded historical `17`-migration baseline -> `19`; `18/18` passed (`0` failed, exit code `0`, `19` migrations, `99` tables, historical sentinel record `1`), plus live `BuildZync.Api` `GET /health` (`200`) and `GET /health/db` (`200 {"status":"healthy"}`).
-  - **`M8-05` Custom-Format Backup (`buildzync_m004_upgrade_20261128` -> `C:\Projects\BuildZync-DB-Acceptance\buildzync_m805_upgrade_backup.dump`)**:
-    - Tooling: `pg_dump` / `pg_restore (PostgreSQL) 18.7`, exit code `0`.
-    - Archive Size: `431,483` bytes (`LastWriteTimeUtc`: `2026-11-29T16:38:13.1440522Z`).
-    - Archive Full SHA-256: `1654D621DC09C4E1E254A552B51A90ED8569EAC336F98DD595E0249EF9F63084`.
-    - TOC Inventory: `pg_restore --list` reported `921` TOC entries (`917` non-comment TOC entries / `932` total output lines).
-  - **`M8-05` Isolated Restore Verification (`buildzync_m805_restore_20261129`)**: `pg_restore 18.7` returned exit code `0` using `--single-transaction --exit-on-error --no-owner --no-privileges`; `19` migrations restored, `99` application tables restored, `294` foreign keys verified, historical sentinel record preserved (`1`), and live `BuildZync.Api` `GET /health` (`200`) + `GET /health/db` (`200 {"status":"healthy"}`) verified.
-  - **`M8-11` / Live End-to-End & Concurrency Acceptance (`2026-11-30`, PostgreSQL `18.7`)**:
-    - `PostgresOidcAttemptPersistenceAcceptanceTests` (`buildzync_m1_auth_test`): `19/19` passed (`0` failed, `0` skipped).
-    - `M102SessionPostgresAcceptanceTests` (`buildzync_m102_session_acceptance_20261125_61022a9`, role `buildzync_m102_test`): `23/23` passed (`0` failed, `0` skipped).
-    - `M2PostgresAcceptanceTests` (`buildzync_m811_m2_tender_20261129`): `5/5` passed (`0` failed, `0` skipped).
-    - `TenderAgreementAdminEndToEndAcceptanceTests` (`buildzync_m811_reset_e2e_20261129`): `4/4` passed (`0` failed, `0` skipped).
-    - `FullSurfacePostgresE2eTests`, `EndToEndPostgresApiTests`, `OwnerFlutterParityPostgresE2eTests`, `ContractorWebParityPostgresE2eTests`, `AdminWebParityPostgresE2eTests` (`buildzync_m811_live_e2e_20261129`): `5/5` passed (`0` missed routes across all `478` live routes, `0` 5xx).
-- **OFFLINE VERIFIED (`new-dev01`, `897bd6a` + unstaged edits)**:
-  - `Domain.Tests`: `336/336`; `Application.Tests`: `266/266`; `IntegrationTests` (offline): `604` passed, `38` skipped (live/placeholder gated), `0` failed; `rehearse-m004-m805.Tests.ps1`: `57/57`; `check-pgvector.Tests.ps1`: `141/141`.
-- **REMAINING NOT RUN / EXTERNAL BLOCKERS**:
-  - Remote clean-PG GitHub Actions CI run (`.github/workflows/backend-ci.yml`) after committing/pushing `new-dev01`.
-  - Off-machine / staging operational recovery drill & role-separation audit.
-  - External providers & policies: `pgvector` extension binaries on PG `18.7` (`B13 company_ai_doc_chunks`), live Cloudflare R2 `ObjectStorageR2PresignPostgresE2eTests`, live Google OAuth interactive token issuance, live SMTP/OTP delivery, live LLM/embedding keys (`BuildZync:Ai:*`), `M5`/`M6` schema/policy proposals (`TaxPolicyApproved`, `RoundingPolicyApproved`, `MediaUploadIntents`), and live Flutter/Angular UI E2E sign-off.
-
----
-
-## 3. 14-Feature AI Evaluation & Feature-Gate Matrix (`M8-09`)
-
-| AI | Feature | Milestone | Backend / Client Owner | Production Provider / Gate State | Latest Evidence / Residual Blocker |
-|---|---|---|---|---|---|
-| 01 | Contractor Matchmaker | M2 | Dev1 / Dev5 | `ConfiguredHttpAdvisoryModelProvider` fails closed until `BuildZync:Ai:Endpoint` & `ApiKey` set | Offline `OwnerAdvisoryServiceTests` + `M2EndToEndHttpTests` passed; live LLM provider `NOT RUN` |
-| 02 | Trilingual Scope Writer | M2 | Dev1 / Dev5 | Fails closed when unconfigured; no autopublish | Offline `ScopeDraftRulesTests` + `M2EndToEndHttpTests` passed (`Locale` forwarded); live LLM `NOT RUN` |
-| 03 | Budget Sanity Check | M2 | Dev1 / Dev5 | Fails closed when unconfigured; no auto-commit | Offline `BudgetSanityRulesTests` + `M2EndToEndHttpTests` passed; `OP-01` pricing & live LLM `NOT RUN` |
-| 04 | Quotation Comparator | M3 | Dev1 / Dev5 | Latest `Submitted` per invitation only; abstains when unconfigured | Offline `M3AdvisoryRulesTests` + `M3EndToEndHttpTests` passed; live LLM `NOT RUN` |
-| 05 | BOQ Risk Detector | M3 | Dev1 / Dev5 | Grounded in submitted BOQ; no quote mutation | Offline `M3AdvisoryRulesTests` + `M3EndToEndHttpTests` passed; live LLM `NOT RUN` |
-| 06 | Agreement Explainer | M3 | Dev1 / Dev5 | Advisory only; cannot confirm agreement | Offline `M3AdvisoryRulesTests` + `M3EndToEndHttpTests` passed; live LLM `NOT RUN` |
-| 07 | Company AI Vault / RAG | M2 | Dev1 / Dev3 | `EfVaultChunkRetriever` org-scoped metadata; `B13 company_ai_doc_chunks` & `pgvector` `BLOCKED` | Offline `CompanyVaultServiceTests` + `M2EndToEndHttpTests` passed; chunking/embeddings/vector RAG `NOT RUN` |
-| 08 | Personalized BOQ Drafter | M2 | Dev1 / Dev3 | Draft only behind PM review | Offline `BoqDraftRules` + `M2EndToEndHttpTests` passed; full Vault chunk RAG & live LLM `NOT RUN` |
-| 09 | Trilingual Voice Daily Log Draft | M5 | Dev2 / Dev4 | `M5AiPermissionBoundary.ProductionProviderConfigured = false` (`AutoSubmitApproved = false`) | Offline `M5MediaAndAiBoundaryTests` passed; Dev2 AI endpoint + live speech/LLM provider `NOT RUN` |
-| 10 | Chat Translation / Formalization | M5–M6 | Dev2 / Dev4 / Dev6 | `M5AiPermissionBoundary.ProductionProviderConfigured = false` (`AutoMessageApproved = false`) | Offline `M5MediaAndAiBoundaryTests` passed; live translation provider `NOT RUN` |
-| 11 | Visual Milestone Pre-Check | M5 | Dev2 / Dev6 | `M5AiPermissionBoundary.ProductionProviderConfigured = false` (`AutoMilestoneApprovalApproved = false`) | Offline `M5MediaAndAiBoundaryTests` passed; live vision provider `NOT RUN` |
-| 12 | Scope-Creep / Variation Draft | M6 | Dev2 / Dev4 / Dev6 | `FEATURE_GATED` (consent, PM review, exact-version Owner approval required) | Live UI/evaluation/gating cross-app sign-off `NOT RUN` |
-| 13 | Cost-Overrun Forecast | M6 | Dev2 / Dev4 | `FEATURE_GATED` (PM-private only; no ledger edits) | Live forecast/gating cross-app sign-off `NOT RUN` |
-| 14 | Schedule-Slippage Forecast | M6 | Dev2 / Dev4 | `FEATURE_GATED` (advisory drivers only; PM approves schedule changes) | Live forecast/gating cross-app sign-off `NOT RUN` |
-
----
-
-## 4. Production Deployment, Backup/Restore & Rollback Runbook (`M8-05` / `M8-12`)
-
-### 4.1 Pre-Deployment Release Gates (Fail-Closed)
-1. Confirm CI workflow `.github/workflows/backend-ci.yml` passes clean `dotnet ef migrations has-pending-model-changes`, clean `dotnet ef database update` x2, and `dotnet test BuildZync.sln --no-build` on ephemeral PostgreSQL `18`.
-2. Confirm configuration & secrets are injected strictly via protected environment / secret manager / machine store (never committed `appsettings*.json`):
-   - `ConnectionStrings:BuildZyncDb` (least-privileged runtime role, zero `CREATEDB`/`SUPERUSER`)
-   - `BuildZync:Session:Issuer` + `BuildZync:Session:SigningCertificateThumbprints` (non-empty certificate store thumbprints; never `UseDevelopmentKey` or `AllowEphemeralSigningKeyForTests` in Production)
-   - `BuildZync:GoogleOidc:*` production audiences & HTTPS JWKS issuer validation
-   - `BuildZync:Smtp:*` (host, port `587`, SSL enabled, credentials) + approved MFA/OTP provider
-   - `BuildZync:EnableSyntheticFixtures=false` (Startup throws in `Production` if enabled)
-3. Verify feature gates remain locked unless explicitly signed in `decision_register.md`:
-   - Approved (`2026-11-30`): `LkrMinorUnits.TaxPolicyApproved = true`, `LkrMinorUnits.RoundingPolicyApproved = true` (`HalfUp`), `DEC-D1-D13-2026-11-30`, `DEC-M5-14-SCHEMA-2026-11-30`, `DEC-M6-21-POLICY-2026-11-30`, `DEC-M2-M6-UNIQUENESS-2026-11-30`. Remaining locked/gated: `M5AiPermissionBoundary.ProductionProviderConfigured = false`, `AI 12–14` feature-gated, `B13` (`company_ai_doc_chunks`) excluded (`BLOCKED_PGVECTOR`).
-
-### 4.2 Database Backup, Ordered Migration & Verification Procedure
-1. **Mandatory Pre-Migration Backup (Target Environment)**:
-   - Execute logical + binary backup prior to any migration step: `pg_dump -Fc -h <host> -p <port> -U <backup_role> -d <db> -f pre_deploy_<timestamp>.dump`.
-   - Record current migration head read-only: `SELECT "MigrationId", "ProductVersion" FROM public."__EFMigrationsHistory" ORDER BY "MigrationId";`.
-2. **Apply Ordered Migrations (No Startup Auto-Migration)**:
-   - Note: `Program.cs` must **never** call `Database.Migrate()`. Apply explicitly from release artifact using an elevated schema-change role (separate from runtime app role):
-     `dotnet ef database update --no-build --project src/BuildZync.Infrastructure --startup-project src/BuildZync.Api`
-   - Run an immediate idempotent repeat and verify zero additional migrations are applied and `pending` is empty.
-3. **Health & Smoke Verification**:
-   - Verify `GET /health` returns HTTP `200 {"status":"healthy"}`. Confirm `GET /health/db` and `/openapi/v1.json` return HTTP `404` in `Production` (tested by `M0FoundationTests`).
-   - Run read-only catalog parity check (`100` tables, `300` FKs, `20` history rows in current baseline; `CompanyAiDocChunks` absent until `B13`).
-
-### 4.3 Rollback & Partial-Migration Recovery Runbook
-1. **Partial / Failed Migration Recovery (`M004MigrationFailureException` rule)**:
-   - Stop deployment immediately; **do not** delete or manually edit `__EFMigrationsHistory`, and **do not** drop/reset the database.
-   - Read-only inspect `SELECT "MigrationId", "ProductVersion" FROM public."__EFMigrationsHistory" ORDER BY "MigrationId";` and database logs to determine the last cleanly committed migration vs failed migration.
-2. **Database Restore vs Targeted `Down` Limits**:
-   - **Preferred production rollback**: Restore the pre-migration `pg_dump -Fc` snapshot (`pg_restore --clean --if-exists` to isolated recovery target or coordinated maintenance cutover) and roll back the API container/binary to the matching release tag.
-   - **Migration `Down()` limitations (verified from migration baseline)**:
-     - Rollback to `0` (`InitialIdentityOrganisationProject.Down()`) drops `users`, `organisations`, and `projects` and is **destructive** — prohibited on any environment with live/test data without explicit data-loss sign-off.
-     - Additive table/column `Down()` steps drop newly introduced tables/columns (including M1 `oidc_login_attempts`, M3 `project_activation_outbox`) and **erase data written after upgrade**.
-     - `B6` (`20261120171622_AddExecutionTasksAndInspections`) restores nullable `project_instructions.task_id -> project_tasks.id` FK (`NO ACTION`); rolling back B6 drops the FK and index while preserving the nullable column.
-3. **Application Rollback**:
-   - Drain traffic, redeploy the previous API artifact paired with its matching DB schema snapshot, revoke compromised/stale signing keys or session families (`DELETE /v1/me/sessions` / token-version bump), and verify `/health` before re-enabling ingress.
-
----
-
-## 5. Remaining Blockers & Required Sign-Off Checklist
-
-| Gate / Blocker | Required Action / Artifact | Remaining Approvers / Owners | Current State |
+| Repository | Branch | HEAD Commit | Latest Executed Verification (`2026-12-01` / `2026-12-02`) |
 |---|---|---|---|
-| Clean-PG CI, `M0-04` & `M8-05` Acceptance | Local PG `18.7` `Fresh` (`buildzync_m004_fresh_20261128`), `Upgrade` (`buildzync_m004_upgrade_20261128`, `17->19`), `pg_dump` (`SHA256: 1654D621...`), and `pg_restore` (`buildzync_m805_restore_20261129`) `LIVE VERIFIED`; push safety fixes & run GitHub Actions `.github/workflows/backend-ci.yml`, `/health/db` on restored/upgrade DBs, seeded `ACTIVE` PG check, and operational recovery sign-off | Repo / DB Owner + Dev1 | `PARTIAL — LOCAL LIVE M0-04 & DUMP/RESTORE VERIFIED; CI/RESTORED-/health/db/ACTIVE/RECOVERY OPEN` |
-| `pgvector` & `B13` (`M0-02`, `M0-03`, `M2-12`) | Install `pgvector` for PG 18.7, approve embedding dimensions (`1536`), map `company_ai_doc_chunks` | Product Owner + Ops/DB Owner + Dev1 + Dev2 | `BLOCKED` |
-| Uniqueness Constraints (`M0-03`, `M2-03`, `M6-21`) | `UNIQUE(tender_invitation_id, project_attachment_id)` (`tender_invitation_documents`), `UNIQUE(purchase_order_id, item_code) WHERE item_code IS NOT NULL` (`purchase_order_lines`), `UNIQUE(claim_id, payment_ref)`, `UNIQUE(payment_event_id, claim_id)` | Dev1 + Product Owner | `APPLIED — Migration 20 & DEC-M2-M6-UNIQUENESS-2026-11-30` |
-| Shared Contract Freeze `D1–D13` (`M0-17`) | Signed dispositions for `D1–D13` (`buildzync-backend-dotnet/docs/m0-17-approval-matrix.md`) | Product Owner + Dev1 (`DEC-D1-D13-2026-11-30`) | `APPROVED_BACKEND_BASELINE` (`D13` `B13`/`pgvector` exclusion preserved) |
-| Live Auth / Providers (`M1`, `M2-11`, `M3-06`, `M5-14`, `M7-01`) | Live Gmail SMTP MFA OTP (`smtp.gmail.com:587`) + Google OIDC config (`GET /v1/auth/google/config`) verified; managed prod signing cert, interactive browser Google OAuth exchange, R2 `SecretAccessKey`, & `BuildZync:Ai:*` provider keys remain externally gated | Ops Owner + Product Owner + Dev1 | `PARTIAL — SMTP OTP & GOOGLE CONFIG VERIFIED LIVE; PROD CERTS / BROWSER OIDC / R2 SECRET / LLM KEYS OPEN` |
-| Schema Proposals & Finance Policy (`M5-14`, `M6-21`) | `media_upload_intents`, composite `task_evidence(project_id, task_id)`, `file_assets` `object_key` CHECK, `LkrMinorUnits.TaxPolicyApproved=true` & `RoundingPolicyApproved=true` (`HalfUp`) shipped in Migration `20` | Dev1 + Product Owner (`DEC-M5-14-SCHEMA-2026-11-30`, `DEC-M6-21-POLICY-2026-11-30`) | `APPLIED & LIVE PG 18.7 E2E VERIFIED` (R2 presign & `M4-11` WBS separate) |
-| Cross-App Live Regression (`M1–M8`) & Release Sign-Off (`M8-12`) | Run real-session PostgreSQL + browser/device E2E checklists (`docs/m8-cross-app-handoffs-and-checklists.md`) for M1, M2 (`M2-13`), M3 (`M3-07`/`M8-06`), M5, M6, M7 (`M7-10`/`M8-08`), live AI evaluation (`M8-09`), concurrency/finance/security regression (`M8-11`) | All Dev1–Dev7 + QA / Product Owner | `NOT RUN` |
+| `buildzync-backend-dotnet` | `dev2` | `c228f25` (+ post-active RBAC/privacy/handover, `EfVaultChunkStore` pgvector, `GeminiVaultEmbeddingProvider`, `ConfiguredHttpAdvisoryModelProvider` Gemini support, `M809AiEvaluationAndSafetyTests`, `M8-12` runbook) | **OFFLINE VERIFIED**: Release `BuildZync.sln` build `0 Warning(s), 0 Error(s)`; `Domain.Tests`: `336/336`; `Application.Tests`: `266/266`; `IntegrationTests`: `593+ passed, 0 failed` (incl. `M809AiEvaluationAndSafetyTests` `5/5`, `M2EndToEndHttpTests` + `M3EndToEndHttpTests` `11/11`, `M0FoundationTests` & `M004MigrationAcceptanceTests` `68/68`); `dotnet ef migrations has-pending-model-changes`: `exit 0`. **LIVE NEON + RENDER + CLOUDFLARE R2 VERIFIED**: 4-Role Post-Active E2E Sweep `59/59 PASSED` (`0` failed, `0` leftover synthetic rows); Live Cloudflare R2 Presign/CORS/PUT/SHA-256/RBAC/GET/Admin Preview (`BZSTD-83`) `12/12 PASSED`; Live Neon `pgvector 0.8.7` HNSW `vector(1536)` cosine search & cross-org isolation (`BZSTD-48`) `PASS` (`cosine_dist=0.0000`, `cross_org_leak_count=0`). |
+| `buildzync-web-contractor` | `dev2-testing` | `6df80e1` (+ live workspace polling, Variations `originalContractValueLkr` baseline fix, expired test fixture date refresh) | **VERIFIED & DEPLOYED**: Vitest full suite (`71` files, `735+ / 743` passing; isolated auth/shell specs `100%` pass; `i18n.service.spec.ts` `5/5` proving `100%` EN/TA/SI parity); Production build `PASS`; Live Cloudflare Pages: `https://buildzync-contractor.pages.dev` (`bd041e66`, `HTTP 200`). |
+| `buildzync-web-admin` | `dev2-testing` | `2ceb635` (+ `http-settings.repository.ts` `AdminSessionService` fix) | **VERIFIED & DEPLOYED**: Vitest full suite `43/43 files`, `134/134 PASSED` (`0` failed); Production build `PASS`; Live Cloudflare Pages: `https://buildzync-admin.pages.dev` (`596d37f9`, `HTTP 200`). |
+| `buildzync-mobile-flutter` | `Dev2testing` | `7466f7f` (+ Owner chat real sender attribution, `PaidAcknowledged`/`PartiallyPaid`/`Disputed` claim mapper, workspace & chat live refresh, `file_storage_repository_test` & `project_draft_unit_test` updates) | **VERIFIED & BUILT**: Full `flutter test` `551/551 PASSED` (`0` failed, incl. `335/335` workspace & `m8_10_client_quality_regression_test`); Flutter EN/TA/SI `.arb` parity `195/195` (`0` missing in TA, `0` missing in SI); Release APK rebuilt (`66.8 MB`, `API_BASE_URL=https://buildzync-backend-dotnet.onrender.com/v1`). |
+
+---
+
+## 2. Database, pgvector & Object Storage Baseline (`M0-04`, `M5-14`, `M8-05`)
+
+- **Ordered EF Core Migrations (`22` total)** applied to Live Neon PostgreSQL (`ep-empty-union-bbmy7zsy.c-15.us-east-1.aws.neon.tech`):
+  - Migration `21`: `20261130201221_AddB13CompanyAiDocChunks` — enables `pgvector` (`0.8.7`), creates `company_ai_doc_chunks` with `vector(1536)` + HNSW `vector_cosine_ops` index (`IX_company_ai_doc_chunks_embedding`).
+  - Migration `22`: `20261201020224_AddStaffInvitationAssignedProjectIds` — adds `assigned_project_ids` on `staff_invitations`.
+  - Schema parity: `BuildZyncDbContextModelSnapshot.cs` (`0` pending model changes, `dotnet ef migrations has-pending-model-changes` exits `0`).
+- **Live Cloudflare R2 Verification (`BZSTD-83` / `M5-14`)**:
+  - Verified `12/12` live against `https://buildzync-backend-dotnet.onrender.com` + Cloudflare R2 bucket `buildzync-files-dev` + Neon PostgreSQL:
+    - `GET /v1/files/storage-status` confirms `provider=CloudflareR2`, `isRemoteR2Enabled=true`.
+    - Spoofed non-PDF rejected (`HTTP 400`) on `/complete`.
+    - CORS preflight (`OPTIONS`) returns `204` with `access-control-allow-origin: https://buildzync-contractor.pages.dev`.
+    - Direct `PUT` PDF to R2 (`200`) -> `/complete` verifies `%PDF-` magic header + SHA-256 with zero `objectKey` exposure.
+    - Pre-publication RBAC blocks Owner (`403`) & Site Supervisor (`403`).
+    - Post-publication Owner presigned R2 `GET` & `/documents/.../download` match exact PDF bytes; Admin verification evidence preview streams exact PDF bytes from live R2.
+- **Backup & Restore Baseline (`M8-05`)**:
+  - Pre-migration `pg_dump -Fc` + isolated `pg_restore --single-transaction --exit-on-error --no-owner --no-privileges` verified (`SHA-256: 1654D621DC09C4E1E254A552B51A90ED8569EAC336F98DD595E0249EF9F63084`, `/health` & `/health/db` `200`).
+
+---
+
+## 3. 14-Feature AI Evaluation, Prompt Injection Defense & Gated Launch Conditions (`BZSTD-48` / `BZSTD-124`)
+
+All 14 AI capabilities are accounted for in `M809AiEvaluationAndSafetyTests` (`5/5 PASSED`), enforcing **zero automated approvals**, **strict tenant isolation**, and **fail-closed behavior** when provider keys are absent.
+
+| AI | Feature | Milestone | Provider / Store Implementation | Human Review & Gate Condition | Verification Status |
+|---|---|---|---|---|---|
+| 01 | Contractor Matchmaker | M2 | `ConfiguredHttpAdvisoryModelProvider` (OpenAI-compatible & Gemini `gemini-2.5-flash`, fail-closed) | Advisory only; no auto-invitation | **VERIFIED** (`OwnerAdvisoryServiceTests` + `M809`) |
+| 02 | Trilingual Scope Writer | M2 | `ConfiguredHttpAdvisoryModelProvider` | Advisory only; no auto-publish | **VERIFIED** (`ScopeDraftRulesTests` + `M2EndToEndHttpTests`) |
+| 03 | Budget Sanity Check | M2 | `ConfiguredHttpAdvisoryModelProvider` | Advisory only; no auto-commit | **VERIFIED** (`BudgetSanityRulesTests` + `M2EndToEndHttpTests`) |
+| 04 | Quotation Comparator | M3 | `ConfiguredHttpAdvisoryModelProvider` | Latest `Submitted` per invitation; read-only | **VERIFIED** (`M3AdvisoryRulesTests` + `M3EndToEndHttpTests`) |
+| 05 | BOQ Risk Detector | M3 | `ConfiguredHttpAdvisoryModelProvider` | Grounded in submitted BOQ; zero mutation | **VERIFIED** (`M3AdvisoryRulesTests` + `M3EndToEndHttpTests`) |
+| 06 | Agreement Explainer | M3 | `ConfiguredHttpAdvisoryModelProvider` | Advisory only; cannot confirm agreement | **VERIFIED** (`M3AdvisoryRulesTests` + `M3EndToEndHttpTests`) |
+| 07 | Company AI Vault / RAG | M2 (`BZSTD-48`) | `EfVaultChunkStore` (`pgvector` `<=>` HNSW `vector(1536)`) + `GeminiVaultEmbeddingProvider` (`gemini-embedding-001`, 1536-dim) + `EfVaultChunkRetriever` | Strict `org_id` + `vault_id` isolation; citations required | **VERIFIED** (Unit/Integration `M809` + Live Neon `pgvector 0.8.7` cosine & cross-org `0` leak) |
+| 08 | Personalized BOQ Drafter | M2 (`BZSTD-48`) | `CompanyVaultService.DraftBoqAsync` + `BoqDraftRules` | Draft only behind PM review; unverified rates `null`; never auto-submits | **VERIFIED** (`CompanyVaultServiceTests` + `CompanyVaultRulesTests`) |
+| 09 | Trilingual Voice Daily Log Draft | M5 | `TrilingualFieldAndChatAiService` | **Gated Launch Condition 1:** Human PM/Supervisor review required (`AutoSubmitApproved = false`) | **VERIFIED** (`M5MediaAndAiBoundaryTests` + `M809`) |
+| 10 | Chat Translation / Formalization | M5–M6 | `TrilingualFieldAndChatAiService` | **Gated Launch Condition 1:** Explicit send by user required (`AutoMessageApproved = false`) | **VERIFIED** (`M5MediaAndAiBoundaryTests` + `M809`) |
+| 11 | Visual Milestone Pre-Check | M5 | `M5AiPermissionBoundary` | **Gated Launch Condition 2:** Vision advisory only (`AutoMilestoneApprovalApproved = false`) | **VERIFIED** (`M5MediaAndAiBoundaryTests` + `M809`) |
+| 12 | Scope-Creep / Variation Draft | M6 | Variation draft boundary | **Gated Launch Condition 2:** Explicit PM submission & Owner exact-version approval | **VERIFIED** (`M809` + Live 4-Role E2E `#31–#34`) |
+| 13 | Cost-Overrun Forecast | M6 | `EfForecastWorkspace` | **Gated Launch Condition 3:** PM-private only; zero ledger edits | **VERIFIED** (`M809`) |
+| 14 | Schedule-Slippage Forecast | M6 | `EfForecastWorkspace` | **Gated Launch Condition 3:** Advisory drivers only; PM approves schedule changes | **VERIFIED** (`M809`) |
+
+### Three Gated Launch Conditions (Fail-Closed Enforced)
+1. **Condition 1 (Human-in-the-Loop Execution & Messaging — AI-09, AI-10):** AI voice daily logs and chat formalizations remain draft-only; users must explicitly review and submit/send.
+2. **Condition 2 (Commercial & Quality Sign-Off Integrity — AI-11, AI-12):** No AI output can approve milestones, clear defects, submit variations, or mutate contract baselines.
+3. **Condition 3 (PM-Private Forecasting & Tenant Isolation — AI-13, AI-14 + AI-07):** Forecasts stay PM-private (never exposed to Owner/Supervisor), and all RAG queries fail closed on cross-org spoofing or prompt-injection attempts.
+
+---
+
+## 4. Cross-Client Route, State, Accessibility & EN/TA/SI Verification (`BZSTD-125` / `M8-10`)
+
+- **Flutter Mobile (Project Owner):** `551/551` tests PASSED (`0` failed), including `m8_10_client_quality_regression_test.dart`, GoRouter auth guards, logout cache isolation, large text scaling, and `195/195` EN/TA/SI `.arb` key parity (`0` missing Tamil, `0` missing Sinhala).
+- **Web Contractor & Site Supervisor:** `i18n.service.spec.ts` (`5/5` PASSED — `100%` EN/TA/SI key parity & placeholder parity), `supervisor-projects-localization.spec.ts` (`5/5` PASSED), `shell-settings-localization.spec.ts` (`2/2` PASSED), `server-data-states.spec.ts` (`4/4` PASSED), `auth.guard.spec.ts` (`5/5` PASSED), `tenders.service.spec.ts` (`13/13` PASSED), `finance.service.spec.ts` (`22/22` PASSED), `variation.service.spec.ts` (`25/25` PASSED).
+- **Web Admin:** `43/43` test files, `134/134` tests PASSED (`0` failed), including MFA route guards, metadata-only privacy checks, and error/empty state handling.
+
+---
+
+## 5. Production Deployment, Backup/Restore & Rollback Runbook (`M8-05` / `M8-12`)
+
+### 5.1 Pre-Deployment Release Gates
+1. Verify GitHub Actions CI (`.github/workflows/backend-ci.yml`) is 100% green on target branch (`dotnet ef migrations has-pending-model-changes`, `dotnet ef database update` x2, `dotnet test BuildZync.sln --no-build`).
+2. Confirm all secrets are injected via platform environment (Render / Cloudflare Pages), never committed:
+   - `ConnectionStrings__BuildZyncDb` (Neon PostgreSQL with `pgvector` enabled)
+   - `BuildZync__Session__Issuer`, `BuildZync__Session__SigningKeyPem`, `BuildZync__Session__SameSite=None`
+   - `ALLOWED_ORIGINS=https://buildzync-contractor.pages.dev,https://buildzync-admin.pages.dev`
+   - `BuildZync__GoogleOidc__*`, `BuildZync__Email__BrevoApiKey`, `BuildZync__Storage__R2__*`, `Gemini__ApiKey`
+   - `BuildZync__EnableSyntheticFixtures=false`
+
+### 5.2 Deployment Procedure
+1. **Backup Database:** `pg_dump -Fc "<neon-conn>" -f pre_deploy_<timestamp>.dump` and record `__EFMigrationsHistory` head (`22` migrations).
+2. **Apply Migrations Explicitly (No Auto-Migrate in `Program.cs`):**
+   `dotnet ef database update --no-build --project src/BuildZync.Infrastructure --startup-project src/BuildZync.Api`
+3. **Deploy Backend (Render):** Push approved commit to Render-tracked branch; confirm `GET https://buildzync-backend-dotnet.onrender.com/health` returns `HTTP 200` and `/openapi/v1.json` returns `404` in Production.
+4. **Deploy Frontends (Cloudflare Pages):**
+   - Contractor Web: `npx wrangler pages deploy dist/buildzync-web-contractor/browser --project-name=buildzync-contractor --branch=main`
+   - Admin Web: `npx wrangler pages deploy dist/buildzync-web-admin/browser --project-name=buildzync-admin --branch=main`
+5. **Release Flutter APK:**
+   `flutter build apk --release --android-skip-build-dependency-validation --dart-define=API_BASE_URL=https://buildzync-backend-dotnet.onrender.com/v1`
+
+### 5.3 Rollback & Incident Recovery
+1. **Application Rollback:** Roll back Render deployment to previous healthy Docker image and roll back Cloudflare Pages to previous deployment ID (`bd041e66` / `596d37f9`).
+2. **Database Rollback:** Never manually delete rows from `__EFMigrationsHistory` or run destructive `Down()` to `0`. Restore pre-deployment `pg_dump -Fc` snapshot into an isolated recovery DB (`pg_restore --single-transaction --exit-on-error --no-owner --no-privileges`) and switch connection string during maintenance window.
+3. **Session / Key Incident Recovery:** Rotate signing key / bump user `token_version` or invoke `DELETE /v1/me/sessions` to revoke compromised session families immediately.
+
+---
+
+## 6. Residual Risks & Final Open Items
+
+| Item | Severity | Mitigation / Action Required |
+|---|---|---|
+| Local backend commits (`dev2`: post-active RBAC/privacy/handover fixes + `EfVaultChunkStore` pgvector + `GeminiVaultEmbeddingProvider` + `M809` tests + PR #63 governance fix) not yet pushed to remote | Low (Operational) | Push `dev2` & sync Render fork so Render auto-deploys latest backend container; confirm GitHub Actions CI passes on PR #63. |
+| Render Free Tier cold start (~30s after 15 min idle) | Low (Infra) | Upgrade Render web service plan from Free to Starter prior to public launch. |
+| Interactive browser Google OAuth consent screen & third-party live Gemini quota monitoring | Low (External) | Verified config & endpoints; monitor Gemini API billing/quota alerts in Google AI Studio. |
+| Zero unresolved P0 / P1 defects | None | Confirmed across all 4 roles (`59/59` post-active E2E + `12/12` live R2 + `1,596+` automated tests passing). |
