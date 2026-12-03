@@ -10,36 +10,36 @@ namespace BuildZync.Api.Endpoints.Tender;
 /// A missing principal, session, or account category stays unauthenticated.
 /// Client body fields and organisation claims are ignored.
 /// </summary>
-public static class M2SessionActor
+public static class TenderSessionActor
 {
-    public static async Task<M2ResolvedActor> ResolveAsync(HttpContext http, CancellationToken cancellationToken)
+    public static async Task<TenderResolvedActor> ResolveAsync(HttpContext http, CancellationToken cancellationToken)
     {
         var principal = http.User;
         if (principal?.Identity?.IsAuthenticated != true)
         {
-            return M2ResolvedActor.Unauthenticated();
+            return TenderResolvedActor.Unauthenticated();
         }
 
         var userId = principal.FindFirst("sub")?.Value;
         var sessionFamilyId = principal.FindFirst("sid")?.Value;
         if (string.IsNullOrWhiteSpace(userId) || string.IsNullOrWhiteSpace(sessionFamilyId))
         {
-            return M2ResolvedActor.Unauthenticated();
+            return TenderResolvedActor.Unauthenticated();
         }
 
         var resolver = http.RequestServices.GetService<IActiveSessionStateResolver>();
         if (resolver is null)
         {
-            return M2ResolvedActor.Unauthenticated();
+            return TenderResolvedActor.Unauthenticated();
         }
 
         var state = await resolver.ResolveAsync(userId, sessionFamilyId, cancellationToken);
         if (state is null || !TryMapRole(state.AccountCategory, out var role))
         {
-            return M2ResolvedActor.Unauthenticated();
+            return TenderResolvedActor.Unauthenticated();
         }
 
-        return M2ResolvedActor.FromSession(new ActorContext
+        return TenderResolvedActor.FromSession(new ActorContext
         {
             UserId = userId,
             Role = role,
@@ -79,9 +79,9 @@ public static class M2SessionActor
     }
 }
 
-public sealed record M2ResolvedActor(bool Authenticated, ActorContext? Actor)
+public sealed record TenderResolvedActor(bool Authenticated, ActorContext? Actor)
 {
-    public static M2ResolvedActor Unauthenticated() => new(false, null);
+    public static TenderResolvedActor Unauthenticated() => new(false, null);
 
-    public static M2ResolvedActor FromSession(ActorContext actor) => new(true, actor);
+    public static TenderResolvedActor FromSession(ActorContext actor) => new(true, actor);
 }

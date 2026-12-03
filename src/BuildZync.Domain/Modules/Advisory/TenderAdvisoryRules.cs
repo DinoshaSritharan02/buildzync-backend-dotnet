@@ -4,7 +4,7 @@ using BuildZync.Domain.Modules.Tender.Quotations;
 
 namespace BuildZync.Domain.Modules.Advisory;
 
-public static class M3AdvisoryFeatures
+public static class TenderAdvisoryFeatures
 {
     public const string QuotationComparison = "ai-04-quotation-comparison";
 
@@ -42,7 +42,7 @@ public sealed record AgreementExplanation(
     bool LegalAdvice,
     bool ConfirmedByModel);
 
-public static class M3AdvisoryRules
+public static class TenderAdvisoryRules
 {
     public const string ProviderUnconfigured = "unconfigured";
 
@@ -73,7 +73,7 @@ public static class M3AdvisoryRules
             .ToArray();
 
         return LifecycleOutcome<ComparisonAdvisory>.Ready(
-            new ComparisonAdvisory(M3AdvisoryFeatures.QuotationComparison, ProviderUnconfigured, false, false, facts),
+            new ComparisonAdvisory(TenderAdvisoryFeatures.QuotationComparison, ProviderUnconfigured, false, false, facts),
             "Comparison is advisory and does not select a contractor.");
     }
 
@@ -113,7 +113,7 @@ public static class M3AdvisoryRules
 
         return LifecycleOutcome<BoqRiskAdvisory>.Ready(
             new BoqRiskAdvisory(
-                M3AdvisoryFeatures.BoqRisk,
+                TenderAdvisoryFeatures.BoqRisk,
                 ProviderUnconfigured,
                 false,
                 false,
@@ -138,7 +138,7 @@ public static class M3AdvisoryRules
         var summary = $"Agreement {agreement.AgreementId} version {agreement.Version.ToString(System.Globalization.CultureInfo.InvariantCulture)} records quotation {agreement.QuotationId} version {agreement.QuotationVersion.ToString(System.Globalization.CultureInfo.InvariantCulture)}. This is a plain-language summary, not legal advice, and it does not confirm the agreement.";
         return LifecycleOutcome<AgreementExplanation>.Ready(
             new AgreementExplanation(
-                M3AdvisoryFeatures.AgreementExplanation,
+                TenderAdvisoryFeatures.AgreementExplanation,
                 ProviderUnconfigured,
                 agreement.AgreementId,
                 agreement.Version,

@@ -130,7 +130,7 @@ public static class AgreementLifecycleEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return Problem(401, "unauthenticated", "Authentication required.", http.TraceIdentifier);
 
         var req = await ReadJsonAsync<SelectQuotationRequest>(http.Request, cancellationToken);
@@ -161,7 +161,7 @@ public static class AgreementLifecycleEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return Problem(401, "unauthenticated", "Authentication required.", http.TraceIdentifier);
 
         var req = await ReadJsonAsync<AwardQuoteRequest>(http.Request, cancellationToken);
@@ -188,7 +188,7 @@ public static class AgreementLifecycleEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var outcome = await service.ReadAgreementByProjectAsync(resolved.Actor, projectId, cancellationToken);
         return await MapOutcomeAsync(outcome, db, http.TraceIdentifier, cancellationToken);
     }
@@ -200,7 +200,7 @@ public static class AgreementLifecycleEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return Problem(401, "unauthenticated", "Authentication required.", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.ContractorPm) return Problem(403, "wrong-role", "Only Contractor PM can access agreements.", http.TraceIdentifier);
 
@@ -254,7 +254,7 @@ public static class AgreementLifecycleEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var outcome = await service.ReadAgreementAsync(resolved.Actor, agreementId, cancellationToken);
         return await MapOutcomeAsync(outcome, db, http.TraceIdentifier, cancellationToken);
     }
@@ -266,7 +266,7 @@ public static class AgreementLifecycleEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return Problem(401, "unauthenticated", "Authentication required.", http.TraceIdentifier);
 
         var req = await ReadJsonAsync<ReviseAgreementRequest>(http.Request, cancellationToken);
@@ -279,7 +279,7 @@ public static class AgreementLifecycleEndpoints
         var ifMatch = http.Request.Headers.IfMatch.ToString();
         if (!string.IsNullOrWhiteSpace(ifMatch))
         {
-            var pre = M2Preconditions.ParseIfMatch(ifMatch);
+            var pre = TenderPreconditions.ParseIfMatch(ifMatch);
             if (!pre.Succeeded) return Problem(400, pre.Failure ?? "precondition-malformed", "Invalid If-Match ETag.", http.TraceIdentifier);
             expectedRowVersion = pre.RowVersion;
         }
@@ -296,7 +296,7 @@ public static class AgreementLifecycleEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return Problem(401, "unauthenticated", "Authentication required.", http.TraceIdentifier);
 
         var req = await ReadJsonAsync<OwnerAmendmentRequest>(http.Request, cancellationToken);
@@ -313,7 +313,7 @@ public static class AgreementLifecycleEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return Problem(401, "unauthenticated", "Authentication required.", http.TraceIdentifier);
 
         var req = await ReadJsonAsync<ReturnAgreementRequest>(http.Request, cancellationToken);
@@ -350,7 +350,7 @@ public static class AgreementLifecycleEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var outcome = await service.ReadAgreementAsync(resolved.Actor, agreementId, cancellationToken);
         if (!outcome.Succeeded || outcome.Agreement is null)
         {
@@ -373,7 +373,7 @@ public static class AgreementLifecycleEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return Problem(401, "unauthenticated", "Authentication required.", http.TraceIdentifier);
         if (resolved.Actor.Role != requiredRole) return Problem(403, "wrong-role", "Forbidden for this role.", http.TraceIdentifier);
 
@@ -387,7 +387,7 @@ public static class AgreementLifecycleEndpoints
         var ifMatch = http.Request.Headers.IfMatch.ToString();
         if (!string.IsNullOrWhiteSpace(ifMatch))
         {
-            var pre = M2Preconditions.ParseIfMatch(ifMatch);
+            var pre = TenderPreconditions.ParseIfMatch(ifMatch);
             if (!pre.Succeeded) return Problem(400, pre.Failure ?? "precondition-malformed", "Invalid If-Match ETag.", http.TraceIdentifier);
             expectedRowVersion = pre.RowVersion;
         }
@@ -418,7 +418,7 @@ public static class AgreementLifecycleEndpoints
         IAdvisoryModelProvider? provider,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return Problem(401, "unauthenticated", "Authentication required.", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.Owner) return Problem(403, "wrong-role", "Only project owner can compare quotations.", http.TraceIdentifier);
 
@@ -452,13 +452,13 @@ public static class AgreementLifecycleEndpoints
             : await db.Set<QuotationLineItem>().AsNoTracking().Where(l => qIds.Contains(l.QuotationId)).ToListAsync(cancellationToken);
         var byQuote = lines.GroupBy(l => l.QuotationId).ToDictionary(g => g.Key, g => (IReadOnlyList<QuotationLineItem>)g.ToArray());
 
-        var advisory = M3AdvisoryRules.Compare(projectId, quotes, byQuote);
+        var advisory = TenderAdvisoryRules.Compare(projectId, quotes, byQuote);
         if (!advisory.Succeeded || advisory.Value is null)
         {
             return Problem(400, advisory.Failure ?? "unavailable", advisory.Message, http.TraceIdentifier);
         }
 
-        var (providerState, providerError) = await ProbeProviderAsync(provider, M3AdvisoryFeatures.QuotationComparison, http.TraceIdentifier, cancellationToken);
+        var (providerState, providerError) = await ProbeProviderAsync(provider, TenderAdvisoryFeatures.QuotationComparison, http.TraceIdentifier, cancellationToken);
         if (providerError is not null) return providerError;
 
         var pricedFacts = advisory.Value.Facts.Where(f => f.AmountMinorUnits is > 0).OrderBy(f => f.AmountMinorUnits!.Value).ToArray();
@@ -495,7 +495,7 @@ public static class AgreementLifecycleEndpoints
         IAdvisoryModelProvider? provider,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return Problem(401, "unauthenticated", "Authentication required.", http.TraceIdentifier);
 
         var quote = await db.Set<Quotation>().AsNoTracking().FirstOrDefaultAsync(q => q.Id == quotationId, cancellationToken);
@@ -523,13 +523,13 @@ public static class AgreementLifecycleEndpoints
         var lines = await db.Set<QuotationLineItem>().AsNoTracking()
             .Where(l => l.QuotationId == quotationId)
             .ToListAsync(cancellationToken);
-        var advisory = M3AdvisoryRules.AnalyseBoq(quote, lines, req?.UntrustedText);
+        var advisory = TenderAdvisoryRules.AnalyseBoq(quote, lines, req?.UntrustedText);
         if (!advisory.Succeeded || advisory.Value is null)
         {
             return Problem(400, advisory.Failure ?? "unavailable", advisory.Message, http.TraceIdentifier);
         }
 
-        var (providerState, providerError) = await ProbeProviderAsync(provider, M3AdvisoryFeatures.BoqRisk, http.TraceIdentifier, cancellationToken);
+        var (providerState, providerError) = await ProbeProviderAsync(provider, TenderAdvisoryFeatures.BoqRisk, http.TraceIdentifier, cancellationToken);
         if (providerError is not null) return providerError;
 
         var unpricedCount = lines.Count(l => l.AmountMinorUnits is null);
@@ -564,7 +564,7 @@ public static class AgreementLifecycleEndpoints
         IAdvisoryModelProvider? provider,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var read = await service.ReadAgreementAsync(resolved.Actor, agreementId, cancellationToken);
         if (!read.Succeeded || read.Snapshot is null || read.Agreement is null)
         {
@@ -573,13 +573,13 @@ public static class AgreementLifecycleEndpoints
 
         var req = await ReadJsonAsync<ExplainAgreementRequest>(http.Request, cancellationToken);
         var expectedVersion = req?.ExpectedVersion is > 0 ? req.ExpectedVersion.Value : read.Snapshot.Version;
-        var explained = M3AdvisoryRules.Explain(read.Snapshot, expectedVersion, read.Snapshot.ProjectId);
+        var explained = TenderAdvisoryRules.Explain(read.Snapshot, expectedVersion, read.Snapshot.ProjectId);
         if (!explained.Succeeded || explained.Value is null)
         {
             return Problem(412, explained.Failure ?? "stale-version", explained.Message, http.TraceIdentifier);
         }
 
-        var (providerState, providerError) = await ProbeProviderAsync(provider, M3AdvisoryFeatures.AgreementExplanation, http.TraceIdentifier, cancellationToken);
+        var (providerState, providerError) = await ProbeProviderAsync(provider, TenderAdvisoryFeatures.AgreementExplanation, http.TraceIdentifier, cancellationToken);
         if (providerError is not null) return providerError;
 
         return Results.Ok(new
@@ -627,17 +627,17 @@ public static class AgreementLifecycleEndpoints
         string traceId,
         CancellationToken cancellationToken)
     {
-        if (provider is null) return (M3AdvisoryRules.ProviderUnconfigured, null);
+        if (provider is null) return (TenderAdvisoryRules.ProviderUnconfigured, null);
         try
         {
             var result = await provider.CompleteAsync(featureCode, cancellationToken);
             return result.Status switch
             {
-                AdvisoryProviderStatus.Unavailable => (M3AdvisoryRules.ProviderUnconfigured, null),
+                AdvisoryProviderStatus.Unavailable => (TenderAdvisoryRules.ProviderUnconfigured, null),
                 AdvisoryProviderStatus.Completed when AdvisoryNarrative.TryRead(result.StructuredJson, out _) => ("completed", null),
-                AdvisoryProviderStatus.TimedOut => (M3AdvisoryRules.ProviderUnconfigured, Problem(503, "provider-timeout", "The advisory provider timed out.", traceId)),
-                AdvisoryProviderStatus.Failed => (M3AdvisoryRules.ProviderUnconfigured, Problem(503, "provider-failed", "The advisory provider could not be used.", traceId)),
-                _ => (M3AdvisoryRules.ProviderUnconfigured, Problem(400, "malformed-output", "The advisory provider returned malformed output.", traceId))
+                AdvisoryProviderStatus.TimedOut => (TenderAdvisoryRules.ProviderUnconfigured, Problem(503, "provider-timeout", "The advisory provider timed out.", traceId)),
+                AdvisoryProviderStatus.Failed => (TenderAdvisoryRules.ProviderUnconfigured, Problem(503, "provider-failed", "The advisory provider could not be used.", traceId)),
+                _ => (TenderAdvisoryRules.ProviderUnconfigured, Problem(400, "malformed-output", "The advisory provider returned malformed output.", traceId))
             };
         }
         catch (OperationCanceledException)
@@ -646,7 +646,7 @@ public static class AgreementLifecycleEndpoints
         }
         catch (Exception)
         {
-            return (M3AdvisoryRules.ProviderUnconfigured, Problem(503, "provider-failed", "The advisory provider could not be used.", traceId));
+            return (TenderAdvisoryRules.ProviderUnconfigured, Problem(503, "provider-failed", "The advisory provider could not be used.", traceId));
         }
     }
 
@@ -793,7 +793,7 @@ public static class AgreementLifecycleEndpoints
             createdAt = agreement.CreatedAt,
             updatedAt = agreement.UpdatedAt,
             rowVersion = agreement.RowVersion.ToString(CultureInfo.InvariantCulture),
-            etag = M2Preconditions.StrongETag(agreement.RowVersion),
+            etag = TenderPreconditions.StrongETag(agreement.RowVersion),
             activationEvent = outcome.ActivationEvent is null ? null : new
             {
                 outcome.ActivationEvent.EventId,
@@ -808,7 +808,7 @@ public static class AgreementLifecycleEndpoints
             confirmations = outcome.Confirmations
         };
 
-        return new M3EtagResult(createdStatus, payload, M2Preconditions.StrongETag(agreement.RowVersion));
+        return new AgreementEtagResult(createdStatus, payload, TenderPreconditions.StrongETag(agreement.RowVersion));
     }
 
     private static IResult MapOutcome(AgreementOperationOutcome outcome, string traceId, int createdStatus = StatusCodes.Status200OK)
@@ -858,7 +858,7 @@ public static class AgreementLifecycleEndpoints
             isProjectActivated = outcome.ProjectActivated,
             activatedAt = agreement.ActivatedAt,
             rowVersion = agreement.RowVersion.ToString(CultureInfo.InvariantCulture),
-            etag = M2Preconditions.StrongETag(agreement.RowVersion),
+            etag = TenderPreconditions.StrongETag(agreement.RowVersion),
             activationEvent = outcome.ActivationEvent is null ? null : new
             {
                 outcome.ActivationEvent.EventId,
@@ -873,11 +873,11 @@ public static class AgreementLifecycleEndpoints
             confirmations = outcome.Confirmations
         };
 
-        return new M3EtagResult(createdStatus, payload, M2Preconditions.StrongETag(agreement.RowVersion));
+        return new AgreementEtagResult(createdStatus, payload, TenderPreconditions.StrongETag(agreement.RowVersion));
     }
 
     private static IResult Problem(int status, string code, string detail, string traceId) =>
-        new M3EtagResult(status, new ApiProblem
+        new AgreementEtagResult(status, new ApiProblem
         {
             Title = status switch { 401 => "Unauthorized", 403 => "Forbidden", 404 => "Not Found", 409 => "Conflict", 412 => "Precondition Failed", _ => "Bad Request" },
             Status = status,
@@ -899,7 +899,7 @@ public static class AgreementLifecycleEndpoints
         }
     }
 
-    private sealed class M3EtagResult(int statusCode, object body, string? etag, string contentType = "application/json") : IResult
+    private sealed class AgreementEtagResult(int statusCode, object body, string? etag, string contentType = "application/json") : IResult
     {
         public async Task ExecuteAsync(HttpContext httpContext)
         {

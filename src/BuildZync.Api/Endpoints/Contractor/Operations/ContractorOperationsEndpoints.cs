@@ -92,7 +92,7 @@ public static class ContractorOperationsEndpoints
         CancellationToken ct,
         bool pmOnly = false)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, ct);
+        var resolved = await TenderSessionActor.ResolveAsync(http, ct);
         if (!resolved.Authenticated || resolved.Actor is null)
         {
             return (null, null, Results.Unauthorized());

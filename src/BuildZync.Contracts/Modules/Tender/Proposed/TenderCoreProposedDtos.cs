@@ -3,7 +3,7 @@ namespace BuildZync.Contracts.Modules.Tender.Proposed;
 /// <summary>
 /// Approved M2 wire shapes. Routes stay unpublished until the M1 session bearer is mounted.
 /// </summary>
-public static class M2ContractMaturity
+public static class TenderContractMaturity
 {
     public const string ApprovedUnpublished = "APPROVED_UNPUBLISHED";
 }

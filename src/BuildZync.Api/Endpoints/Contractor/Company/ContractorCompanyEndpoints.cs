@@ -780,7 +780,7 @@ public static class ContractorCompanyEndpoints
         CompanyVaultService vaultService,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var (ok, req) = await ReadJsonAsync<CompanyVaultQueryRequest>(http.Request, cancellationToken);
         if (!ok || req is null)
         {
@@ -794,7 +794,7 @@ public static class ContractorCompanyEndpoints
 
         if (!result.Succeeded)
         {
-            var problem = M2ProblemMapper.FromFailure(result.Failure, http.TraceIdentifier);
+            var problem = TenderProblemMapper.FromFailure(result.Failure, http.TraceIdentifier);
             return Results.Json(problem, statusCode: problem.Status, contentType: ApiProblem.MediaType);
         }
 
@@ -807,7 +807,7 @@ public static class ContractorCompanyEndpoints
         CancellationToken cancellationToken,
         bool asTracking = false)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null)
         {
             return (null, null, null, ProblemResult("unauthenticated", http.TraceIdentifier));
@@ -1146,7 +1146,7 @@ public static class ContractorCompanyEndpoints
 
     private static IResult ProblemResult(string? failure, string traceId, string? detail = null)
     {
-        var problem = M2ProblemMapper.FromFailure(failure, traceId, detail);
+        var problem = TenderProblemMapper.FromFailure(failure, traceId, detail);
         return Results.Json(problem, statusCode: problem.Status, contentType: ApiProblem.MediaType);
     }
 

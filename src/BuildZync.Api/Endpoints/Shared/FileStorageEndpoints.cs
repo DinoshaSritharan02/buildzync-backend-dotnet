@@ -104,7 +104,7 @@ public static partial class FileStorageEndpoints
         IObjectStorageService storage,
         CancellationToken ct)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, ct);
+        var resolved = await TenderSessionActor.ResolveAsync(http, ct);
         if (!resolved.Authenticated || resolved.Actor is null)
         {
             return Results.Unauthorized();
@@ -226,7 +226,7 @@ public static partial class FileStorageEndpoints
         IObjectStorageService storage,
         CancellationToken ct)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, ct);
+        var resolved = await TenderSessionActor.ResolveAsync(http, ct);
         if (!resolved.Authenticated || resolved.Actor is null)
         {
             return Results.Unauthorized();
@@ -303,7 +303,7 @@ public static partial class FileStorageEndpoints
         IObjectStorageService storage,
         CancellationToken ct)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, ct);
+        var resolved = await TenderSessionActor.ResolveAsync(http, ct);
         if (!resolved.Authenticated || resolved.Actor is null)
         {
             return Results.Unauthorized();

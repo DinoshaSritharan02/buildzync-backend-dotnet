@@ -55,7 +55,7 @@ public static class BuildZyncPersistenceRegistration
         services.AddScoped<QuotationApplicationService>();
         services.AddScoped<IOwnerQuoteComparisonStore, EfOwnerQuoteComparisonStore>();
         services.AddScoped<OwnerQuoteComparisonService>();
-        services.AddScoped<M2ApprovedOperations>();
+        services.AddScoped<ApprovedTenderOperations>();
         services.AddScoped<IOwnerAdvisoryStore, EfOwnerAdvisoryStore>();
         services.AddSingleton<IAdvisoryModelProvider, ConfiguredHttpAdvisoryModelProvider>();
         services.AddScoped<OwnerAdvisoryService>();

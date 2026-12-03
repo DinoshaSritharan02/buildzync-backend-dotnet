@@ -12,50 +12,50 @@ namespace BuildZync.Application.Features.TenderApi;
 /// HTTP results for the seven approved M2 operations. Callers supply an actor that
 /// was resolved from the M1 session. This type does not publish a route.
 /// </summary>
-public sealed record M2HandlerResult(int StatusCode, object Body, string? ETag)
+public sealed record TenderHandlerResult(int StatusCode, object Body, string? ETag)
 {
     public const int Created = 201;
 
     public const int Ok = 200;
 
-    public static M2HandlerResult Success(int statusCode, object body, string? etag) =>
+    public static TenderHandlerResult Success(int statusCode, object body, string? etag) =>
         new(statusCode, body, etag);
 
-    public static M2HandlerResult Problem(string? failure, string traceId, string? detail = null)
+    public static TenderHandlerResult Problem(string? failure, string traceId, string? detail = null)
     {
-        var problem = M2ProblemMapper.FromFailure(failure, traceId, detail);
-        return new M2HandlerResult(problem.Status, problem, null);
+        var problem = TenderProblemMapper.FromFailure(failure, traceId, detail);
+        return new TenderHandlerResult(problem.Status, problem, null);
     }
 }
 
-public sealed class M2ApprovedOperations(
+public sealed class ApprovedTenderOperations(
     OwnerDraftApplicationService drafts,
     PrivateInvitationApplicationService invitations,
     OwnerQuoteComparisonService comparison)
 {
-    public async Task<M2HandlerResult> CreateProjectAsync(
+    public async Task<TenderHandlerResult> CreateProjectAsync(
         ActorContext? actor,
         OwnerProjectWriteRequest? request,
         string traceId,
         CancellationToken cancellationToken)
     {
-        var mapped = M2RequestMaps.CreateDraft(request);
+        var mapped = TenderRequestMaps.CreateDraft(request);
         if (!mapped.Accepted || mapped.Value is null)
         {
-            return M2HandlerResult.Problem(mapped.Failure, traceId, mapped.Detail);
+            return TenderHandlerResult.Problem(mapped.Failure, traceId, mapped.Detail);
         }
 
         var created = await drafts.CreateAsync(actor, mapped.Value, DateTimeOffset.UtcNow, cancellationToken);
         if (!created.Succeeded || created.Project is null)
         {
-            return M2HandlerResult.Problem(created.Failure, traceId);
+            return TenderHandlerResult.Problem(created.Failure, traceId);
         }
 
-        var body = M2ResponseMaps.Project(created.Project);
-        return M2HandlerResult.Success(M2HandlerResult.Created, body, body.ETag);
+        var body = TenderResponseMaps.Project(created.Project);
+        return TenderHandlerResult.Success(TenderHandlerResult.Created, body, body.ETag);
     }
 
-    public async Task<M2HandlerResult> ReadProjectAsync(
+    public async Task<TenderHandlerResult> ReadProjectAsync(
         ActorContext? actor,
         string projectId,
         string traceId,
@@ -64,14 +64,14 @@ public sealed class M2ApprovedOperations(
         var read = await drafts.ReadAsync(actor, projectId, cancellationToken);
         if (!read.Succeeded || read.Project is null)
         {
-            return M2HandlerResult.Problem(read.Failure, traceId);
+            return TenderHandlerResult.Problem(read.Failure, traceId);
         }
 
-        var body = M2ResponseMaps.Project(read.Project);
-        return M2HandlerResult.Success(M2HandlerResult.Ok, body, body.ETag);
+        var body = TenderResponseMaps.Project(read.Project);
+        return TenderHandlerResult.Success(TenderHandlerResult.Ok, body, body.ETag);
     }
 
-    public async Task<M2HandlerResult> EditProjectAsync(
+    public async Task<TenderHandlerResult> EditProjectAsync(
         ActorContext? actor,
         string projectId,
         OwnerProjectWriteRequest? request,
@@ -79,16 +79,16 @@ public sealed class M2ApprovedOperations(
         string traceId,
         CancellationToken cancellationToken)
     {
-        var precondition = M2Preconditions.ParseIfMatch(ifMatch);
+        var precondition = TenderPreconditions.ParseIfMatch(ifMatch);
         if (!precondition.Succeeded)
         {
-            return M2HandlerResult.Problem(precondition.Failure, traceId);
+            return TenderHandlerResult.Problem(precondition.Failure, traceId);
         }
 
-        var mapped = M2RequestMaps.EditDraft(request);
+        var mapped = TenderRequestMaps.EditDraft(request);
         if (!mapped.Accepted || mapped.Value is null)
         {
-            return M2HandlerResult.Problem(mapped.Failure, traceId, mapped.Detail);
+            return TenderHandlerResult.Problem(mapped.Failure, traceId, mapped.Detail);
         }
 
         var edited = await drafts.EditAsync(
@@ -100,34 +100,34 @@ public sealed class M2ApprovedOperations(
             cancellationToken);
         if (!edited.Succeeded || edited.Project is null)
         {
-            return M2HandlerResult.Problem(edited.Failure, traceId);
+            return TenderHandlerResult.Problem(edited.Failure, traceId);
         }
 
-        var body = M2ResponseMaps.Project(edited.Project);
-        return M2HandlerResult.Success(M2HandlerResult.Ok, body, body.ETag);
+        var body = TenderResponseMaps.Project(edited.Project);
+        return TenderHandlerResult.Success(TenderHandlerResult.Ok, body, body.ETag);
     }
 
-    public async Task<M2HandlerResult> SearchDirectoryAsync(
+    public async Task<TenderHandlerResult> SearchDirectoryAsync(
         IReadOnlyDictionary<string, string?>? query,
         string traceId,
         CancellationToken cancellationToken)
     {
-        var mapped = M2RequestMaps.DirectoryQuery(query);
+        var mapped = TenderRequestMaps.DirectoryQuery(query);
         if (!mapped.Accepted || mapped.Value is null)
         {
-            return M2HandlerResult.Problem(mapped.Failure, traceId);
+            return TenderHandlerResult.Problem(mapped.Failure, traceId);
         }
 
         var found = await invitations.SearchDirectoryAsync(mapped.Value, cancellationToken);
         if (!found.Succeeded || found.Directory is null)
         {
-            return M2HandlerResult.Problem(found.Failure, traceId);
+            return TenderHandlerResult.Problem(found.Failure, traceId);
         }
 
-        return M2HandlerResult.Success(M2HandlerResult.Ok, M2ResponseMaps.Directory(found.Directory), null);
+        return TenderHandlerResult.Success(TenderHandlerResult.Ok, TenderResponseMaps.Directory(found.Directory), null);
     }
 
-    public async Task<M2HandlerResult> CompareBidsAsync(
+    public async Task<TenderHandlerResult> CompareBidsAsync(
         ActorContext? actor,
         string projectId,
         string? tenderRoundId,
@@ -135,49 +135,49 @@ public sealed class M2ApprovedOperations(
         CancellationToken cancellationToken)
     {
         var compared = await comparison.CompareAsync(actor, projectId, clientOwnerUserId: null, cancellationToken);
-        var mapped = M2ResponseMaps.Comparison(compared, tenderRoundId);
+        var mapped = TenderResponseMaps.Comparison(compared, tenderRoundId);
         if (!mapped.Accepted || mapped.Value is null)
         {
-            return M2HandlerResult.Problem(mapped.Failure ?? compared.Failure, traceId);
+            return TenderHandlerResult.Problem(mapped.Failure ?? compared.Failure, traceId);
         }
 
-        return M2HandlerResult.Success(M2HandlerResult.Ok, mapped.Value, null);
+        return TenderHandlerResult.Success(TenderHandlerResult.Ok, mapped.Value, null);
     }
 
-    public Task<M2HandlerResult> DeclineInvitationAsync(
+    public Task<TenderHandlerResult> DeclineInvitationAsync(
         ActorContext? actor,
         string invitationId,
         TenderDeclineRequest? request,
         string traceId,
         CancellationToken cancellationToken) =>
-        RespondAsync(actor, M2RequestMaps.Decline(invitationId, request), traceId, cancellationToken);
+        RespondAsync(actor, TenderRequestMaps.Decline(invitationId, request), traceId, cancellationToken);
 
-    public Task<M2HandlerResult> AcceptInvitationAsync(
+    public Task<TenderHandlerResult> AcceptInvitationAsync(
         ActorContext? actor,
         string invitationId,
         TenderAcceptRequest? request,
         string traceId,
         CancellationToken cancellationToken) =>
-        RespondAsync(actor, M2RequestMaps.Accept(invitationId, request), traceId, cancellationToken);
+        RespondAsync(actor, TenderRequestMaps.Accept(invitationId, request), traceId, cancellationToken);
 
-    private async Task<M2HandlerResult> RespondAsync(
+    private async Task<TenderHandlerResult> RespondAsync(
         ActorContext? actor,
-        M2Mapped<InvitationResponseInput> mapped,
+        TenderMapped<InvitationResponseInput> mapped,
         string traceId,
         CancellationToken cancellationToken)
     {
         if (!mapped.Accepted || mapped.Value is null)
         {
-            return M2HandlerResult.Problem(mapped.Failure, traceId, mapped.Detail);
+            return TenderHandlerResult.Problem(mapped.Failure, traceId, mapped.Detail);
         }
 
         var responded = await invitations.RespondAsync(actor, mapped.Value, cancellationToken);
         var invitation = responded.Invitations?.Count == 1 ? responded.Invitations[0] : null;
         if (!responded.Succeeded || invitation is null)
         {
-            return M2HandlerResult.Problem(responded.Failure, traceId);
+            return TenderHandlerResult.Problem(responded.Failure, traceId);
         }
 
-        return M2HandlerResult.Success(M2HandlerResult.Ok, M2ResponseMaps.Invitation(invitation), null);
+        return TenderHandlerResult.Success(TenderHandlerResult.Ok, TenderResponseMaps.Invitation(invitation), null);
     }
 }

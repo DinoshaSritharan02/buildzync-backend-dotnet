@@ -4,7 +4,7 @@ namespace BuildZync.Domain.Modules.Advisory;
 /// Fail-closed boundary for M5 AI 09/10/11. This does not implement those use cases
 /// and does not configure a provider.
 /// </summary>
-public static class M5AiFeatures
+public static class FieldAiFeatures
 {
     public const string VoiceDailyLogDraft = "ai-09-voice-daily-log-draft";
 
@@ -13,7 +13,7 @@ public static class M5AiFeatures
     public const string VisualMilestonePrecheck = "ai-11-visual-milestone-precheck";
 }
 
-public static class M5AiPermissionBoundary
+public static class AiPermissionBoundary
 {
     public const bool ProductionProviderConfigured = false;
 
@@ -31,7 +31,7 @@ public static class M5AiPermissionBoundary
         return ProductionProviderConfigured;
     }
 
-    public static M5AiBoundaryDecision Evaluate(string featureCode) =>
+    public static AiBoundaryDecision Evaluate(string featureCode) =>
         new(
             featureCode,
             ProviderState: "unconfigured",
@@ -44,7 +44,7 @@ public static class M5AiPermissionBoundary
             SourceKeptDistinctFromOutput: true);
 }
 
-public sealed record M5AiBoundaryDecision(
+public sealed record AiBoundaryDecision(
     string FeatureCode,
     string ProviderState,
     bool MayInvokeProvider,

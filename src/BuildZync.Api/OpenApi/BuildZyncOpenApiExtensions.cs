@@ -339,7 +339,7 @@ public static class BuildZyncOpenApiExtensions
                 AllowedRoles: "PlatformAdmin (MFA-verified JWT Bearer; synthetic fallback only if EnableSyntheticFixtures=true)");
         }
 
-        // Routes with .RequireAuthorization() OR manual M2SessionActor.ResolveAsync checks
+        // Routes with .RequireAuthorization() OR manual TenderSessionActor.ResolveAsync checks
         var roleLabel = InferRoleLabel(method, path, hasAuthorizeData);
         return new AuthClassification(
             RequiresJwtBearer: true,

@@ -29,7 +29,7 @@ public static class OwnerWorkspaceEndpoints
     {
         ArgumentNullException.ThrowIfNull(app);
 
-        // GET /v1/owner/projects is registered in M2CoreEndpoints to avoid route ambiguity and support both ?status=DRAFT and active project summaries.
+        // GET /v1/owner/projects is registered in TenderCoreEndpoints to avoid route ambiguity and support both ?status=DRAFT and active project summaries.
         var owner = app.MapGroup("")
             .WithTags("Owner - Workspace");
 
@@ -52,7 +52,7 @@ public static class OwnerWorkspaceEndpoints
 
     private static async Task<(ActorContext? Actor, IResult? Error)> ResolveOwnerAsync(HttpContext http, CancellationToken ct)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, ct);
+        var resolved = await TenderSessionActor.ResolveAsync(http, ct);
         if (!resolved.Authenticated || resolved.Actor is null) return (null, Results.Unauthorized());
         if (resolved.Actor.Role != ActorRole.Owner) return (null, Results.Forbid());
         return (resolved.Actor, null);

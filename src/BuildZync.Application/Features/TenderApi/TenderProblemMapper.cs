@@ -7,7 +7,7 @@ namespace BuildZync.Application.Features.TenderApi;
 /// Maps internal failure codes to the existing provisional problem shape.
 /// The domain message is never copied onto the wire.
 /// </summary>
-public static class M2ProblemMapper
+public static class TenderProblemMapper
 {
     public static ApiProblem FromFailure(string? failure, string traceId, string? detail = null)
     {
@@ -43,21 +43,21 @@ public static class M2ProblemMapper
     };
 }
 
-public static class M2Preconditions
+public static class TenderPreconditions
 {
     public static string StrongETag(long rowVersion) => $"\"{rowVersion.ToString(System.Globalization.CultureInfo.InvariantCulture)}\"";
 
-    public static M2Precondition ParseIfMatch(string? header)
+    public static TenderPrecondition ParseIfMatch(string? header)
     {
         if (string.IsNullOrWhiteSpace(header))
         {
-            return M2Precondition.Rejected("precondition-required");
+            return TenderPrecondition.Rejected("precondition-required");
         }
 
         var token = header.Trim();
         if (token.Length < 3 || token[0] != '"' || token[^1] != '"')
         {
-            return M2Precondition.Rejected("precondition-malformed");
+            return TenderPrecondition.Rejected("precondition-malformed");
         }
 
         var digits = token[1..^1];
@@ -66,24 +66,24 @@ public static class M2Preconditions
             || !long.TryParse(digits, System.Globalization.CultureInfo.InvariantCulture, out var version)
             || version < 1)
         {
-            return M2Precondition.Rejected("precondition-malformed");
+            return TenderPrecondition.Rejected("precondition-malformed");
         }
 
-        return M2Precondition.Accepted(version);
+        return TenderPrecondition.Accepted(version);
     }
 }
 
-public sealed record M2Precondition(bool Succeeded, string? Failure, long RowVersion)
+public sealed record TenderPrecondition(bool Succeeded, string? Failure, long RowVersion)
 {
-    public static M2Precondition Accepted(long rowVersion) => new(true, null, rowVersion);
+    public static TenderPrecondition Accepted(long rowVersion) => new(true, null, rowVersion);
 
-    public static M2Precondition Rejected(string failure) => new(false, failure, 0);
+    public static TenderPrecondition Rejected(string failure) => new(false, failure, 0);
 }
 
 /// <summary>
 /// Session organisation and client-supplied identifiers are not ownership proof.
 /// </summary>
-public static class M2ActorRules
+public static class TenderActorRules
 {
     public const bool TrustActorOrganisationId = false;
 

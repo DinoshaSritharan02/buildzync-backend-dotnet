@@ -8,7 +8,7 @@ using BuildZync.Domain.Modules.Tender.PrivateInvitation;
 
 namespace BuildZync.Application.Features.TenderApi;
 
-public static class M2ResponseMaps
+public static class TenderResponseMaps
 {
     public static OwnerProjectDetail Project(Project project)
     {
@@ -23,7 +23,7 @@ public static class M2ResponseMaps
             RequestedHandoverMonths: null,
             BaselineBudgetMinorUnits: Money(project.BaselineBudgetMinorUnits),
             project.RowVersion.ToString(CultureInfo.InvariantCulture),
-            M2Preconditions.StrongETag(project.RowVersion));
+            TenderPreconditions.StrongETag(project.RowVersion));
     }
 
     public static ContractorDirectoryResponse Directory(IReadOnlyList<ContractorPublicCard> cards) =>
@@ -81,27 +81,27 @@ public static class M2ResponseMaps
             quotation.SubmittedAt?.ToString("yyyy-MM-dd'T'HH:mm:ss.fffffff'Z'", CultureInfo.InvariantCulture),
             quotation.SubmittedByUserId,
             quotation.RowVersion.ToString(CultureInfo.InvariantCulture),
-            M2Preconditions.StrongETag(quotation.RowVersion),
+            TenderPreconditions.StrongETag(quotation.RowVersion),
             lines.Select(Line).ToArray(),
             quotation.PaymentTermsText);
 
-    public static M2Mapped<BidsComparisonResponse> Comparison(OwnerComparisonOutcome outcome, string? tenderRoundId)
+    public static TenderMapped<BidsComparisonResponse> Comparison(OwnerComparisonOutcome outcome, string? tenderRoundId)
     {
         if (!outcome.Succeeded || outcome.ProjectId is null || outcome.Bids is null)
         {
-            return M2Mapped<BidsComparisonResponse>.Reject(outcome.Failure ?? "unavailable");
+            return TenderMapped<BidsComparisonResponse>.Reject(outcome.Failure ?? "unavailable");
         }
 
         if (string.IsNullOrWhiteSpace(tenderRoundId))
         {
-            return M2Mapped<BidsComparisonResponse>.Reject("tender-id-required");
+            return TenderMapped<BidsComparisonResponse>.Reject("tender-id-required");
         }
 
         var bids = outcome.Bids
             .Where(bid => string.Equals(bid.TenderRoundId, tenderRoundId, StringComparison.Ordinal))
             .Select(Bid)
             .ToArray();
-        return M2Mapped<BidsComparisonResponse>.Accept(new BidsComparisonResponse(outcome.ProjectId, tenderRoundId, bids));
+        return TenderMapped<BidsComparisonResponse>.Accept(new BidsComparisonResponse(outcome.ProjectId, tenderRoundId, bids));
     }
 
     private static ComparedBidDetail Bid(ComparedBid bid) =>

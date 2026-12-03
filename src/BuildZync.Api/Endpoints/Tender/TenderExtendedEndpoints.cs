@@ -20,9 +20,9 @@ public sealed record ReviseQuotationRequest(string? ClientOrganisationId = null)
 /// <summary>
 /// Private tender invitation and quotation HTTP endpoints wired to EF-backed application services.
 /// </summary>
-public static class M2TenderExtendedEndpoints
+public static class TenderExtendedEndpoints
 {
-    public static IEndpointRouteBuilder MapM2TenderExtendedEndpoints(this IEndpointRouteBuilder endpoints)
+    public static IEndpointRouteBuilder MapTenderExtendedEndpoints(this IEndpointRouteBuilder endpoints)
     {
         ArgumentNullException.ThrowIfNull(endpoints);
         var routes = endpoints.MapGroup("").RequireCors("BuildZyncSessionBrowser");
@@ -38,7 +38,7 @@ public static class M2TenderExtendedEndpoints
             .WithName("ListOwnerProjectInvitations");
 
         // GET /v1/contractor/tenders, GET /v1/contractor/tenders/{tenderId}, and POST /v1/contractor/quotations/{quotationId}/submit
-        // are mapped in M2CoreEndpoints to avoid duplicate HTTP method/path registrations while preserving full document/ETag/audit behavior.
+        // are mapped in TenderCoreEndpoints to avoid duplicate HTTP method/path registrations while preserving full document/ETag/audit behavior.
 
         routes.MapPost("/v1/contractor/tenders/{invitationId}/quotations", CreateQuotation)
             .RequireAuthorization()
@@ -75,7 +75,7 @@ public static class M2TenderExtendedEndpoints
         [FromServices] PrivateInvitationApplicationService service,
         CancellationToken ct)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, ct);
+        var actor = await TenderSessionActor.ResolveAsync(http, ct);
         if (!actor.Authenticated) return Problem("unauthenticated", http.TraceIdentifier);
 
         var outcome = await service.IssueAsync(
@@ -103,7 +103,7 @@ public static class M2TenderExtendedEndpoints
         [FromServices] PrivateInvitationApplicationService service,
         CancellationToken ct)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, ct);
+        var actor = await TenderSessionActor.ResolveAsync(http, ct);
         if (!actor.Authenticated) return Problem("unauthenticated", http.TraceIdentifier);
 
         var outcome = await service.ReadForOwnerAsync(actor.Actor, projectId, ct);
@@ -118,7 +118,7 @@ public static class M2TenderExtendedEndpoints
         [FromServices] QuotationApplicationService service,
         CancellationToken ct)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, ct);
+        var actor = await TenderSessionActor.ResolveAsync(http, ct);
         if (!actor.Authenticated) return Problem("unauthenticated", http.TraceIdentifier);
 
         var input = request with { InvitationId = invitationId };
@@ -139,7 +139,7 @@ public static class M2TenderExtendedEndpoints
         [FromServices] QuotationApplicationService service,
         CancellationToken ct)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, ct);
+        var actor = await TenderSessionActor.ResolveAsync(http, ct);
         if (!actor.Authenticated) return Problem("unauthenticated", http.TraceIdentifier);
 
         var rowVersion = ParseRowVersion(ifMatch);
@@ -155,7 +155,7 @@ public static class M2TenderExtendedEndpoints
         [FromServices] QuotationApplicationService service,
         CancellationToken ct)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, ct);
+        var actor = await TenderSessionActor.ResolveAsync(http, ct);
         if (!actor.Authenticated) return Problem("unauthenticated", http.TraceIdentifier);
 
         var outcome = await service.ReviseAsync(actor.Actor, quotationId, request?.ClientOrganisationId, ct);
@@ -173,7 +173,7 @@ public static class M2TenderExtendedEndpoints
         [FromServices] QuotationApplicationService service,
         CancellationToken ct)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, ct);
+        var actor = await TenderSessionActor.ResolveAsync(http, ct);
         if (!actor.Authenticated) return Problem("unauthenticated", http.TraceIdentifier);
 
         var outcome = await service.ReadAsync(actor.Actor, quotationId, ct);
@@ -187,7 +187,7 @@ public static class M2TenderExtendedEndpoints
         [FromServices] QuotationApplicationService service,
         CancellationToken ct)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, ct);
+        var actor = await TenderSessionActor.ResolveAsync(http, ct);
         if (!actor.Authenticated) return Problem("unauthenticated", http.TraceIdentifier);
 
         var outcome = await service.ListOwnAsync(actor.Actor, invitationId, ct);
@@ -204,7 +204,7 @@ public static class M2TenderExtendedEndpoints
 
     private static IResult Problem(string? failure, string traceId, string? detail = null)
     {
-        var mapped = M2ProblemMapper.FromFailure(failure, traceId, detail);
+        var mapped = TenderProblemMapper.FromFailure(failure, traceId, detail);
         return Results.Json(mapped, statusCode: mapped.Status, contentType: ApiProblem.MediaType);
     }
 }

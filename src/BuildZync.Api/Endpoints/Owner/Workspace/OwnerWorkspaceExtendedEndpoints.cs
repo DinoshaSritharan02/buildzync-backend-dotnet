@@ -141,7 +141,7 @@ public static class OwnerWorkspaceExtendedEndpoints
         BuildZyncDbContext db,
         CancellationToken ct)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, ct);
+        var resolved = await TenderSessionActor.ResolveAsync(http, ct);
         if (!resolved.Authenticated || resolved.Actor is null)
             return (null, null, Results.Unauthorized());
 
@@ -302,7 +302,7 @@ public static class OwnerWorkspaceExtendedEndpoints
         BuildZyncDbContext db,
         CancellationToken ct)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, ct);
+        var resolved = await TenderSessionActor.ResolveAsync(http, ct);
         if (!resolved.Authenticated || resolved.Actor is null) return Results.Unauthorized();
         if (resolved.Actor.Role != ActorRole.Owner) return Results.Forbid();
 
@@ -345,7 +345,7 @@ public static class OwnerWorkspaceExtendedEndpoints
         BuildZyncDbContext db,
         CancellationToken ct)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, ct);
+        var resolved = await TenderSessionActor.ResolveAsync(http, ct);
         if (!resolved.Authenticated || resolved.Actor is null) return Results.Unauthorized();
         if (resolved.Actor.Role != ActorRole.Owner) return Results.Forbid();
 
@@ -392,7 +392,7 @@ public static class OwnerWorkspaceExtendedEndpoints
         BuildZyncDbContext db,
         CancellationToken ct)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, ct);
+        var resolved = await TenderSessionActor.ResolveAsync(http, ct);
         if (!resolved.Authenticated || resolved.Actor is null) return Results.Unauthorized();
         if (resolved.Actor.Role != ActorRole.Owner) return Results.Forbid();
 
@@ -430,7 +430,7 @@ public static class OwnerWorkspaceExtendedEndpoints
         BuildZyncDbContext db,
         CancellationToken ct)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, ct);
+        var resolved = await TenderSessionActor.ResolveAsync(http, ct);
         if (!resolved.Authenticated || resolved.Actor is null) return Results.Unauthorized();
         if (resolved.Actor.Role != ActorRole.Owner) return Results.Forbid();
 

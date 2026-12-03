@@ -7,21 +7,21 @@ using BuildZync.Domain.Modules.Tender.Quotations;
 
 namespace BuildZync.Application.Features.TenderApi;
 
-public static class M2RequestMaps
+public static class TenderRequestMaps
 {
     public const bool RejectPastSubmissionDeadline = false;
 
     public const bool QuotationRequiresAcceptedInvitation = false;
 
-    public static M2Mapped<DraftCreateInput> CreateDraft(OwnerProjectWriteRequest? request) =>
+    public static TenderMapped<DraftCreateInput> CreateDraft(OwnerProjectWriteRequest? request) =>
         Draft(request, static (title, district, location, projectType, projectId, ownerId) =>
             new DraftCreateInput(title, district, location, projectType, projectId, ownerId));
 
-    public static M2Mapped<DraftEditInput> EditDraft(OwnerProjectWriteRequest? request) =>
+    public static TenderMapped<DraftEditInput> EditDraft(OwnerProjectWriteRequest? request) =>
         Draft(request, static (title, district, location, projectType, projectId, ownerId) =>
             new DraftEditInput(title, district, location, projectType, projectId, ownerId));
 
-    public static M2Mapped<ContractorDirectoryFilter> DirectoryQuery(IReadOnlyDictionary<string, string?>? query)
+    public static TenderMapped<ContractorDirectoryFilter> DirectoryQuery(IReadOnlyDictionary<string, string?>? query)
     {
         if (query is not null)
         {
@@ -30,14 +30,14 @@ public static class M2RequestMaps
                 if (string.Equals(key, "page", StringComparison.OrdinalIgnoreCase)
                     || string.Equals(key, "pageSize", StringComparison.OrdinalIgnoreCase))
                 {
-                    return M2Mapped<ContractorDirectoryFilter>.Reject("pagination-unsupported");
+                    return TenderMapped<ContractorDirectoryFilter>.Reject("pagination-unsupported");
                 }
 
                 if (!string.Equals(key, "district", StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(key, "cidaGrade", StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(key, "category", StringComparison.OrdinalIgnoreCase))
                 {
-                    return M2Mapped<ContractorDirectoryFilter>.Reject("search-unsupported");
+                    return TenderMapped<ContractorDirectoryFilter>.Reject("search-unsupported");
                 }
             }
         }
@@ -53,62 +53,62 @@ public static class M2RequestMaps
         });
     }
 
-    public static M2Mapped<ContractorDirectoryFilter> Directory(ContractorDirectoryQuery? query)
+    public static TenderMapped<ContractorDirectoryFilter> Directory(ContractorDirectoryQuery? query)
     {
         if (!string.IsNullOrWhiteSpace(query?.Search)
             || !string.IsNullOrWhiteSpace(query?.Specialization)
             || query?.SavedOnly is not null)
         {
-            return M2Mapped<ContractorDirectoryFilter>.Reject("search-unsupported");
+            return TenderMapped<ContractorDirectoryFilter>.Reject("search-unsupported");
         }
 
         if (query?.Page is not null || query?.PageSize is not null)
         {
-            return M2Mapped<ContractorDirectoryFilter>.Reject("pagination-unsupported");
+            return TenderMapped<ContractorDirectoryFilter>.Reject("pagination-unsupported");
         }
 
-        return M2Mapped<ContractorDirectoryFilter>.Accept(
+        return TenderMapped<ContractorDirectoryFilter>.Accept(
             new ContractorDirectoryFilter(query?.District, query?.CidaGrade, query?.Category));
     }
 
-    public static M2Mapped<InvitationIssueInput> Issue(string projectId, TenderIssueRequest? request)
+    public static TenderMapped<InvitationIssueInput> Issue(string projectId, TenderIssueRequest? request)
     {
         if (request is null)
         {
-            return M2Mapped<InvitationIssueInput>.Reject("invalid-metadata");
+            return TenderMapped<InvitationIssueInput>.Reject("invalid-metadata");
         }
 
         if (!string.IsNullOrWhiteSpace(request.ProjectId))
         {
-            return M2Mapped<InvitationIssueInput>.Reject("client-project-id-rejected");
+            return TenderMapped<InvitationIssueInput>.Reject("client-project-id-rejected");
         }
 
         if (!string.IsNullOrWhiteSpace(request.OwnerUserId))
         {
-            return M2Mapped<InvitationIssueInput>.Reject("client-owner-rejected");
+            return TenderMapped<InvitationIssueInput>.Reject("client-owner-rejected");
         }
 
         if (!string.IsNullOrWhiteSpace(request.IdempotencyKey))
         {
-            return M2Mapped<InvitationIssueInput>.Reject("idempotency-unsupported");
+            return TenderMapped<InvitationIssueInput>.Reject("idempotency-unsupported");
         }
 
         if (request.DiscloseBudget == true)
         {
-            return M2Mapped<InvitationIssueInput>.Reject("budget-unsupported");
+            return TenderMapped<InvitationIssueInput>.Reject("budget-unsupported");
         }
 
         if (request.Mode is not (InvitationKinds.DirectQuotation or InvitationKinds.Competitive))
         {
-            return M2Mapped<InvitationIssueInput>.Reject("invalid-metadata");
+            return TenderMapped<InvitationIssueInput>.Reject("invalid-metadata");
         }
 
         if (!TryDate(request.SubmissionDeadline, out var deadline))
         {
-            return M2Mapped<InvitationIssueInput>.Reject("invalid-metadata");
+            return TenderMapped<InvitationIssueInput>.Reject("invalid-metadata");
         }
 
-        return M2Mapped<InvitationIssueInput>.Accept(new InvitationIssueInput(
+        return TenderMapped<InvitationIssueInput>.Accept(new InvitationIssueInput(
             projectId,
             request.Mode,
             request.ContractorOrgIds,
@@ -117,71 +117,71 @@ public static class M2RequestMaps
             null));
     }
 
-    public static M2Mapped<InvitationResponseInput> Decline(string invitationId, TenderDeclineRequest? request)
+    public static TenderMapped<InvitationResponseInput> Decline(string invitationId, TenderDeclineRequest? request)
     {
         if (!string.IsNullOrWhiteSpace(request?.ReasonCode))
         {
-            return M2Mapped<InvitationResponseInput>.Reject("reason-code-unsupported");
+            return TenderMapped<InvitationResponseInput>.Reject("reason-code-unsupported");
         }
 
         if (!string.IsNullOrWhiteSpace(request?.OrganisationId))
         {
-            return M2Mapped<InvitationResponseInput>.Reject("client-organisation-rejected");
+            return TenderMapped<InvitationResponseInput>.Reject("client-organisation-rejected");
         }
 
-        return M2Mapped<InvitationResponseInput>.Accept(new InvitationResponseInput(
+        return TenderMapped<InvitationResponseInput>.Accept(new InvitationResponseInput(
             invitationId,
             InvitationDecisions.Decline,
             request?.Explanation,
             null));
     }
 
-    public static M2Mapped<InvitationResponseInput> Accept(string invitationId, TenderAcceptRequest? request)
+    public static TenderMapped<InvitationResponseInput> Accept(string invitationId, TenderAcceptRequest? request)
     {
         if (request is not null)
         {
-            return M2Mapped<InvitationResponseInput>.Reject("invalid-metadata");
+            return TenderMapped<InvitationResponseInput>.Reject("invalid-metadata");
         }
 
-        return M2Mapped<InvitationResponseInput>.Accept(new InvitationResponseInput(
+        return TenderMapped<InvitationResponseInput>.Accept(new InvitationResponseInput(
             invitationId,
             InvitationDecisions.Accept,
             null,
             null));
     }
 
-    public static M2Mapped<QuotationDraftInput> Quotation(string invitationId, QuotationWriteRequest? request)
+    public static TenderMapped<QuotationDraftInput> Quotation(string invitationId, QuotationWriteRequest? request)
     {
         if (request is null)
         {
-            return M2Mapped<QuotationDraftInput>.Reject("invalid-metadata");
+            return TenderMapped<QuotationDraftInput>.Reject("invalid-metadata");
         }
 
         if (request.EstimatedDurationDays is not null)
         {
-            return M2Mapped<QuotationDraftInput>.Reject("duration-unit-unsupported");
+            return TenderMapped<QuotationDraftInput>.Reject("duration-unit-unsupported");
         }
 
         if (!string.IsNullOrWhiteSpace(request.OrganisationId))
         {
-            return M2Mapped<QuotationDraftInput>.Reject("client-organisation-rejected");
+            return TenderMapped<QuotationDraftInput>.Reject("client-organisation-rejected");
         }
 
         if (!string.IsNullOrWhiteSpace(request.ProjectId))
         {
-            return M2Mapped<QuotationDraftInput>.Reject("client-project-rejected");
+            return TenderMapped<QuotationDraftInput>.Reject("client-project-rejected");
         }
 
         DateOnly? start = null;
         DateOnly? completion = null;
         if (request.ProposedStartDate is not null && !TryDate(request.ProposedStartDate, out start))
         {
-            return M2Mapped<QuotationDraftInput>.Reject("invalid-metadata");
+            return TenderMapped<QuotationDraftInput>.Reject("invalid-metadata");
         }
 
         if (request.EstimatedCompletionDate is not null && !TryDate(request.EstimatedCompletionDate, out completion))
         {
-            return M2Mapped<QuotationDraftInput>.Reject("invalid-metadata");
+            return TenderMapped<QuotationDraftInput>.Reject("invalid-metadata");
         }
 
         var lines = request.BoqLines?.Select(line => new QuotationLineInput(
@@ -194,7 +194,7 @@ public static class M2RequestMaps
             line.IsOptional,
             line.SortOrder)).ToArray();
 
-        return M2Mapped<QuotationDraftInput>.Accept(new QuotationDraftInput(
+        return TenderMapped<QuotationDraftInput>.Accept(new QuotationDraftInput(
             invitationId,
             null,
             null,
@@ -207,11 +207,11 @@ public static class M2RequestMaps
     }
 
     public static bool SessionCanOwn(ActorContext? actor, string? clientOrganisationId) =>
-        M2ActorRules.IsAuthenticated(actor)
+        TenderActorRules.IsAuthenticated(actor)
         && string.IsNullOrWhiteSpace(clientOrganisationId)
-        && !M2ActorRules.TrustActorOrganisationId;
+        && !TenderActorRules.TrustActorOrganisationId;
 
-    private static M2Mapped<T> Draft<T>(
+    private static TenderMapped<T> Draft<T>(
         OwnerProjectWriteRequest? request,
         Func<string?, string?, string?, string?, string?, string?, T> create)
     {
@@ -221,26 +221,26 @@ public static class M2RequestMaps
             || string.IsNullOrWhiteSpace(request.Location)
             || string.IsNullOrWhiteSpace(request.ProjectType))
         {
-            return M2Mapped<T>.Reject("invalid-metadata");
+            return TenderMapped<T>.Reject("invalid-metadata");
         }
 
         var unpersisted = UnpersistedDraftFields(request);
         if (unpersisted.Count > 0)
         {
-            return M2Mapped<T>.Reject("field-not-persisted", string.Join(",", unpersisted));
+            return TenderMapped<T>.Reject("field-not-persisted", string.Join(",", unpersisted));
         }
 
         if (!string.IsNullOrWhiteSpace(request.ProjectId))
         {
-            return M2Mapped<T>.Reject("client-project-id-rejected");
+            return TenderMapped<T>.Reject("client-project-id-rejected");
         }
 
         if (!string.IsNullOrWhiteSpace(request.OwnerUserId))
         {
-            return M2Mapped<T>.Reject("client-owner-rejected");
+            return TenderMapped<T>.Reject("client-owner-rejected");
         }
 
-        return M2Mapped<T>.Accept(create(
+        return TenderMapped<T>.Accept(create(
             request.Title.Trim(),
             request.District.Trim(),
             request.Location.Trim(),
@@ -280,9 +280,9 @@ public static class M2RequestMaps
     }
 }
 
-public sealed record M2Mapped<T>(bool Accepted, string? Failure, T? Value, string? Detail = null)
+public sealed record TenderMapped<T>(bool Accepted, string? Failure, T? Value, string? Detail = null)
 {
-    public static M2Mapped<T> Accept(T value) => new(true, null, value);
+    public static TenderMapped<T> Accept(T value) => new(true, null, value);
 
-    public static M2Mapped<T> Reject(string failure, string? detail = null) => new(false, failure, default, detail);
+    public static TenderMapped<T> Reject(string failure, string? detail = null) => new(false, failure, default, detail);
 }

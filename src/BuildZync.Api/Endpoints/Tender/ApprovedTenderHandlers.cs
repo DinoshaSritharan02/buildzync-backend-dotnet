@@ -10,20 +10,20 @@ namespace BuildZync.Api.Endpoints.Tender;
 /// <summary>
 /// Handler methods for the seven approved operations. They are not mapped by Program.
 /// </summary>
-public static class M2ApprovedHandlers
+public static class ApprovedTenderHandlers
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
     public static async Task<IResult> CreateProject(
         HttpContext http,
         OwnerProjectWriteRequest? request,
-        [FromServices] M2ApprovedOperations operations,
+        [FromServices] ApprovedTenderOperations operations,
         CancellationToken cancellationToken)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var actor = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (!actor.Authenticated)
         {
-            return Problem(M2HandlerResult.Problem("unauthenticated", http.TraceIdentifier));
+            return Problem(TenderHandlerResult.Problem("unauthenticated", http.TraceIdentifier));
         }
 
         return ToResult(await operations.CreateProjectAsync(actor.Actor, request, http.TraceIdentifier, cancellationToken));
@@ -32,13 +32,13 @@ public static class M2ApprovedHandlers
     public static async Task<IResult> ReadProject(
         HttpContext http,
         string projectId,
-        [FromServices] M2ApprovedOperations operations,
+        [FromServices] ApprovedTenderOperations operations,
         CancellationToken cancellationToken)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var actor = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (!actor.Authenticated)
         {
-            return Problem(M2HandlerResult.Problem("unauthenticated", http.TraceIdentifier));
+            return Problem(TenderHandlerResult.Problem("unauthenticated", http.TraceIdentifier));
         }
 
         return ToResult(await operations.ReadProjectAsync(actor.Actor, projectId, http.TraceIdentifier, cancellationToken));
@@ -48,13 +48,13 @@ public static class M2ApprovedHandlers
         HttpContext http,
         string projectId,
         OwnerProjectWriteRequest? request,
-        [FromServices] M2ApprovedOperations operations,
+        [FromServices] ApprovedTenderOperations operations,
         CancellationToken cancellationToken)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var actor = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (!actor.Authenticated)
         {
-            return Problem(M2HandlerResult.Problem("unauthenticated", http.TraceIdentifier));
+            return Problem(TenderHandlerResult.Problem("unauthenticated", http.TraceIdentifier));
         }
 
         var ifMatch = http.Request.Headers.IfMatch.Count == 1
@@ -71,7 +71,7 @@ public static class M2ApprovedHandlers
 
     public static async Task<IResult> SearchDirectory(
         HttpContext http,
-        [FromServices] M2ApprovedOperations operations,
+        [FromServices] ApprovedTenderOperations operations,
         CancellationToken cancellationToken)
     {
         var query = new Dictionary<string, string?>(StringComparer.OrdinalIgnoreCase);
@@ -79,7 +79,7 @@ public static class M2ApprovedHandlers
         {
             if (pair.Value.Count != 1)
             {
-                return Problem(M2HandlerResult.Problem("invalid-metadata", http.TraceIdentifier));
+                return Problem(TenderHandlerResult.Problem("invalid-metadata", http.TraceIdentifier));
             }
 
             query[pair.Key] = pair.Value.ToString();
@@ -92,13 +92,13 @@ public static class M2ApprovedHandlers
         HttpContext http,
         string projectId,
         string tenderId,
-        [FromServices] M2ApprovedOperations operations,
+        [FromServices] ApprovedTenderOperations operations,
         CancellationToken cancellationToken)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var actor = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (!actor.Authenticated)
         {
-            return Problem(M2HandlerResult.Problem("unauthenticated", http.TraceIdentifier));
+            return Problem(TenderHandlerResult.Problem("unauthenticated", http.TraceIdentifier));
         }
 
         return ToResult(await operations.CompareBidsAsync(
@@ -113,13 +113,13 @@ public static class M2ApprovedHandlers
         HttpContext http,
         string tenderId,
         TenderDeclineRequest? request,
-        [FromServices] M2ApprovedOperations operations,
+        [FromServices] ApprovedTenderOperations operations,
         CancellationToken cancellationToken)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var actor = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (!actor.Authenticated)
         {
-            return Problem(M2HandlerResult.Problem("unauthenticated", http.TraceIdentifier));
+            return Problem(TenderHandlerResult.Problem("unauthenticated", http.TraceIdentifier));
         }
 
         return ToResult(await operations.DeclineInvitationAsync(
@@ -133,18 +133,18 @@ public static class M2ApprovedHandlers
     public static async Task<IResult> AcceptInvitation(
         HttpContext http,
         string tenderId,
-        [FromServices] M2ApprovedOperations operations,
+        [FromServices] ApprovedTenderOperations operations,
         CancellationToken cancellationToken)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var actor = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (!actor.Authenticated)
         {
-            return Problem(M2HandlerResult.Problem("unauthenticated", http.TraceIdentifier));
+            return Problem(TenderHandlerResult.Problem("unauthenticated", http.TraceIdentifier));
         }
 
         if (await AcceptBodyIsPresentAsync(http.Request, cancellationToken))
         {
-            return Problem(M2HandlerResult.Problem("invalid-metadata", http.TraceIdentifier));
+            return Problem(TenderHandlerResult.Problem("invalid-metadata", http.TraceIdentifier));
         }
 
         return ToResult(await operations.AcceptInvitationAsync(
@@ -195,14 +195,14 @@ public static class M2ApprovedHandlers
         return read > 0;
     }
 
-    private static IResult ToResult(M2HandlerResult result) =>
+    private static IResult ToResult(TenderHandlerResult result) =>
         new EtagJsonResult(
             result.StatusCode,
             result.Body,
             result.ETag,
             result.Body is ApiProblem ? ApiProblem.MediaType : "application/json");
 
-    private static IResult Problem(M2HandlerResult result) => ToResult(result);
+    private static IResult Problem(TenderHandlerResult result) => ToResult(result);
 
     private sealed class EtagJsonResult(int statusCode, object body, string? etag, string contentType) : IResult
     {

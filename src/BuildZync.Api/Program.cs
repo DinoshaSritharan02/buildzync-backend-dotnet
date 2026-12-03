@@ -219,7 +219,7 @@ else if ((configuredSigningThumbprints.Length > 0 || !string.IsNullOrWhiteSpace(
 }
 
 // Existing Dev2 features
-builder.Services.AddDev2ActiveAndAdminSkeletons();
+builder.Services.AddExecutionAndAdminPolicies();
 
 // Synthetic fixtures: disabled in Production
 var enableSyntheticFixtures =
@@ -227,7 +227,7 @@ var enableSyntheticFixtures =
         "BuildZync:EnableSyntheticFixtures",
         false);
 
-builder.Services.AddDev2SyntheticActiveFixtures(
+builder.Services.AddSyntheticExecutionFixtures(
     builder.Environment,
     enableSyntheticFixtures);
 
@@ -249,6 +249,21 @@ if (app.Environment.IsDevelopment())
 {
     app.UseBuildZyncSwaggerUi();
 }
+
+app.Use(async (context, next) =>
+{
+    try
+    {
+        await next();
+    }
+    catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+    {
+        if (!context.Response.HasStarted)
+        {
+            context.Response.StatusCode = 499; // Client Closed Request
+        }
+    }
+});
 
 app.UseForwardedHeaders();
 if (!app.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(containerPort))
@@ -323,10 +338,10 @@ app.MapAdminVerificationAndAuditEndpoints();
 app.MapAdminPlatformDirectoryEndpoints();
 
 // Tender & Shared Active Project Endpoints
-app.MapApprovedM2Handlers();
-app.MapM2CoreEndpoints();
+app.MapApprovedTenderHandlers();
+app.MapTenderCoreEndpoints();
 app.MapAgreementLifecycleEndpoints();
-app.MapM2TenderExtendedEndpoints();
+app.MapTenderExtendedEndpoints();
 app.MapActiveProjectSkeletonEndpoints();
 app.MapActiveProjectReadEndpoints();
 app.MapSharedTaskEndpoints();

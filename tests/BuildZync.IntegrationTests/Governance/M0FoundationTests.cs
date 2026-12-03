@@ -443,7 +443,7 @@ public class M0FoundationTests
         Assert.DoesNotContain("Database.Migrate", program, StringComparison.Ordinal);
         Assert.Contains("AddBuildZyncApplication(", program, StringComparison.Ordinal);
         Assert.Contains("AddBuildZyncPersistence(", program, StringComparison.Ordinal);
-        Assert.Contains("AddDev2ActiveAndAdminSkeletons(", program, StringComparison.Ordinal);
+        Assert.Contains("AddExecutionAndAdminPolicies(", program, StringComparison.Ordinal);
         Assert.Contains("MapActiveProjectSkeletonEndpoints(", program, StringComparison.Ordinal);
         Assert.Contains("MapAdminGovernanceSkeletonEndpoints(", program, StringComparison.Ordinal);
         foreach (var project in new[]

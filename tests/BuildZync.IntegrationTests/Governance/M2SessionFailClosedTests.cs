@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Reflection;
 using System.Security.Claims;
 using BuildZync.Api.Authentication;
@@ -30,8 +30,8 @@ public sealed class M2SessionFailClosedTests
         Assert.Contains(M2LiveBearerReadiness.PreparedCases, prepared => prepared.Id == "client-organisation-claim-ignored");
 
         Assert.False(SessionProductionGate.IssuanceApproved);
-        Assert.True(M2ApprovedEndpointMap.MountedOnHost);
-        Assert.True(M2CoreEndpoints.RoutesPublished);
+        Assert.True(ApprovedTenderEndpointMap.MountedOnHost);
+        Assert.True(TenderCoreEndpoints.RoutesPublished);
     }
 
     [Fact]
@@ -91,10 +91,10 @@ public sealed class M2SessionFailClosedTests
         var partialGuard = program.IndexOf("must be configured together", StringComparison.Ordinal);
         Assert.True(absentBranch > 0);
         Assert.True(partialGuard > absentBranch);
-        Assert.Contains("MapApprovedM2Handlers", program, StringComparison.Ordinal);
-        Assert.Contains("MapM2CoreEndpoints", program, StringComparison.Ordinal);
+        Assert.Contains("MapApprovedTenderHandlers", program, StringComparison.Ordinal);
+        Assert.Contains("MapTenderCoreEndpoints", program, StringComparison.Ordinal);
 
-        var map = SourceFile("src", "BuildZync.Api", "Endpoints", "Tender", "M2ApprovedEndpointMap.cs");
+        var map = SourceFile("src", "BuildZync.Api", "Endpoints", "Tender", "ApprovedTenderEndpointMap.cs");
         Assert.Contains("MountedOnHost = true", map, StringComparison.Ordinal);
         Assert.Equal(6, CountOf(map, ".RequireAuthorization()"));
         var directory = map.IndexOf("MapGet(\"/v1/public/contractors\"", StringComparison.Ordinal);
@@ -107,7 +107,7 @@ public sealed class M2SessionFailClosedTests
     public async Task Anonymous_session_and_a_client_org_claim_do_not_supply_an_organisation()
     {
         var anonymous = new DefaultHttpContext();
-        var missing = await M2SessionActor.ResolveAsync(anonymous, CancellationToken.None);
+        var missing = await TenderSessionActor.ResolveAsync(anonymous, CancellationToken.None);
         Assert.False(missing.Authenticated);
         Assert.Null(missing.Actor);
 
@@ -119,11 +119,11 @@ public sealed class M2SessionFailClosedTests
             new Claim("org", "org_forged")
         ], authenticationType: "Bearer"));
         forged.RequestServices = new OrgResolverServices();
-        var actor = await M2SessionActor.ResolveAsync(forged, CancellationToken.None);
+        var actor = await TenderSessionActor.ResolveAsync(forged, CancellationToken.None);
         Assert.True(actor.Authenticated);
         Assert.Equal("usr_pm", actor.Actor!.UserId);
         Assert.Null(actor.Actor.OrganisationId);
-        Assert.False(M2ActorRules.TrustActorOrganisationId);
+        Assert.False(TenderActorRules.TrustActorOrganisationId);
     }
 
     private static InvalidOperationException StartupFailure(Action start)

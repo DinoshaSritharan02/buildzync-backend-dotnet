@@ -18,9 +18,9 @@ namespace BuildZync.Application.DependencyInjection;
 /// Dev2 M0 composition helpers. Production hosts register governance policy only;
 /// synthetic fixtures require an explicit non-production flag.
 /// </summary>
-public static class Dev2ModuleServiceCollectionExtensions
+public static class ExecutionModuleServiceCollectionExtensions
 {
-    public static IServiceCollection AddDev2ActiveAndAdminSkeletons(this IServiceCollection services)
+    public static IServiceCollection AddExecutionAndAdminPolicies(this IServiceCollection services)
     {
         services.AddSingleton<AdminMetadataProjectionPolicy>();
         services.AddSingleton<AdminAnnouncementProjectionPolicy>();
@@ -43,7 +43,7 @@ public static class Dev2ModuleServiceCollectionExtensions
     /// <summary>
     /// Registers fake Active Project read client for tests / local mocks only.
     /// </summary>
-    public static IServiceCollection AddDev2SyntheticActiveFixtures(
+    public static IServiceCollection AddSyntheticExecutionFixtures(
         this IServiceCollection services,
         IHostEnvironment environment,
         bool enableSyntheticFixtures)

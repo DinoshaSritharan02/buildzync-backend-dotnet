@@ -3,7 +3,7 @@ namespace BuildZync.Application.Features.TenderApi;
 /// <summary>
 /// Register-checked M2 core operations. Published stays false until sign-off.
 /// </summary>
-public static class M2CoreRouteCatalog
+public static class TenderCoreRouteCatalog
 {
     public const string ApprovalPending = "PENDING";
 
@@ -13,7 +13,7 @@ public static class M2CoreRouteCatalog
 
     public const string RegisterApproved = "approved_limited_2026-11-26";
 
-    public static IReadOnlyList<M2RouteContract> Operations { get; } =
+    public static IReadOnlyList<TenderRouteContract> Operations { get; } =
     [
         Route("POST", "/v1/owner/projects", "OWNER", "OwnerDraftApplicationService.CreateAsync", approved: true),
         Route("GET", "/v1/owner/projects/{projectId}", "OWNER", "OwnerDraftApplicationService.ReadAsync", approved: true),
@@ -35,10 +35,10 @@ public static class M2CoreRouteCatalog
         Route("POST", "/v1/contractor/tenders/{tenderId}/accept", "CONTRACTOR_PM", "PrivateInvitationApplicationService.RespondAsync", approved: true)
     ];
 
-    public static M2RouteContract AcceptProposal =>
+    public static TenderRouteContract AcceptProposal =>
         Operations.Single(operation => operation.Path.EndsWith("/accept", StringComparison.Ordinal));
 
-    private static M2RouteContract Route(string method, string path, string actor, string? service, bool approved) =>
+    private static TenderRouteContract Route(string method, string path, string actor, string? service, bool approved) =>
         new(
             method,
             path,
@@ -49,7 +49,7 @@ public static class M2CoreRouteCatalog
             RegisterStatus: approved ? RegisterApproved : RegisterProvisional);
 }
 
-public sealed record M2RouteContract(
+public sealed record TenderRouteContract(
     string Method,
     string Path,
     string Actor,

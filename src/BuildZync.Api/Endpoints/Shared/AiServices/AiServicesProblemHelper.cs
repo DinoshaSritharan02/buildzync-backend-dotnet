@@ -10,7 +10,7 @@ internal static class AiServicesProblemHelper
 {
     public static IResult Problem(string? failure, string traceId, string? detail = null)
     {
-        var mapped = M2ProblemMapper.FromFailure(failure, traceId, detail);
+        var mapped = TenderProblemMapper.FromFailure(failure, traceId, detail);
         return Results.Json(mapped, statusCode: mapped.Status, contentType: ApiProblem.MediaType);
     }
 }

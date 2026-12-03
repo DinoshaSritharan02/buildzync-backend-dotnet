@@ -36,7 +36,7 @@ public static class OwnerAdvisoryEndpoints
         [FromServices] OwnerAdvisoryService service,
         CancellationToken ct)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, ct);
+        var actor = await TenderSessionActor.ResolveAsync(http, ct);
         if (!actor.Authenticated) return AiServicesProblemHelper.Problem("unauthenticated", http.TraceIdentifier);
 
         var outcome = await service.MatchAsync(actor.Actor, input, quota: null, ct);
@@ -50,7 +50,7 @@ public static class OwnerAdvisoryEndpoints
         [FromServices] OwnerAdvisoryService service,
         CancellationToken ct)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, ct);
+        var actor = await TenderSessionActor.ResolveAsync(http, ct);
         if (!actor.Authenticated) return AiServicesProblemHelper.Problem("unauthenticated", http.TraceIdentifier);
 
         var outcome = await service.DraftScopeAsync(actor.Actor, input, quota: null, ct);
@@ -64,7 +64,7 @@ public static class OwnerAdvisoryEndpoints
         [FromServices] OwnerAdvisoryService service,
         CancellationToken ct)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, ct);
+        var actor = await TenderSessionActor.ResolveAsync(http, ct);
         if (!actor.Authenticated) return AiServicesProblemHelper.Problem("unauthenticated", http.TraceIdentifier);
 
         var outcome = await service.ReviewBudgetAsync(actor.Actor, input, quota: null, ct);

@@ -106,13 +106,13 @@ public sealed record CompanyBoqEstimateRequest(
     string? InvitationId = null,
     string? DrawingUrl = null);
 
-public static class M2CoreEndpoints
+public static class TenderCoreEndpoints
 {
     public const bool RoutesPublished = true;
 
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
 
-    public static IEndpointRouteBuilder MapM2CoreEndpoints(this IEndpointRouteBuilder endpoints)
+    public static IEndpointRouteBuilder MapTenderCoreEndpoints(this IEndpointRouteBuilder endpoints)
     {
         ArgumentNullException.ThrowIfNull(endpoints);
 
@@ -181,7 +181,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var (gate, projects) = await drafts.ListForOwnerAsync(resolved.Actor, cancellationToken);
         if (!gate.Succeeded)
         {
@@ -218,7 +218,7 @@ public static class M2CoreEndpoints
                 .Where(p => string.Equals(p.Status, OwnerDraftRules.StoredDraftStatus, StringComparison.Ordinal)
                     && !activeRoundsByProject.ContainsKey(p.Id)
                     && !pendingAgreementProjectIds.Contains(p.Id))
-                .Select(M2ResponseMaps.Project)
+                .Select(TenderResponseMaps.Project)
                 .ToArray();
             return JsonResult(StatusCodes.Status200OK, new { items = draftItems });
         }
@@ -263,7 +263,7 @@ public static class M2CoreEndpoints
             var claimed = claims.Where(c => c.ProjectId == p.Id).Sum(c => c.TotalClaimedMinorUnits);
             var reported = pubTasks.Count > 0 ? pubTasks.Average(t => (double)t.CompletionPct) : (p.Status == "COMPLETED" ? 100.0 : 0.0);
             var accepted = pubTasks.Count > 0 ? pubTasks.Count(t => t.OwnerAccepted) * 100.0 / pubTasks.Count : (p.Status == "COMPLETED" ? 100.0 : 0.0);
-            var mapped = M2ResponseMaps.Project(p);
+            var mapped = TenderResponseMaps.Project(p);
             activeRoundsByProject.TryGetValue(p.Id, out var activeRound);
             var isDirectRound = activeRound is not null
                 && (string.Equals(activeRound.Kind, "DirectQuotation", StringComparison.OrdinalIgnoreCase)
@@ -333,7 +333,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.Owner) return ProblemResult("wrong-role", http.TraceIdentifier);
 
@@ -370,7 +370,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var read = await drafts.ReadAsync(resolved.Actor, projectId, cancellationToken);
         if (!read.Succeeded || read.Project is null)
         {
@@ -393,7 +393,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var read = await drafts.ReadAsync(resolved.Actor, projectId, cancellationToken);
         if (!read.Succeeded || read.Project is null || resolved.Actor is null)
         {
@@ -477,7 +477,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var read = await drafts.ReadAsync(resolved.Actor, projectId, cancellationToken);
         if (!read.Succeeded || read.Project is null)
         {
@@ -544,7 +544,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.Owner) return ProblemResult("wrong-role", http.TraceIdentifier);
 
@@ -562,7 +562,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.Owner) return ProblemResult("wrong-role", http.TraceIdentifier);
 
@@ -605,7 +605,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.Owner) return ProblemResult("wrong-role", http.TraceIdentifier);
 
@@ -622,14 +622,14 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.Owner) return ProblemResult("wrong-role", http.TraceIdentifier);
 
         var (ok, req) = await ReadJsonAsync<TenderIssueRequest>(http.Request, cancellationToken);
         if (!ok) return ProblemResult("invalid-metadata", http.TraceIdentifier);
 
-        var mapped = M2RequestMaps.Issue(projectId, req);
+        var mapped = TenderRequestMaps.Issue(projectId, req);
         if (!mapped.Accepted) return ProblemResult(mapped.Failure, http.TraceIdentifier);
 
         var outcome = await service.IssueAsync(resolved.Actor, mapped.Value!, cancellationToken);
@@ -666,7 +666,7 @@ public static class M2CoreEndpoints
             await db.SaveChangesAsync(cancellationToken);
         }
 
-        return JsonResult(StatusCodes.Status201Created, M2ResponseMaps.Round(outcome.Round, outcome.Invitations));
+        return JsonResult(StatusCodes.Status201Created, TenderResponseMaps.Round(outcome.Round, outcome.Invitations));
     }
 
     private static async Task<IResult> ReadOwnerTenders(
@@ -676,7 +676,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var outcome = await service.ReadForOwnerAsync(resolved.Actor, projectId, cancellationToken);
         if (!outcome.Succeeded || outcome.Invitations is null)
         {
@@ -775,7 +775,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.Owner) return ProblemResult("wrong-role", http.TraceIdentifier);
 
@@ -814,7 +814,7 @@ public static class M2CoreEndpoints
             }
         }
         await db.SaveChangesAsync(cancellationToken);
-        return JsonResult(StatusCodes.Status200OK, M2ResponseMaps.Round(round, invitations));
+        return JsonResult(StatusCodes.Status200OK, TenderResponseMaps.Round(round, invitations));
     }
 
     private static async Task<IResult> CancelSingleInvitation(
@@ -824,7 +824,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.Owner) return ProblemResult("wrong-role", http.TraceIdentifier);
 
@@ -851,7 +851,7 @@ public static class M2CoreEndpoints
             doc.RevokedAt = now;
         }
         await db.SaveChangesAsync(cancellationToken);
-        return JsonResult(StatusCodes.Status200OK, M2ResponseMaps.Invitation(invitation));
+        return JsonResult(StatusCodes.Status200OK, TenderResponseMaps.Invitation(invitation));
     }
 
     private static async Task<IResult> PublishAddendum(
@@ -860,7 +860,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.Owner) return ProblemResult("wrong-role", http.TraceIdentifier);
 
@@ -899,14 +899,14 @@ public static class M2CoreEndpoints
         PrivateInvitationApplicationService service,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var outcome = await service.ListOwnAsync(resolved.Actor, cancellationToken);
         if (!outcome.Succeeded || outcome.Invitations is null)
         {
             return ProblemResult(outcome.Failure, http.TraceIdentifier);
         }
 
-        return JsonResult(StatusCodes.Status200OK, new { items = outcome.Invitations.Select(M2ResponseMaps.Invitation).ToArray() });
+        return JsonResult(StatusCodes.Status200OK, new { items = outcome.Invitations.Select(TenderResponseMaps.Invitation).ToArray() });
     }
 
     private static async Task<Dictionary<string, string>> ReadScopeDescriptionsAsync(
@@ -968,7 +968,7 @@ public static class M2CoreEndpoints
         IObjectStorageService storage,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var outcome = await service.ListOwnAsync(resolved.Actor, cancellationToken);
         if (!outcome.Succeeded || outcome.Invitations is null)
         {
@@ -1116,7 +1116,7 @@ public static class M2CoreEndpoints
         IObjectStorageService storage,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var outcome = await service.ReadOwnAsync(resolved.Actor, tenderId, cancellationToken);
         if (!outcome.Succeeded || outcome.Invitations is null || outcome.Invitations.Count != 1)
         {
@@ -1158,7 +1158,7 @@ public static class M2CoreEndpoints
 
         return JsonResult(StatusCodes.Status200OK, new
         {
-            invitation = M2ResponseMaps.Invitation(invitation),
+            invitation = TenderResponseMaps.Invitation(invitation),
             project = project is null ? null : new
             {
                 project.Id,
@@ -1187,7 +1187,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var outcome = await service.ReadSharedDocumentAsync(resolved.Actor, tenderId, documentId, cancellationToken);
         if (!outcome.Succeeded || outcome.Document is null)
         {
@@ -1216,7 +1216,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var read = await service.ReadOwnAsync(resolved.Actor, tenderId, cancellationToken);
         if (!read.Succeeded || read.Invitations is null || read.Invitations.Count != 1 || resolved.Actor is null)
         {
@@ -1256,14 +1256,14 @@ public static class M2CoreEndpoints
         QuotationApplicationService service,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.ContractorPm) return ProblemResult("wrong-role", http.TraceIdentifier);
 
         var (ok, req) = await ReadJsonAsync<QuotationWriteRequest>(http.Request, cancellationToken);
         if (!ok) return ProblemResult("invalid-metadata", http.TraceIdentifier);
 
-        var mapped = M2RequestMaps.Quotation(tenderId, req);
+        var mapped = TenderRequestMaps.Quotation(tenderId, req);
         if (!mapped.Accepted) return ProblemResult(mapped.Failure, http.TraceIdentifier);
 
         var outcome = await service.CreateAsync(resolved.Actor, mapped.Value!, cancellationToken);
@@ -1272,7 +1272,7 @@ public static class M2CoreEndpoints
             return ProblemResult(outcome.Failure, http.TraceIdentifier);
         }
 
-        var dto = M2ResponseMaps.Quotation(outcome.Quotation, outcome.Lines);
+        var dto = TenderResponseMaps.Quotation(outcome.Quotation, outcome.Lines);
         return JsonResult(StatusCodes.Status201Created, dto, dto.ETag);
     }
 
@@ -1283,7 +1283,7 @@ public static class M2CoreEndpoints
         IQuotationStore quoteStore,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var outcome = await service.ListOwnAsync(resolved.Actor, tenderId, cancellationToken);
         if (!outcome.Succeeded || outcome.History is null)
         {
@@ -1294,7 +1294,7 @@ public static class M2CoreEndpoints
         foreach (var quotation in outcome.History)
         {
             var lines = await quoteStore.ListLinesAsync(quotation.Id, cancellationToken);
-            items.Add(M2ResponseMaps.Quotation(quotation, lines));
+            items.Add(TenderResponseMaps.Quotation(quotation, lines));
         }
 
         return JsonResult(StatusCodes.Status200OK, new { items });
@@ -1307,11 +1307,11 @@ public static class M2CoreEndpoints
         IQuotationStore quoteStore,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.ContractorPm) return ProblemResult("wrong-role", http.TraceIdentifier);
 
-        var precondition = M2Preconditions.ParseIfMatch(http.Request.Headers.IfMatch.ToString());
+        var precondition = TenderPreconditions.ParseIfMatch(http.Request.Headers.IfMatch.ToString());
         if (!precondition.Succeeded) return ProblemResult(precondition.Failure, http.TraceIdentifier);
 
         var existing = await quoteStore.FindQuotationAsync(quotationId, cancellationToken);
@@ -1320,7 +1320,7 @@ public static class M2CoreEndpoints
         var (ok, req) = await ReadJsonAsync<QuotationWriteRequest>(http.Request, cancellationToken);
         if (!ok) return ProblemResult("invalid-metadata", http.TraceIdentifier);
 
-        var mapped = M2RequestMaps.Quotation(existing.TenderInvitationId, req);
+        var mapped = TenderRequestMaps.Quotation(existing.TenderInvitationId, req);
         if (!mapped.Accepted) return ProblemResult(mapped.Failure, http.TraceIdentifier);
 
         var outcome = await service.ReplaceDraftAsync(resolved.Actor, quotationId, mapped.Value!, precondition.RowVersion, cancellationToken);
@@ -1329,7 +1329,7 @@ public static class M2CoreEndpoints
             return ProblemResult(outcome.Failure, http.TraceIdentifier);
         }
 
-        var dto = M2ResponseMaps.Quotation(outcome.Quotation, outcome.Lines);
+        var dto = TenderResponseMaps.Quotation(outcome.Quotation, outcome.Lines);
         return JsonResult(StatusCodes.Status200OK, dto, dto.ETag);
     }
 
@@ -1340,11 +1340,11 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.ContractorPm) return ProblemResult("wrong-role", http.TraceIdentifier);
 
-        var precondition = M2Preconditions.ParseIfMatch(http.Request.Headers.IfMatch.ToString());
+        var precondition = TenderPreconditions.ParseIfMatch(http.Request.Headers.IfMatch.ToString());
         if (!precondition.Succeeded) return ProblemResult(precondition.Failure, http.TraceIdentifier);
 
         var (ok, req) = await ReadJsonAsync<TenderAcceptRequest>(http.Request, cancellationToken);
@@ -1380,7 +1380,7 @@ public static class M2CoreEndpoints
         });
         await db.SaveChangesAsync(cancellationToken);
 
-        var dto = M2ResponseMaps.Quotation(outcome.Quotation, outcome.Lines);
+        var dto = TenderResponseMaps.Quotation(outcome.Quotation, outcome.Lines);
         return JsonResult(StatusCodes.Status200OK, dto, dto.ETag);
     }
 
@@ -1390,7 +1390,7 @@ public static class M2CoreEndpoints
         QuotationApplicationService service,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.ContractorPm) return ProblemResult("wrong-role", http.TraceIdentifier);
 
@@ -1403,7 +1403,7 @@ public static class M2CoreEndpoints
             return ProblemResult(outcome.Failure, http.TraceIdentifier);
         }
 
-        var dto = M2ResponseMaps.Quotation(outcome.Quotation, outcome.Lines);
+        var dto = TenderResponseMaps.Quotation(outcome.Quotation, outcome.Lines);
         return JsonResult(StatusCodes.Status201Created, dto, dto.ETag);
     }
 
@@ -1414,7 +1414,7 @@ public static class M2CoreEndpoints
         OwnerQuoteComparisonService comparisonService,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
 
         if (resolved.Actor.Role == ActorRole.Owner)
@@ -1433,7 +1433,7 @@ public static class M2CoreEndpoints
             return ProblemResult(outcome.Failure, http.TraceIdentifier);
         }
 
-        var contractorDto = M2ResponseMaps.Quotation(outcome.Quotation, outcome.Lines);
+        var contractorDto = TenderResponseMaps.Quotation(outcome.Quotation, outcome.Lines);
         return JsonResult(StatusCodes.Status200OK, contractorDto, contractorDto.ETag);
     }
 
@@ -1444,9 +1444,9 @@ public static class M2CoreEndpoints
         OwnerQuoteComparisonService service,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var outcome = await service.CompareAsync(resolved.Actor, projectId, null, cancellationToken);
-        var mapped = M2ResponseMaps.Comparison(outcome, tenderId);
+        var mapped = TenderResponseMaps.Comparison(outcome, tenderId);
         if (!mapped.Accepted)
         {
             return ProblemResult(mapped.Failure, http.TraceIdentifier);
@@ -1462,7 +1462,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var outcome = await service.ReadSubmittedAsync(resolved.Actor, quotationId, null, cancellationToken);
         if (!outcome.Succeeded || outcome.Detail is null)
         {
@@ -1578,7 +1578,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
 
         var (authorized, quote, _) = await ResolveClarificationAccessAsync(resolved.Actor, quotationId, db, cancellationToken);
@@ -1633,7 +1633,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
 
         var (ok, req) = await ReadJsonAsync<TenderClarificationCreateRequest>(http.Request, cancellationToken);
@@ -1690,7 +1690,7 @@ public static class M2CoreEndpoints
         OwnerAdvisoryService advisory,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var (ok, req) = await ReadJsonAsync<OwnerContractorMatchRequest>(http.Request, cancellationToken);
         if (!ok || req is null) return ProblemResult("invalid-metadata", http.TraceIdentifier);
 
@@ -1733,7 +1733,7 @@ public static class M2CoreEndpoints
         OwnerAdvisoryService advisory,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var (ok, req) = await ReadJsonAsync<OwnerScopeDraftAiRequest>(http.Request, cancellationToken);
         if (!ok || req is null) return ProblemResult("invalid-metadata", http.TraceIdentifier);
 
@@ -1790,7 +1790,7 @@ public static class M2CoreEndpoints
         OwnerAdvisoryService advisory,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var (ok, req) = await ReadJsonAsync<OwnerBudgetSanityAiRequest>(http.Request, cancellationToken);
         if (!ok || req is null) return ProblemResult("invalid-metadata", http.TraceIdentifier);
 
@@ -1847,7 +1847,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
 
         var (ok, req) = await ReadJsonAsync<CompanyVaultIngestRequest>(http.Request, cancellationToken);
@@ -1935,7 +1935,7 @@ public static class M2CoreEndpoints
         CompanyVaultService vaultService,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var (ok, req) = await ReadJsonAsync<CompanyVaultQueryRequest>(http.Request, cancellationToken);
         if (!ok || req is null) return ProblemResult("invalid-metadata", http.TraceIdentifier);
 
@@ -1952,7 +1952,7 @@ public static class M2CoreEndpoints
         CompanyVaultService vaultService,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var (ok, req) = await ReadJsonAsync<CompanyBoqEstimateRequest>(http.Request, cancellationToken);
         if (!ok || req is null) return ProblemResult("invalid-metadata", http.TraceIdentifier);
 
@@ -2046,7 +2046,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var read = await drafts.ReadAsync(resolved.Actor, projectId, cancellationToken);
         if (!read.Succeeded || read.Project is null || resolved.Actor is null)
         {
@@ -2092,7 +2092,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
 
         var project = await db.Projects.AsNoTracking().SingleOrDefaultAsync(p => p.Id == projectId, cancellationToken);
@@ -2126,7 +2126,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.Owner) return ProblemResult("wrong-role", http.TraceIdentifier);
 
@@ -2141,7 +2141,7 @@ public static class M2CoreEndpoints
 
         return JsonResult(StatusCodes.Status200OK, new
         {
-            items = rounds.Select(r => M2ResponseMaps.Round(r, invitations.Where(i => i.TenderRoundId == r.Id).ToArray())).ToArray()
+            items = rounds.Select(r => TenderResponseMaps.Round(r, invitations.Where(i => i.TenderRoundId == r.Id).ToArray())).ToArray()
         });
     }
 
@@ -2151,7 +2151,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.Owner) return ProblemResult("wrong-role", http.TraceIdentifier);
 
@@ -2187,7 +2187,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
 
         var round = await db.Set<TenderRound>().AsNoTracking().SingleOrDefaultAsync(r => r.Id == tenderId, cancellationToken);
@@ -2230,7 +2230,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.Owner) return ProblemResult("wrong-role", http.TraceIdentifier);
 
@@ -2260,7 +2260,7 @@ public static class M2CoreEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.Owner) return ProblemResult("wrong-role", http.TraceIdentifier);
 
@@ -2330,12 +2330,12 @@ public static class M2CoreEndpoints
 
     private static IResult ProblemResult(string? failure, string traceId, string? detail = null)
     {
-        var problem = M2ProblemMapper.FromFailure(failure, traceId, detail);
+        var problem = TenderProblemMapper.FromFailure(failure, traceId, detail);
         return JsonResult(problem.Status, problem, null, ApiProblem.MediaType);
     }
 
     private static IResult JsonResult(int statusCode, object body, string? etag = null, string contentType = "application/json") =>
-        new M2CoreEtagResult(statusCode, body, etag, contentType);
+        new TenderCoreEtagResult(statusCode, body, etag, contentType);
 
     private static async Task<(bool Succeeded, T? Value)> ReadJsonAsync<T>(HttpRequest request, CancellationToken cancellationToken)
     {
@@ -2362,7 +2362,7 @@ public static class M2CoreEndpoints
         }
     }
 
-    private sealed class M2CoreEtagResult(int statusCode, object body, string? etag, string contentType) : IResult
+    private sealed class TenderCoreEtagResult(int statusCode, object body, string? etag, string contentType) : IResult
     {
         public async Task ExecuteAsync(HttpContext httpContext)
         {
@@ -2373,7 +2373,14 @@ public static class M2CoreEndpoints
 
             httpContext.Response.StatusCode = statusCode;
             httpContext.Response.ContentType = contentType;
-            await JsonSerializer.SerializeAsync(httpContext.Response.Body, body, body.GetType(), Json, httpContext.RequestAborted);
+            try
+            {
+                await JsonSerializer.SerializeAsync(httpContext.Response.Body, body, body.GetType(), Json, httpContext.RequestAborted);
+            }
+            catch (OperationCanceledException) when (httpContext.RequestAborted.IsCancellationRequested)
+            {
+                // Client disconnected before the response finished writing.
+            }
         }
     }
 }

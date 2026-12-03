@@ -16,8 +16,8 @@ public sealed class BuildZyncOpenApiTests
     private static readonly string[] DisallowedRawClassTags =
     [
         "BuildZync.Api",
-        "M2ApprovedHandlers",
-        "M2CoreEndpoints",
+        "ApprovedTenderHandlers",
+        "TenderCoreEndpoints",
         "ContractorAuthEndpoints",
         "GoogleAuthEndpoints",
         "SessionEndpoints",
@@ -130,7 +130,7 @@ public sealed class BuildZyncOpenApiTests
         var signInPost = paths.GetProperty("/v1/auth/sign-in").GetProperty("post");
         Assert.False(HasBearerSecurity(signInPost));
 
-        // Protected endpoints (both attribute-based and manual M2SessionActor/AdminGovernanceHttp) must require Bearer
+        // Protected endpoints (both attribute-based and manual TenderSessionActor/AdminGovernanceHttp) must require Bearer
         var protectedRoutes = new (string Path, string Method)[]
         {
             ("/v1/me", "get"),
