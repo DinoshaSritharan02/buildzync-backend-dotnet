@@ -146,7 +146,18 @@ public static class ContractorOperationsEndpoints
         if (error is not null || actor is null) return error!;
         if (string.IsNullOrWhiteSpace(orgId))
         {
-            return Results.Ok(new { projects = Array.Empty<object>(), ownerLinkedCount = 0, awaitingCount = 0, openTendersCount = 0, pendingAgreementsCount = 0, activeStaffCount = 0, openIssuesCount = 0, actionQueueCount = 0 });
+            return Results.Ok(new
+            {
+                projects = Array.Empty<object>(),
+                ownerLinkedCount = 0,
+                awaitingCount = 0,
+                openTendersCount = 0,
+                pendingAgreementsCount = 0,
+                activeStaffCount = 0,
+                openIssuesCount = 0,
+                actionQueueCount = 0,
+                actionQueueItems = Array.Empty<object>()
+            });
         }
 
         var projects = await db.Projects.AsNoTracking()
@@ -166,18 +177,97 @@ public static class ContractorOperationsEndpoints
         var projIds = projects.Select(p => p.Id).ToArray();
         var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => projIds.Contains(t.ProjectId)).ToListAsync(ct);
 
-        var openTendersCount = await db.Set<TenderInvitation>().AsNoTracking()
-            .CountAsync(i => i.OrgId == orgId && (i.Status == "Invited" || i.Status == "Accepted"), ct);
-        var pendingAgreementsCount = await db.Set<Agreement>().AsNoTracking()
-            .CountAsync(a => a.OrgId == orgId
-                && a.ActivatedAt == null
-                && a.Status != "Activated"
-                && a.Status != "ActiveConfirmed"
-                && a.Status != "Superseded"
-                && a.Status != "Cancelled", ct);
+        var isSupervisor = actor.Role == ActorRole.SiteSupervisor;
+        var openInvitations = isSupervisor
+            ? new List<TenderInvitation>()
+            : await db.Set<TenderInvitation>().AsNoTracking()
+                .Where(i => i.OrgId == orgId && (i.Status == "Invited" || i.Status == "Accepted"))
+                .OrderBy(i => i.SubmissionDeadline)
+                .ToListAsync(ct);
+        var pendingAgreements = isSupervisor
+            ? new List<Agreement>()
+            : await db.Set<Agreement>().AsNoTracking()
+                .Where(a => a.OrgId == orgId
+                    && a.ActivatedAt == null
+                    && a.Status != "Activated"
+                    && a.Status != "ActiveConfirmed"
+                    && a.Status != "Superseded"
+                    && a.Status != "Cancelled")
+                .OrderByDescending(a => a.UpdatedAt)
+                .ToListAsync(ct);
+        var pendingPayments = isSupervisor || projIds.Length == 0
+            ? new List<ExternalPaymentRecord>()
+            : await db.Set<ExternalPaymentRecord>().AsNoTracking()
+                .Where(p => projIds.Contains(p.ProjectId)
+                    && p.PmVerificationStatus != "Verified"
+                    && p.PmVerificationStatus != "Disputed")
+                .OrderByDescending(p => p.CreatedAt)
+                .ToListAsync(ct);
+
+        var openTendersCount = openInvitations.Count;
+        var pendingAgreementsCount = pendingAgreements.Count;
         var activeStaffCount = await db.Set<StaffAssignment>().AsNoTracking()
             .CountAsync(sa => sa.OrgId == orgId && sa.IsActive, ct);
         var openIssuesCount = tasks.Count(t => t.OwnerIssueStatus == "Flagged");
+
+        var queueItems = new List<object>();
+        foreach (var ag in pendingAgreements.Take(3))
+        {
+            queueItems.Add(new
+            {
+                id = $"ag-{ag.Id}",
+                title = $"Agreement Pending: LKR {ag.AgreedContractSumMinorUnits / 100.0:N0}",
+                subtitle = ag.OwnerSigned
+                    ? "Owner confirmed. Confirm to activate project."
+                    : "Pending bilateral review and confirmation.",
+                actionLabel = "Review Agreement",
+                route = "/contractor/tenders",
+                tone = "sky",
+                icon = "clipboard"
+            });
+        }
+        foreach (var pay in pendingPayments.Take(3))
+        {
+            queueItems.Add(new
+            {
+                id = $"pay-{pay.Id}",
+                title = "Payment Awaiting Confirmation",
+                subtitle = $"Owner sent LKR {pay.AmountPaidMinorUnits / 100.0:N0} ({pay.PaymentRef})",
+                actionLabel = "Verify & Acknowledge",
+                route = $"/contractor/projects/{pay.ProjectId}",
+                queryParams = new { tab = "finance" },
+                tone = "orange",
+                icon = "finance"
+            });
+        }
+        foreach (var inv in openInvitations.Take(4))
+        {
+            var isDirect = string.Equals(inv.TenderRefNo, "DIRECT", StringComparison.OrdinalIgnoreCase)
+                || inv.TenderTitle.Contains("Direct", StringComparison.OrdinalIgnoreCase);
+            queueItems.Add(new
+            {
+                id = $"inv-{inv.Id}",
+                title = isDirect ? $"Direct 1-on-1 Request: {inv.TenderTitle}" : $"Tender Invite: {inv.TenderTitle}",
+                subtitle = $"Closes {inv.SubmissionDeadline:dd MMM yyyy}",
+                actionLabel = "Respond Now",
+                route = "/contractor/tenders",
+                tone = "emerald",
+                icon = "tender"
+            });
+        }
+        if (openIssuesCount > 0)
+        {
+            queueItems.Add(new
+            {
+                id = "issues-flagged",
+                title = $"{openIssuesCount} Flagged Site Issue(s)",
+                subtitle = "Owner flagged site work requiring contractor review.",
+                actionLabel = "Inspect Issues",
+                route = "/contractor/projects",
+                tone = "orange",
+                icon = "alert-triangle"
+            });
+        }
 
         var projectDtos = projects.Select(p =>
         {
@@ -209,7 +299,8 @@ public static class ContractorOperationsEndpoints
             pendingAgreementsCount,
             activeStaffCount,
             openIssuesCount,
-            actionQueueCount = openTendersCount + pendingAgreementsCount + openIssuesCount
+            actionQueueCount = Math.Max(queueItems.Count, openTendersCount + pendingAgreementsCount + pendingPayments.Count + openIssuesCount),
+            actionQueueItems = queueItems
         });
     }
 
