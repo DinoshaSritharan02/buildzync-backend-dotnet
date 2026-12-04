@@ -75,6 +75,9 @@ public static class BuildZyncPersistenceRegistration
         services.AddSingleton<ISessionIssuanceGate, ProductionSessionIssuanceGate>();
         services.AddScoped<ITrustedSessionCreationService, EfTrustedSessionCreationService>();
         services.AddSingleton<IContractorPasswordHasher, Pbkdf2ContractorPasswordHasher>();
+        services.AddSingleton<OtpEmailBackgroundDispatcher>();
+        services.AddSingleton<IOtpEmailBackgroundQueue>(sp => sp.GetRequiredService<OtpEmailBackgroundDispatcher>());
+        services.AddHostedService(sp => sp.GetRequiredService<OtpEmailBackgroundDispatcher>());
         services.AddScoped<IOtpNotificationSink, DevLoggingOtpNotificationSink>();
         services.AddScoped<IContractorRegistrationWorkspace, EfContractorRegistrationWorkspace>();
         services.AddScoped<ContractorRegistrationService>();

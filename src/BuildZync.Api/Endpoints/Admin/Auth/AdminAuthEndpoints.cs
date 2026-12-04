@@ -67,11 +67,6 @@ public static class AdminAuthEndpoints
                 "Client-asserted MFA flags cannot bypass server-side verification.");
         }
 
-        if (!await service.IsPlatformAdminEmailAsync(request.Email, cancellationToken))
-        {
-            return SessionEndpoints.Problem(StatusCodes.Status401Unauthorized, "Authentication rejected", "Invalid Platform Admin credentials.");
-        }
-
         return await StartMfaChallengeAsync(request, service, cancellationToken);
     }
 

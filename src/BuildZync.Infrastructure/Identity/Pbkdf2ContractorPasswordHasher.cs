@@ -1,7 +1,7 @@
 using System.Net;
 using System.Net.Http.Json;
-using System.Net.Mail;
-using System.Net.Mime;
+using System.Net.Sockets;
+using System.Security.Authentication;
 using System.Security.Cryptography;
 using System.Text;
 using BuildZync.Application.Identity.Onboarding;
@@ -56,12 +56,24 @@ public sealed class Pbkdf2ContractorPasswordHasher : IContractorPasswordHasher
 public sealed class DevLoggingOtpNotificationSink(
     ILogger<DevLoggingOtpNotificationSink> logger,
     IHostEnvironment environment,
-    IConfiguration? configuration = null) : IOtpNotificationSink
+    IConfiguration? configuration = null,
+    IOtpEmailBackgroundQueue? emailBackgroundQueue = null) : IOtpNotificationSink
 {
     private static readonly HttpClient BrevoHttpClient = new()
     {
-        Timeout = TimeSpan.FromSeconds(15)
+        Timeout = TimeSpan.FromSeconds(10)
     };
+
+    private sealed record EmailTransportConfig(
+        string? BrevoApiKey,
+        string? SmtpHost,
+        string? FromAddress,
+        string FromName)
+    {
+        public bool HasBrevo => !string.IsNullOrWhiteSpace(BrevoApiKey) && !string.IsNullOrWhiteSpace(FromAddress);
+        public bool HasSmtp => !string.IsNullOrWhiteSpace(SmtpHost) && !string.IsNullOrWhiteSpace(FromAddress);
+        public bool HasAny => HasBrevo || HasSmtp;
+    }
 
     public Task DeliverRegistrationOtpAsync(
         string email,
@@ -96,16 +108,10 @@ public sealed class DevLoggingOtpNotificationSink(
                 expiresAt);
         }
 
-        var brevoApiKey = configuration?["BuildZync:Email:BrevoApiKey"]?.Trim();
-        var host = configuration?["BuildZync:Smtp:Host"]?.Trim();
-        var fromAddress = (configuration?["BuildZync:Email:FromAddress"]
-            ?? configuration?["BuildZync:Smtp:FromAddress"]
-            ?? configuration?["BuildZync:Smtp:Username"])?.Trim();
-        var hasBrevo = !string.IsNullOrWhiteSpace(brevoApiKey) && !string.IsNullOrWhiteSpace(fromAddress);
-        var hasSmtp = !string.IsNullOrWhiteSpace(host) && !string.IsNullOrWhiteSpace(fromAddress);
-        if (!hasBrevo && !hasSmtp)
+        var transport = ResolveEmailTransport("BuildZync Security");
+        if (!transport.HasAny)
         {
-            if (!string.IsNullOrWhiteSpace(brevoApiKey) || !string.IsNullOrWhiteSpace(host))
+            if (!string.IsNullOrWhiteSpace(transport.BrevoApiKey) || !string.IsNullOrWhiteSpace(transport.SmtpHost))
             {
                 logger.LogWarning(
                     "Email provider is configured, but BuildZync:Email:FromAddress / BuildZync:Smtp:FromAddress is missing. Skipping email send for {Email}.",
@@ -121,12 +127,6 @@ public sealed class DevLoggingOtpNotificationSink(
             }
 
             return;
-        }
-
-        var fromName = (configuration?["BuildZync:Email:FromName"] ?? configuration?["BuildZync:Smtp:FromName"])?.Trim();
-        if (string.IsNullOrWhiteSpace(fromName))
-        {
-            fromName = "BuildZync Security";
         }
 
         var (subject, heading, intro) = kind switch
@@ -155,35 +155,17 @@ public sealed class DevLoggingOtpNotificationSink(
             $"    {code}\n\n" +
             $"This code expires at {expiresAt:yyyy-MM-dd HH:mm:ss} UTC and allows up to 5 verification attempts.\n" +
             $"If you did not initiate this request, you can safely ignore this message.\n\n" +
-            $"— {fromName}";
+            $"— {transport.FromName}";
 
-        var htmlBody = BuildHtmlBody(heading, fullName, intro, code, expiresAt, fromName);
+        var htmlBody = BuildHtmlBody(heading, fullName, intro, code, expiresAt, transport.FromName);
 
-        if (hasBrevo)
-        {
-            await SendBrevoMessageAsync(
-                email,
-                fullName,
-                subject,
-                plainText,
-                htmlBody,
-                brevoApiKey!,
-                fromAddress!,
-                fromName,
-                kind.ToString(),
-                cancellationToken);
-            return;
-        }
-
-        await SendSmtpMessageAsync(
+        await DispatchEmailAsync(
+            transport,
             email,
             fullName,
             subject,
             plainText,
             htmlBody,
-            host!,
-            fromAddress!,
-            fromName,
             kind.ToString(),
             cancellationToken);
     }
@@ -209,26 +191,14 @@ public sealed class DevLoggingOtpNotificationSink(
                 expiresAt);
         }
 
-        var brevoApiKey = configuration?["BuildZync:Email:BrevoApiKey"]?.Trim();
-        var host = configuration?["BuildZync:Smtp:Host"]?.Trim();
-        var fromAddress = (configuration?["BuildZync:Email:FromAddress"]
-            ?? configuration?["BuildZync:Smtp:FromAddress"]
-            ?? configuration?["BuildZync:Smtp:Username"])?.Trim();
-        var hasBrevo = !string.IsNullOrWhiteSpace(brevoApiKey) && !string.IsNullOrWhiteSpace(fromAddress);
-        var hasSmtp = !string.IsNullOrWhiteSpace(host) && !string.IsNullOrWhiteSpace(fromAddress);
-        if (!hasBrevo && !hasSmtp)
+        var transport = ResolveEmailTransport("BuildZync Team");
+        if (!transport.HasAny)
         {
             logger.LogInformation(
                 "Staff invitation queued for {Email} (email transport not configured on host; link: {ActivationUrl}).",
                 email,
                 activationUrl);
             return;
-        }
-
-        var fromName = (configuration?["BuildZync:Email:FromName"] ?? configuration?["BuildZync:Smtp:FromName"])?.Trim();
-        if (string.IsNullOrWhiteSpace(fromName))
-        {
-            fromName = "BuildZync Team";
         }
 
         var roleLabel = string.Equals(role, "SiteEngineer", StringComparison.OrdinalIgnoreCase)
@@ -242,37 +212,81 @@ public sealed class DevLoggingOtpNotificationSink(
             $"    {activationUrl}\n\n" +
             $"This invitation link expires on {expiresAt:yyyy-MM-dd HH:mm:ss} UTC.\n" +
             $"If you were not expecting this invitation, you can safely ignore this email.\n\n" +
-            $"— {fromName}";
+            $"— {transport.FromName}";
 
-        var htmlBody = BuildStaffInvitationHtmlBody(fullName, organisationName, roleLabel, activationUrl, expiresAt, fromName);
+        var htmlBody = BuildStaffInvitationHtmlBody(fullName, organisationName, roleLabel, activationUrl, expiresAt, transport.FromName);
 
-        if (hasBrevo)
-        {
-            await SendBrevoMessageAsync(
-                email,
-                fullName,
-                subject,
-                plainText,
-                htmlBody,
-                brevoApiKey!,
-                fromAddress!,
-                fromName,
-                "StaffInvitation",
-                cancellationToken);
-            return;
-        }
-
-        await SendSmtpMessageAsync(
+        await DispatchEmailAsync(
+            transport,
             email,
             fullName,
             subject,
             plainText,
             htmlBody,
-            host!,
-            fromAddress!,
-            fromName,
             "StaffInvitation",
             cancellationToken);
+    }
+
+    private EmailTransportConfig ResolveEmailTransport(string defaultFromName)
+    {
+        var brevoApiKey = configuration?["BuildZync:Email:BrevoApiKey"]?.Trim();
+        var smtpHost = configuration?["BuildZync:Smtp:Host"]?.Trim();
+        var fromAddress = (configuration?["BuildZync:Email:FromAddress"]
+            ?? configuration?["BuildZync:Smtp:FromAddress"]
+            ?? configuration?["BuildZync:Smtp:Username"])?.Trim();
+        var fromName = (configuration?["BuildZync:Email:FromName"] ?? configuration?["BuildZync:Smtp:FromName"])?.Trim();
+        if (string.IsNullOrWhiteSpace(fromName))
+        {
+            fromName = defaultFromName;
+        }
+
+        return new EmailTransportConfig(brevoApiKey, smtpHost, fromAddress, fromName);
+    }
+
+    private Task DispatchEmailAsync(
+        EmailTransportConfig transport,
+        string email,
+        string fullName,
+        string subject,
+        string plainText,
+        string htmlBody,
+        string kindLabel,
+        CancellationToken cancellationToken)
+    {
+        Task SendCoreAsync(CancellationToken ct, bool rethrowOnFailure) =>
+            transport.HasBrevo
+                ? SendBrevoMessageAsync(
+                    email,
+                    fullName,
+                    subject,
+                    plainText,
+                    htmlBody,
+                    transport.BrevoApiKey!,
+                    transport.FromAddress!,
+                    transport.FromName,
+                    kindLabel,
+                    rethrowOnFailure,
+                    ct)
+                : SendSmtpMessageAsync(
+                    email,
+                    fullName,
+                    subject,
+                    plainText,
+                    htmlBody,
+                    transport.SmtpHost!,
+                    transport.FromAddress!,
+                    transport.FromName,
+                    kindLabel,
+                    rethrowOnFailure,
+                    ct);
+
+        if (emailBackgroundQueue is not null &&
+            emailBackgroundQueue.TryEnqueue(ct => SendCoreAsync(ct, rethrowOnFailure: false)))
+        {
+            return Task.CompletedTask;
+        }
+
+        return SendCoreAsync(cancellationToken, rethrowOnFailure: !environment.IsDevelopment());
     }
 
     private async Task SendBrevoMessageAsync(
@@ -285,6 +299,7 @@ public sealed class DevLoggingOtpNotificationSink(
         string fromAddress,
         string fromName,
         string kindLabel,
+        bool rethrowOnFailure,
         CancellationToken cancellationToken)
     {
         try
@@ -314,7 +329,7 @@ public sealed class DevLoggingOtpNotificationSink(
         catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or InvalidOperationException)
         {
             logger.LogError(ex, "Brevo HTTPS delivery failed for {Kind} to {Email}.", kindLabel, email);
-            if (!environment.IsDevelopment())
+            if (rethrowOnFailure)
             {
                 throw;
             }
@@ -331,6 +346,7 @@ public sealed class DevLoggingOtpNotificationSink(
         string fromAddress,
         string fromName,
         string kindLabel,
+        bool rethrowOnFailure,
         CancellationToken cancellationToken)
     {
         var port = int.TryParse(configuration?["BuildZync:Smtp:Port"], out var parsedPort) ? parsedPort : 587;
@@ -338,56 +354,37 @@ public sealed class DevLoggingOtpNotificationSink(
         var username = configuration?["BuildZync:Smtp:Username"]?.Trim();
         var password = NormalizeSmtpPassword(host, configuration?["BuildZync:Smtp:Password"]);
 
-        if (port == 465 && enableSsl)
+        if (!string.IsNullOrWhiteSpace(username) && string.IsNullOrWhiteSpace(password))
         {
             logger.LogWarning(
-                "BuildZync:Smtp:Port is 465; System.Net.Mail.SmtpClient uses explicit STARTTLS and usually requires port 587 for {Host}.",
+                "BuildZync:Smtp:Username is configured for {Host}, but BuildZync:Smtp:Password is empty.",
                 host);
         }
 
         try
         {
-            using var message = new MailMessage
-            {
-                From = new MailAddress(fromAddress, fromName),
-                Subject = subject,
-                Body = plainText,
-                IsBodyHtml = false,
-                BodyEncoding = Encoding.UTF8,
-                SubjectEncoding = Encoding.UTF8
-            };
-            message.To.Add(new MailAddress(email, fullName));
-            message.AlternateViews.Add(
-                AlternateView.CreateAlternateViewFromString(plainText, Encoding.UTF8, MediaTypeNames.Text.Plain));
-            message.AlternateViews.Add(
-                AlternateView.CreateAlternateViewFromString(htmlBody, Encoding.UTF8, MediaTypeNames.Text.Html));
+            await Ipv4SmtpMailSender.SendAsync(
+                host,
+                port,
+                enableSsl,
+                username,
+                password,
+                fromAddress,
+                fromName,
+                email,
+                fullName,
+                subject,
+                plainText,
+                htmlBody,
+                connectTimeoutPerAddress: TimeSpan.FromSeconds(5),
+                cancellationToken);
 
-            using var smtp = new SmtpClient(host, port)
-            {
-                EnableSsl = enableSsl,
-                DeliveryMethod = SmtpDeliveryMethod.Network,
-                UseDefaultCredentials = false,
-                Timeout = 15_000
-            };
-
-            if (!string.IsNullOrWhiteSpace(username) && !string.IsNullOrWhiteSpace(password))
-            {
-                smtp.Credentials = new NetworkCredential(username, password);
-            }
-            else if (!string.IsNullOrWhiteSpace(username) && string.IsNullOrWhiteSpace(password))
-            {
-                logger.LogWarning(
-                    "BuildZync:Smtp:Username is configured for {Host}, but BuildZync:Smtp:Password is empty.",
-                    host);
-            }
-
-            await smtp.SendMailAsync(message, cancellationToken);
             logger.LogInformation("SMTP {Kind} message delivered for {Email} via {Host}:{Port}.", kindLabel, email, host, port);
         }
-        catch (Exception ex) when (ex is SmtpException or InvalidOperationException or TimeoutException)
+        catch (Exception ex) when (ex is SocketException or IOException or AuthenticationException or InvalidOperationException or TimeoutException)
         {
             logger.LogError(ex, "SMTP delivery failed for {Kind} to {Email} via {Host}:{Port}.", kindLabel, email, host, port);
-            if (!environment.IsDevelopment())
+            if (rethrowOnFailure)
             {
                 throw;
             }
