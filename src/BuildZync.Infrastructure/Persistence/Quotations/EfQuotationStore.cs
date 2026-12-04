@@ -43,8 +43,14 @@ public sealed class EfQuotationStore(BuildZyncDbContext db) : IQuotationStore
         IReadOnlyList<QuotationLineItem> lines,
         CancellationToken cancellationToken)
     {
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
-        await LockInvitationAsync(quotation.TenderInvitationId, cancellationToken);
+        var isRelational = db.Database.IsRelational();
+        await using var transaction = isRelational
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
+        if (isRelational)
+        {
+            await LockInvitationAsync(quotation.TenderInvitationId, cancellationToken);
+        }
         if (await ConflictsAsync(quotation, cancellationToken))
         {
             return QuotationPersistenceResult.NotStored;
@@ -55,7 +61,10 @@ public sealed class EfQuotationStore(BuildZyncDbContext db) : IQuotationStore
         try
         {
             await db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
             return QuotationPersistenceResult.Stored;
         }
         catch (DbUpdateException)
@@ -66,7 +75,10 @@ public sealed class EfQuotationStore(BuildZyncDbContext db) : IQuotationStore
                 db.Entry(line).State = EntityState.Detached;
             }
 
-            await transaction.RollbackAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
             if (await ConflictsAsync(quotation, cancellationToken))
             {
                 return QuotationPersistenceResult.NotStored;
@@ -82,7 +94,10 @@ public sealed class EfQuotationStore(BuildZyncDbContext db) : IQuotationStore
         long expectedRowVersion,
         CancellationToken cancellationToken)
     {
-        await using var transaction = await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        var isRelational = db.Database.IsRelational();
+        await using var transaction = isRelational
+            ? await db.Database.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken)
+            : null;
         var current = await db.Set<Quotation>()
             .FirstOrDefaultAsync(existing => existing.Id == quotation.Id, cancellationToken);
         if (current is null
@@ -112,12 +127,18 @@ public sealed class EfQuotationStore(BuildZyncDbContext db) : IQuotationStore
         try
         {
             await db.SaveChangesAsync(cancellationToken);
-            await transaction.CommitAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.CommitAsync(cancellationToken);
+            }
             return true;
         }
         catch (DbUpdateConcurrencyException)
         {
-            await transaction.RollbackAsync(cancellationToken);
+            if (transaction is not null)
+            {
+                await transaction.RollbackAsync(cancellationToken);
+            }
             return false;
         }
     }
@@ -130,6 +151,28 @@ public sealed class EfQuotationStore(BuildZyncDbContext db) : IQuotationStore
         CancellationToken cancellationToken)
     {
         var next = RecordVersion.RequireNext(expectedRowVersion);
+        if (!db.Database.IsRelational())
+        {
+            var current = await db.Set<Quotation>()
+                .FirstOrDefaultAsync(quotation => quotation.Id == quotationId
+                    && quotation.Status == QuotationStatuses.Draft
+                    && quotation.RowVersion == expectedRowVersion
+                    && quotation.SubmittedAt == null,
+                    cancellationToken);
+            if (current is null)
+            {
+                return false;
+            }
+
+            current.Status = QuotationStatuses.Submitted;
+            current.SubmittedAt = submittedAt;
+            current.SubmittedByUserId = submittedByUserId;
+            current.UpdatedAt = submittedAt;
+            current.RowVersion = next;
+            await db.SaveChangesAsync(cancellationToken);
+            return true;
+        }
+
         var changed = await db.Set<Quotation>()
             .Where(quotation => quotation.Id == quotationId
                 && quotation.Status == QuotationStatuses.Draft

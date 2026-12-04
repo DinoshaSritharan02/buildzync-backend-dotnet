@@ -39,14 +39,16 @@ public sealed record ContractorVerifyOtpRequest(
     string? ClientPlatform = null,
     string? ChallengeId = null,
     string? Action = null,
-    bool ClientClaimsVerified = false);
+    bool ClientClaimsVerified = false,
+    bool ReplaceOldestSession = false);
 
 public sealed record ContractorSignInRequest(
     string Email,
     string Password,
     string? ClientPlatform = null,
     bool ClientClaimsMfaVerified = false,
-    bool MfaVerified = false);
+    bool MfaVerified = false,
+    bool ReplaceOldestSession = false);
 
 public sealed record AdminMfaChallengeResponse(
     string ChallengeId,
@@ -154,6 +156,18 @@ public sealed record LinkedExternalIdentityDto(
     DateTimeOffset LinkedAt,
     DateTimeOffset? LastAuthenticatedAt);
 
+public sealed record GoogleLinkAttemptRequest(
+    string ClientPlatform,
+    string? CurrentPassword = null,
+    string? RecentAuthProof = null,
+    string? ReturnRoute = null);
+
+public sealed record GoogleLinkCompleteRequest(
+    string AttemptId,
+    string State,
+    string ClientPlatform,
+    GoogleProofDto Proof);
+
 public sealed record ContractorAuthUserDto(
     string Id,
     string Email,
@@ -166,7 +180,8 @@ public sealed record ContractorAuthUserDto(
     string? PhoneNumber = null,
     string? District = null,
     string PreferredLanguage = "en",
-    string? UserCategory = null);
+    string? UserCategory = null,
+    string? AvatarUrl = null);
 
 public sealed record ContractorAuthSessionDto(
     string AccessToken,

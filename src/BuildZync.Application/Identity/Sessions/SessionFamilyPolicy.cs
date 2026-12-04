@@ -11,7 +11,7 @@ public static class SessionFamilyPolicy
     {
         AccountCategories.PlatformAdmin => new(TimeSpan.FromMinutes(15), TimeSpan.FromHours(8), 2),
         AccountCategories.ProjectOwner or AccountCategories.ContractorPm or AccountCategories.SiteSupervisor =>
-            new(TimeSpan.FromDays(7), TimeSpan.FromDays(30), 5),
+            new(TimeSpan.FromDays(7), TimeSpan.FromDays(30), int.MaxValue),
         _ => throw new InvalidOperationException("The account category is not eligible for a session family.")
     };
 
@@ -35,6 +35,16 @@ public interface ISessionFamilyWorkspace
     /// limit, then persists the server-derived absolute expiry and token-version snapshot.
     /// </summary>
     Task<bool> TryCreateFamilyAsync(AuthSession newFamily, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Overload supporting explicit user-confirmed replacement of the oldest active session family
+    /// when the account has reached its concurrent session family limit.
+    /// </summary>
+    Task<bool> TryCreateFamilyAsync(
+        AuthSession newFamily,
+        bool replaceOldestSession,
+        CancellationToken cancellationToken = default) =>
+        TryCreateFamilyAsync(newFamily, cancellationToken);
 }
 
 public interface ISessionIssuanceGate
@@ -65,7 +75,8 @@ public sealed record TrustedSessionCreationCommand(
     string ClientPlatform,
     DateTimeOffset Now,
     DateTimeOffset? ServerVerifiedMfaAt = null,
-    string? ClientLabel = null);
+    string? ClientLabel = null,
+    bool ReplaceOldestSession = false);
 
 public sealed record TrustedSessionCreationResult(
     bool Success,

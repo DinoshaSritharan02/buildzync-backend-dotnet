@@ -11,7 +11,10 @@ public class MilestoneClaimConfiguration : IEntityTypeConfiguration<MilestoneCla
 {
     public void Configure(EntityTypeBuilder<MilestoneClaim> builder)
     {
-        builder.ToTable("milestone_claims");
+        builder.ToTable("milestone_claims", table =>
+        {
+            table.HasCheckConstraint("ck_milestone_claims_total_claimed_minor_units", "total_claimed_minor_units >= 0");
+        });
 
         builder.HasKey(row => row.Id);
 

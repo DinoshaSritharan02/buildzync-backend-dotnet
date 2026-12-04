@@ -3,11 +3,20 @@ using System.Reflection;
 using BuildZync.Api;
 using BuildZync.Api.Endpoints.ActiveProject;
 using BuildZync.Api.Endpoints.AdminGovernance;
+using BuildZync.Api.Endpoints.AiServices;
 using BuildZync.Api.Endpoints.Identity;
+using BuildZync.Api.Endpoints.Owner.Workspace;
+using BuildZync.Api.Endpoints.Shared;
+using BuildZync.Api.Endpoints.Shared.Ai;
 using BuildZync.Api.Endpoints.Tender;
+using BuildZync.Application.Features.AiServices;
+using BuildZync.Infrastructure.Ai.Providers;
 using BuildZync.Application.Identity.Sessions;
 using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Cors.Infrastructure;
+using Microsoft.AspNetCore.HttpOverrides;
 using BuildZync.Api.Authentication;
+using BuildZync.Api.OpenApi;
 using BuildZync.Infrastructure.Identity;
 using BuildZync.Application.DependencyInjection;
 using BuildZync.Infrastructure.DependencyInjection;
@@ -17,14 +26,33 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 
 var builder = WebApplication.CreateBuilder(args);
 
+// Container host dynamic PORT support (e.g., Render.com injects PORT; preserves local ASPNETCORE_URLS / --urls)
+var containerPort = Environment.GetEnvironmentVariable("PORT");
+if (!string.IsNullOrWhiteSpace(containerPort)
+    && int.TryParse(containerPort, out var parsedPort)
+    && parsedPort is > 0 and <= 65535
+    && string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ASPNETCORE_URLS")))
+{
+    builder.WebHost.UseUrls($"http://0.0.0.0:{parsedPort}");
+}
+
+// Trust reverse-proxy forwarded headers (Render / Cloudflare TLS termination)
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor | ForwardedHeaders.XForwardedProto;
+    options.KnownIPNetworks.Clear();
+    options.KnownProxies.Clear();
+});
+
 // OpenAPI document generation
-builder.Services.AddOpenApi();
+builder.Services.AddBuildZyncOpenApi();
 
 // Use managed machine-store signing keys when configured. If neither issuer nor key set
 // is supplied, protected routes receive a fail-closed authentication scheme. Partial
 // configuration is a startup error so a deployment cannot silently weaken validation.
 var configuredSessionIssuer = builder.Configuration["BuildZync:Session:Issuer"];
 var configuredSigningThumbprints = builder.Configuration.GetSection("BuildZync:Session:SigningCertificateThumbprints").Get<string[]>() ?? [];
+var configuredSigningKeyPem = builder.Configuration["BuildZync:Session:SigningKeyPem"];
 var isDirectApiHost = string.Equals(Assembly.GetEntryAssembly()?.GetName().Name, "BuildZync.Api", StringComparison.Ordinal);
 var localDevIssuer = builder.Configuration["BuildZync:LocalDev:SessionIssuer"];
 var localDevKeyPem = builder.Configuration["BuildZync:LocalDev:SigningKeyPem"];
@@ -38,6 +66,7 @@ var allowEphemeralForTests = builder.Configuration.GetValue("BuildZync:Session:A
 
 if (string.IsNullOrWhiteSpace(configuredSessionIssuer)
     && configuredSigningThumbprints.Length == 0
+    && string.IsNullOrWhiteSpace(configuredSigningKeyPem)
     && !configuredUseDevelopmentKey
     && !localDevGateApproved)
 {
@@ -53,6 +82,22 @@ else if (configuredSigningThumbprints.Length > 0)
 
     BuildZyncAccessTokenPolicy.ValidateIssuer(configuredSessionIssuer);
     var signingKeys = new CertificateStoreBuildZyncSigningKeyProvider(configuredSigningThumbprints);
+    builder.Services.AddSingleton<IBuildZyncSigningKeyProvider>(signingKeys);
+    builder.Services.AddBuildZyncJwtBearerAuthentication(configuredSessionIssuer, signingKeys);
+    builder.Services.AddSingleton(sp => new BuildZyncAccessTokenIssuer(
+        configuredSessionIssuer,
+        signingKeys,
+        sp.GetService<ISessionIssuanceGate>()));
+}
+else if (!string.IsNullOrWhiteSpace(configuredSigningKeyPem))
+{
+    if (string.IsNullOrWhiteSpace(configuredSessionIssuer))
+    {
+        throw new InvalidOperationException("BuildZync session issuer and PEM signing key must be configured together.");
+    }
+
+    BuildZyncAccessTokenPolicy.ValidateIssuer(configuredSessionIssuer);
+    var signingKeys = new DevelopmentUserSecretsSigningKeyProvider(configuredSigningKeyPem);
     builder.Services.AddSingleton<IBuildZyncSigningKeyProvider>(signingKeys);
     builder.Services.AddBuildZyncJwtBearerAuthentication(configuredSessionIssuer, signingKeys);
     builder.Services.AddSingleton(sp => new BuildZyncAccessTokenIssuer(
@@ -90,6 +135,50 @@ else
 builder.Services.AddAuthorization();
 
 var sessionOrigins = builder.Configuration.GetSection("BuildZync:Session:AllowedOrigins").Get<string[]>() ?? [];
+var envAllowedOrigins = (builder.Configuration["ALLOWED_ORIGINS"] ?? string.Empty)
+    .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+var explicitAllowedOrigins = new HashSet<string>(
+    sessionOrigins.Concat(envAllowedOrigins)
+        .Where(o => !string.IsNullOrWhiteSpace(o))
+        .Select(o => o.Trim().TrimEnd('/')),
+    StringComparer.OrdinalIgnoreCase);
+
+static bool IsAllowedCorsOrigin(string? origin, HashSet<string> explicitOrigins, bool isDevelopment)
+{
+    if (string.IsNullOrWhiteSpace(origin))
+    {
+        return false;
+    }
+
+    var normalized = origin.Trim().TrimEnd('/');
+    if (explicitOrigins.Contains(normalized))
+    {
+        return true;
+    }
+
+    if (!Uri.TryCreate(normalized, UriKind.Absolute, out var uri))
+    {
+        return false;
+    }
+
+    if (isDevelopment && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) && uri.IsLoopback)
+    {
+        return true;
+    }
+
+    return false;
+}
+
+void ConfigureBuildZyncCors(CorsPolicyBuilder policy)
+{
+    var isDev = builder.Environment.IsDevelopment();
+    policy.SetIsOriginAllowed(origin => IsAllowedCorsOrigin(origin, explicitAllowedOrigins, isDev))
+        .AllowCredentials()
+        .AllowAnyMethod()
+        .AllowAnyHeader()
+        .WithExposedHeaders("ETag");
+}
+
 var sessionSameSite = builder.Configuration["BuildZync:Session:SameSite"]?.Trim();
 if (!string.IsNullOrEmpty(sessionSameSite)
     && !new[] { "Lax", "Strict", "None" }.Contains(sessionSameSite, StringComparer.OrdinalIgnoreCase))
@@ -97,16 +186,17 @@ if (!string.IsNullOrEmpty(sessionSameSite)
     throw new InvalidOperationException("BuildZync:Session:SameSite must be Strict, Lax, or None.");
 }
 
-builder.Services.AddCors(options => options.AddPolicy("BuildZyncSessionBrowser", policy =>
+builder.Services.AddCors(options =>
 {
-    if (sessionOrigins.Length > 0) policy.WithOrigins(sessionOrigins);
-    policy.AllowCredentials().WithMethods("GET", "POST", "PATCH", "PUT", "DELETE", "OPTIONS")
-        .WithHeaders("Authorization", "Content-Type", "X-CSRF-Token", "If-Match")
-        .WithExposedHeaders("ETag");
-}));
+    options.AddPolicy("BuildZyncSessionBrowser", ConfigureBuildZyncCors);
+    options.AddDefaultPolicy(ConfigureBuildZyncCors);
+});
 
-// BuildZync application and database
+// BuildZync application, object storage (Cloudflare R2 presigned / local dev fallback), and database
 builder.Services.AddBuildZyncApplication();
+builder.Services.AddBuildZyncObjectStorage(builder.Configuration);
+builder.Services.Configure<GeminiOptions>(builder.Configuration.GetSection(GeminiOptions.SectionName));
+builder.Services.AddHttpClient<IGeminiApiClient, GeminiApiClient>();
 
 builder.Services.AddGoogleOidcAuthentication(
     builder.Configuration,
@@ -121,7 +211,7 @@ if (localDevGateApproved)
 {
     builder.Services.Replace(ServiceDescriptor.Singleton<ISessionIssuanceGate>(_ => new DevelopmentConfiguredSessionIssuanceGate(true)));
 }
-else if ((configuredSigningThumbprints.Length > 0 || configuredUseDevelopmentKey)
+else if ((configuredSigningThumbprints.Length > 0 || !string.IsNullOrWhiteSpace(configuredSigningKeyPem) || configuredUseDevelopmentKey)
     && !string.IsNullOrWhiteSpace(configuredSessionIssuer))
 {
     var enableIssuance = builder.Configuration.GetValue("BuildZync:Session:EnableIssuance", true);
@@ -129,7 +219,7 @@ else if ((configuredSigningThumbprints.Length > 0 || configuredUseDevelopmentKey
 }
 
 // Existing Dev2 features
-builder.Services.AddDev2ActiveAndAdminSkeletons();
+builder.Services.AddExecutionAndAdminPolicies();
 
 // Synthetic fixtures: disabled in Production
 var enableSyntheticFixtures =
@@ -137,7 +227,7 @@ var enableSyntheticFixtures =
         "BuildZync:EnableSyntheticFixtures",
         false);
 
-builder.Services.AddDev2SyntheticActiveFixtures(
+builder.Services.AddSyntheticExecutionFixtures(
     builder.Environment,
     enableSyntheticFixtures);
 
@@ -157,62 +247,116 @@ await BuildZyncPlatformSeeder.SeedIfDevelopmentAsync(
 // OpenAPI + Swagger UI: Development only
 if (app.Environment.IsDevelopment())
 {
-    app.MapOpenApi();
-
-    app.UseSwaggerUI(options =>
-    {
-        options.SwaggerEndpoint(
-            "/openapi/v1.json",
-            "BuildZync API v1");
-
-        options.RoutePrefix = "swagger";
-    });
+    app.UseBuildZyncSwaggerUi();
 }
 
-// Existing endpoints
-app.MapBuildZyncHealth();
-app.MapGoogleAuthEndpoints();
-app.MapContractorAuthEndpoints();
-app.MapBuildZyncSessionEndpoints();
-app.MapApprovedM2Handlers();
-app.MapM2CoreEndpoints();
-app.MapContractorCompanyEndpoints();
-app.MapContractorOperationsEndpoints();
-app.MapOwnerWorkspaceEndpoints();
-app.MapAgreementLifecycleEndpoints();
-app.MapAdminVerificationAndAuditEndpoints();
-app.MapAdminPlatformDirectoryEndpoints();
-app.MapActiveProjectSkeletonEndpoints();
-app.MapActiveProjectReadEndpoints();
-app.MapActiveProjectTaskEndpoints();
-app.MapActiveProjectQualityLifecycleEndpoints();
-app.MapActiveProjectDailyReportEndpoints();
-app.MapActiveProjectDocumentEndpoints();
-app.MapActiveProjectAttendanceEndpoints();
-app.MapActiveProjectProcurementEndpoints();
-app.MapActiveProjectVariationEndpoints();
-app.MapActiveProjectClaimEndpoints();
-app.MapActiveProjectChatEndpoints();
-app.MapActiveProjectHandoverEndpoints();
-app.MapActiveProjectPaymentProofEndpoints();
-app.MapActiveProjectAnnouncementEndpoints();
-app.MapActiveProjectEvidenceEndpoints();
-app.MapActiveProjectWorkforceEndpoints();
-app.MapActiveProjectTaskExecutionEndpoints();
-app.MapActiveProjectStaffingEndpoints();
-app.MapActiveProjectCompletionEndpoints();
-app.MapActiveProjectNotificationEndpoints();
-app.MapActiveProjectForecastEndpoints();
-app.MapAdminGovernanceSkeletonEndpoints();
-app.MapAdminGovernanceOperationalEndpoints();
+app.Use(async (context, next) =>
+{
+    try
+    {
+        await next();
+    }
+    catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+    {
+        if (!context.Response.HasStarted)
+        {
+            context.Response.StatusCode = 499; // Client Closed Request
+        }
+    }
+});
 
-if (!app.Environment.IsDevelopment())
+app.UseForwardedHeaders();
+if (!app.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(containerPort))
 {
     app.UseHttpsRedirection();
 }
-app.UseCors();
+app.UseCors("BuildZyncSessionBrowser");
 app.UseAuthentication();
 app.UseAuthorization();
+
+// Infrastructure, Object Storage & Health
+app.MapBuildZyncHealth();
+app.MapFileStorageEndpoints();
+
+// Shared Identity & Session Endpoints
+app.MapGoogleAuthEndpoints();
+app.MapSharedIdentityAuthEndpoints();
+app.MapBuildZyncSessionEndpoints();
+
+// Project Owner Endpoints
+app.MapProjectOwnerAuthEndpoints();
+app.MapOwnerWorkspaceEndpoints();
+app.MapOwnerWorkspaceExtendedEndpoints();
+app.MapOwnerAdvisoryEndpoints();
+app.MapOwnerTaskEndpoints();
+app.MapOwnerQualityEndpoints();
+app.MapOwnerDailyReportEndpoints();
+app.MapOwnerDocumentEndpoints();
+app.MapOwnerVariationEndpoints();
+app.MapOwnerClaimEndpoints();
+app.MapOwnerHandoverEndpoints();
+app.MapOwnerPaymentProofEndpoints();
+app.MapOwnerEvidenceEndpoints();
+
+// Contractor PM Endpoints
+app.MapContractorAuthEndpoints();
+app.MapContractorCompanyEndpoints();
+app.MapContractorOperationsEndpoints();
+app.MapContractorActiveExecutionEndpoints();
+app.MapContractorVaultEndpoints();
+app.MapContractorTaskEndpoints();
+app.MapContractorQualityEndpoints();
+app.MapContractorDailyReportEndpoints();
+app.MapContractorDocumentEndpoints();
+app.MapContractorAttendanceEndpoints();
+app.MapContractorProcurementEndpoints();
+app.MapContractorVariationEndpoints();
+app.MapContractorClaimEndpoints();
+app.MapContractorHandoverEndpoints();
+app.MapContractorPaymentProofEndpoints();
+app.MapActiveProjectWorkforceEndpoints();
+app.MapContractorTaskExecutionEndpoints();
+app.MapActiveProjectStaffingEndpoints();
+app.MapActiveProjectNotificationEndpoints();
+app.MapActiveProjectForecastEndpoints();
+
+// Site Supervisor Endpoints
+app.MapSiteSupervisorAuthEndpoints();
+app.MapSupervisorOperationsEndpoints();
+app.MapSupervisorAttendanceEndpoints();
+app.MapSupervisorDailyReportEndpoints();
+app.MapSupervisorEvidenceEndpoints();
+app.MapSupervisorProcurementEndpoints();
+app.MapSupervisorQualityEndpoints();
+app.MapSupervisorTaskExecutionEndpoints();
+
+// Platform Admin Endpoints
+app.MapAdminAuthEndpoints();
+app.MapAdminGovernanceSkeletonEndpoints();
+app.MapAdminGovernanceOperationalEndpoints();
+app.MapAdminVerificationAndAuditEndpoints();
+app.MapAdminPlatformDirectoryEndpoints();
+
+// Tender & Shared Active Project Endpoints
+app.MapApprovedTenderHandlers();
+app.MapTenderCoreEndpoints();
+app.MapAgreementLifecycleEndpoints();
+app.MapTenderExtendedEndpoints();
+app.MapActiveProjectSkeletonEndpoints();
+app.MapActiveProjectReadEndpoints();
+app.MapSharedTaskEndpoints();
+app.MapSharedTaskExecutionEndpoints();
+app.MapSharedDailyReportEndpoints();
+app.MapSharedDocumentEndpoints();
+app.MapSharedProcurementEndpoints();
+app.MapSharedVariationEndpoints();
+app.MapSharedClaimEndpoints();
+app.MapSharedHandoverEndpoints();
+app.MapActiveProjectEvidenceEndpoints();
+app.MapActiveProjectChatEndpoints();
+app.MapActiveProjectAnnouncementEndpoints();
+app.MapActiveProjectCompletionEndpoints();
+app.MapTrilingualAiEndpoints();
 
 app.Run();
 

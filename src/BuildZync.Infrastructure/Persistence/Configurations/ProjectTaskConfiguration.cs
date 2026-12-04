@@ -13,6 +13,7 @@ public class ProjectTaskConfiguration : IEntityTypeConfiguration<ProjectTask>
         builder.ToTable("project_tasks");
 
         builder.HasKey(row => row.Id);
+        builder.HasAlternateKey(row => new { row.ProjectId, row.Id });
 
         builder.Property(row => row.Id).HasColumnName("id").HasMaxLength(64).IsRequired();
         builder.Property(row => row.ProjectId).HasColumnName("project_id").HasMaxLength(64).IsRequired();

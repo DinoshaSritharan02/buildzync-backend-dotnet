@@ -8,7 +8,13 @@ namespace BuildZync.Infrastructure.Identity;
 /// <summary>Atomic, per-account admission for new refresh-token families.</summary>
 public sealed class EfSessionFamilyWorkspace(BuildZyncDbContext dbContext) : ISessionFamilyWorkspace
 {
-    public async Task<bool> TryCreateFamilyAsync(AuthSession newFamily, CancellationToken cancellationToken = default)
+    public Task<bool> TryCreateFamilyAsync(AuthSession newFamily, CancellationToken cancellationToken = default) =>
+        TryCreateFamilyAsync(newFamily, replaceOldestSession: false, cancellationToken);
+
+    public async Task<bool> TryCreateFamilyAsync(
+        AuthSession newFamily,
+        bool replaceOldestSession,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(newFamily);
         if (string.IsNullOrWhiteSpace(newFamily.Id)
@@ -62,21 +68,47 @@ public sealed class EfSessionFamilyWorkspace(BuildZyncDbContext dbContext) : ISe
             return false;
         }
 
-        var activeFamilyCount = await dbContext.Set<AuthSession>()
+        var activeRows = await dbContext.Set<AuthSession>()
             .Where(session => session.UserId == user.Id
                 && session.RevokedAt == null
                 && session.ExpiresAt > now
                 && session.FamilyExpiresAt > now)
-            .Select(session => session.FamilyId)
-            .Distinct()
-            .CountAsync(cancellationToken);
-        if (!SessionFamilyPolicy.CanAddFamily(user.AccountCategory, activeFamilyCount))
-        {
-            if (transaction is not null)
+            .ToListAsync(cancellationToken);
+
+        var activeFamilies = activeRows
+            .GroupBy(session => session.FamilyId, StringComparer.Ordinal)
+            .Select(group => new
             {
-                await transaction.RollbackAsync(cancellationToken);
+                FamilyId = group.Key,
+                LastActivityAt = group.Max(s => s.LastUsedAt ?? s.CreatedAt),
+                FirstCreatedAt = group.Min(s => s.CreatedAt)
+            })
+            .OrderBy(item => item.LastActivityAt)
+            .ThenBy(item => item.FirstCreatedAt)
+            .ThenBy(item => item.FamilyId, StringComparer.Ordinal)
+            .ToList();
+
+        if (!SessionFamilyPolicy.CanAddFamily(user.AccountCategory, activeFamilies.Count))
+        {
+            if (!replaceOldestSession)
+            {
+                if (transaction is not null)
+                {
+                    await transaction.RollbackAsync(cancellationToken);
+                }
+                return false;
             }
-            return false;
+
+            var familiesToEvictCount = Math.Max(1, activeFamilies.Count - limits.MaximumActiveFamilies + 1);
+            var evictFamilyIds = activeFamilies
+                .Take(familiesToEvictCount)
+                .Select(item => item.FamilyId)
+                .ToHashSet(StringComparer.Ordinal);
+
+            foreach (var row in activeRows.Where(row => evictFamilyIds.Contains(row.FamilyId)))
+            {
+                row.RevokedAt = now;
+            }
         }
 
         var absoluteExpiry = now + limits.AbsoluteLifetime;

@@ -29,5 +29,8 @@ public class PurchaseOrderLineConfiguration : IEntityTypeConfiguration<PurchaseO
         builder.Property(row => row.UnitRateMinorUnits).HasColumnName("unit_rate_minor_units").HasColumnType("numeric(18,4)").HasPrecision(18, 4);
         builder.Property(row => row.LineAmountMinorUnits).HasColumnName("line_amount_minor_units").HasColumnType("bigint");
         builder.Property(row => row.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
+        builder.HasIndex(row => new { row.PurchaseOrderId, row.ItemCode })
+            .IsUnique()
+            .HasFilter("item_code IS NOT NULL");
     }
 }

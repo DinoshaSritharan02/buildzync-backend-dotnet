@@ -131,6 +131,11 @@ public sealed class EfContractorRegistrationWorkspace(BuildZyncDbContext dbConte
         return Task.CompletedTask;
     }
 
+    public async Task AddAuditEventAsync(
+        BuildZync.Domain.Modules.Administration.AuditLogEvent auditEvent,
+        CancellationToken cancellationToken = default) =>
+        await dbContext.Set<BuildZync.Domain.Modules.Administration.AuditLogEvent>().AddAsync(auditEvent, cancellationToken);
+
     public async Task RevokeActiveSessionsAsync(string userId, DateTimeOffset now, CancellationToken cancellationToken = default)
     {
         var activeSessions = await dbContext.Set<AuthSession>()
@@ -168,7 +173,8 @@ public sealed class EfContractorRegistrationWorkspace(BuildZyncDbContext dbConte
             .AsNoTracking()
             .SingleOrDefaultAsync(u => u.Id == invitation.InvitedByUserId, cancellationToken);
 
-        return new StaffInvitationLookupResult(invitation, organisation, invitedBy, Array.Empty<string>());
+        var assignedProjectIds = StaffInvitation.ParseAssignedProjectIds(invitation.AssignedProjectIdsJson);
+        return new StaffInvitationLookupResult(invitation, organisation, invitedBy, assignedProjectIds);
     }
 
     public async Task<IReadOnlyList<StaffInvitation>> ListStaffInvitationsByOrgAsync(
@@ -236,6 +242,8 @@ public sealed class EfContractorRegistrationWorkspace(BuildZyncDbContext dbConte
         User user,
         bool isNewUser,
         OrganisationMembership? membership,
+        IReadOnlyList<StaffAssignment>? assignments = null,
+        IReadOnlyList<BuildZync.Domain.Modules.Projects.ProjectMembership>? projectMemberships = null,
         CancellationToken cancellationToken = default)
     {
         await using var tx = dbContext.Database.IsRelational()
@@ -250,6 +258,25 @@ public sealed class EfContractorRegistrationWorkspace(BuildZyncDbContext dbConte
         if (membership is not null)
         {
             dbContext.Set<OrganisationMembership>().Add(membership);
+        }
+
+        if (assignments is { Count: > 0 })
+        {
+            dbContext.Set<StaffAssignment>().AddRange(assignments);
+        }
+
+        if (projectMemberships is { Count: > 0 })
+        {
+            foreach (var pm in projectMemberships)
+            {
+                var exists = await dbContext.Set<BuildZync.Domain.Modules.Projects.ProjectMembership>()
+                    .AsNoTracking()
+                    .AnyAsync(m => m.ProjectId == pm.ProjectId && m.UserId == pm.UserId && m.Status == "Active", cancellationToken);
+                if (!exists)
+                {
+                    dbContext.Set<BuildZync.Domain.Modules.Projects.ProjectMembership>().Add(pm);
+                }
+            }
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);

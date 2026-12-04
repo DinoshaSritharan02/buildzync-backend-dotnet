@@ -1,0 +1,36 @@
+# Git & IDE
+.git/
+.gitignore
+.github/
+.vs/
+.vscode/
+.idea/
+*.user
+*.suo
+
+# Build outputs
+**/bin/
+**/obj/
+**/out/
+publish/
+
+# Tests, docs, and local scripts (not needed in API container)
+tests/
+docs/
+scripts/
+deploy/
+README.md
+global.json
+
+# Secrets & local env files (never bundle into container image)
+.env
+.env.*
+*.pfx
+*.pem
+*.key
+appsettings.Development.json
+appsettings.Local.json
+
+# OS files
+Thumbs.db
+.DS_Store

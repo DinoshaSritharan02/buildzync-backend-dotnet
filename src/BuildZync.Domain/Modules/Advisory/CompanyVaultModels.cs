@@ -54,7 +54,7 @@ public sealed record VaultChunkEvidence(
     string Text,
     string DocumentVersion);
 
-public sealed record VaultRetrievalScope(string OrgId, string VaultId, IReadOnlySet<string>? DocumentIds);
+public sealed record VaultRetrievalScope(string OrgId, string VaultId, IReadOnlySet<string>? DocumentIds, string? QueryText = null);
 
 public sealed record VaultRetrievalBatch(string OrgId, IReadOnlyList<VaultChunkEvidence> Chunks, string Mode);
 

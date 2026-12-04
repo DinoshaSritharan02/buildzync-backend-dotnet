@@ -83,24 +83,74 @@ public static class BoqDraftRules
             limitations.Add("Usage quota policy is unset. Vault token and request defaults were not applied.");
         }
 
-        var line = new BoqSuggestionLine(
-            AdvisoryLabels.Suggestion,
-            project.ProjectType,
-            string.IsNullOrWhiteSpace(assumptions) ? "No work item was supplied." : assumptions,
-            null,
-            quantity,
-            rate,
-            null,
-            assumptions,
-            hasEvidence
-                ? "A company citation is attached. The PM must enter any rate explicitly."
-                : "No structured quantity or company rate was supplied.",
-            citations);
+        var workItems = SplitWorkItems(assumptions);
+        var lines = workItems.Select(itemText =>
+        {
+            var matchedCitations = SelectRelevantCitations(itemText, citations);
+            var hasItemEvidence = matchedCitations.Count > 0;
+            return new BoqSuggestionLine(
+                AdvisoryLabels.Suggestion,
+                project.ProjectType,
+                itemText,
+                null,
+                quantity,
+                rate,
+                null,
+                assumptions,
+                hasItemEvidence
+                    ? "A company citation is attached. The PM must enter any rate explicitly."
+                    : "No structured quantity or company rate was supplied.",
+                matchedCitations);
+        }).ToArray();
 
         return BoqDraftOutcome.Ready(
             AdvisoryDisposition.Ephemeral(SchemaVersion, quota),
             new BoqDraftHeader(project.Id, invitation.Id, orgId, project.ProjectType, project.District, invitation.TenderTitle),
-            [line],
+            lines,
             limitations);
+    }
+
+    private static string[] SplitWorkItems(string? assumptions)
+    {
+        if (string.IsNullOrWhiteSpace(assumptions))
+        {
+            return ["No work item was supplied."];
+        }
+
+        var parts = assumptions
+            .Split(['\n', ';'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(part => !string.IsNullOrWhiteSpace(part))
+            .Take(20)
+            .ToArray();
+
+        return parts.Length > 0 ? parts : ["No work item was supplied."];
+    }
+
+    private static IReadOnlyList<VaultCitation> SelectRelevantCitations(
+        string itemText,
+        IReadOnlyList<VaultCitation> citations)
+    {
+        if (citations.Count == 0)
+        {
+            return [];
+        }
+
+        var itemTokens = itemText
+            .Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries)
+            .Select(t => t.Trim(',', '.', ':', ';', '(', ')'))
+            .Where(t => t.Length >= 3)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToArray();
+
+        if (itemTokens.Length == 0)
+        {
+            return citations;
+        }
+
+        var overlapping = citations
+            .Where(c => itemTokens.Any(tok => c.Excerpt.Contains(tok, StringComparison.OrdinalIgnoreCase)))
+            .ToArray();
+
+        return overlapping.Length > 0 ? overlapping : citations;
     }
 }

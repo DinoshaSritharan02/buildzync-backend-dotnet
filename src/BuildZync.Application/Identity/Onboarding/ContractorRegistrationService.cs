@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using BuildZync.Application.Identity.Admin;
 using BuildZync.Application.Identity.Sessions;
 using BuildZync.Domain.Modules.AdminGovernance;
+using BuildZync.Domain.Modules.Administration;
 using BuildZync.Domain.Modules.Identity;
 using BuildZync.Domain.Modules.Organisations;
 
@@ -100,6 +101,9 @@ public interface IContractorRegistrationWorkspace
 
     Task AddChallengeAsync(AuthChallenge challenge, CancellationToken cancellationToken = default);
 
+    Task AddAuditEventAsync(AuditLogEvent auditEvent, CancellationToken cancellationToken = default) =>
+        Task.CompletedTask;
+
     Task RevokeActiveSessionsAsync(string userId, DateTimeOffset now, CancellationToken cancellationToken = default);
 
     Task<StaffInvitationLookupResult?> FindStaffInvitationByTokenHashAsync(string tokenHash, CancellationToken cancellationToken = default);
@@ -125,6 +129,8 @@ public interface IContractorRegistrationWorkspace
         User user,
         bool isNewUser,
         OrganisationMembership? membership,
+        IReadOnlyList<StaffAssignment>? assignments = null,
+        IReadOnlyList<BuildZync.Domain.Modules.Projects.ProjectMembership>? projectMemberships = null,
         CancellationToken cancellationToken = default);
 
     Task SaveChangesAsync(CancellationToken cancellationToken = default);
@@ -854,7 +860,61 @@ public sealed class ContractorRegistrationService(
         invitation.AcceptedAt = now;
         invitation.AcceptedUserId = user.Id;
 
-        await workspace.PersistInvitationAcceptanceAsync(invitation, user, isNewUser, membership, cancellationToken);
+        var orgProjects = await workspace.ListOrganisationProjectsAsync(invitation.OrgId, cancellationToken);
+        var validOrgProjectIds = new HashSet<string>(orgProjects.Select(p => p.Id), StringComparer.Ordinal);
+        var assignedIds = (lookup.AssignedProjectIds.Count > 0
+                ? lookup.AssignedProjectIds
+                : StaffInvitation.ParseAssignedProjectIds(invitation.AssignedProjectIdsJson))
+            .Where(id => validOrgProjectIds.Contains(id))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        var existingAssignments = await workspace.ListStaffAssignmentsByOrgAsync(invitation.OrgId, cancellationToken);
+        var staffAssignments = new List<StaffAssignment>();
+        var projectMemberships = new List<BuildZync.Domain.Modules.Projects.ProjectMembership>();
+        foreach (var projectId in assignedIds)
+        {
+            var alreadyAssigned = existingAssignments.Any(a =>
+                string.Equals(a.UserId, user.Id, StringComparison.Ordinal)
+                && string.Equals(a.ProjectId, projectId, StringComparison.Ordinal)
+                && a.IsActive
+                && a.RevokedAt is null);
+            if (!alreadyAssigned)
+            {
+                staffAssignments.Add(new StaffAssignment
+                {
+                    Id = "asg_" + Guid.NewGuid().ToString("N"),
+                    OrgId = invitation.OrgId,
+                    UserId = user.Id,
+                    ProjectId = projectId,
+                    AssignedRole = category,
+                    AssignedByUserId = invitation.InvitedByUserId,
+                    IsActive = true,
+                    AssignedAt = now
+                });
+            }
+
+            projectMemberships.Add(new BuildZync.Domain.Modules.Projects.ProjectMembership
+            {
+                Id = "pmm_" + Guid.NewGuid().ToString("N"),
+                ProjectId = projectId,
+                UserId = user.Id,
+                OrgId = invitation.OrgId,
+                Role = category,
+                Status = "Active",
+                StartsAt = now,
+                CreatedAt = now
+            });
+        }
+
+        await workspace.PersistInvitationAcceptanceAsync(
+            invitation,
+            user,
+            isNewUser,
+            membership,
+            staffAssignments,
+            projectMemberships,
+            cancellationToken);
         return new ContractorRegistrationOperationResult(true, ContractorRegistrationRejection.None, user, lookup.Organisation);
     }
 
@@ -921,18 +981,21 @@ public sealed class ContractorRegistrationService(
 
         if (decision.Code == AdminSignInCode.Throttled)
         {
+            await RecordAdminSecurityAuditAsync("User", user.Id, "AdminSignInRejected", user.Id, "Rejected Platform Admin sign-in due to failed-attempt throttling.", "throttled", now, cancellationToken);
             return (false, ContractorRegistrationRejection.AccountLocked, user, null, "Too many authentication attempts. Try again later or reset password.");
         }
 
         if (decision.Code == AdminSignInCode.AccountBlocked || decision.Code == AdminSignInCode.NotAdmin)
         {
+            await RecordAdminSecurityAuditAsync("User", user.Id, "AdminSignInRejected", user.Id, "Rejected Platform Admin sign-in for inactive or ineligible account.", "account_blocked", now, cancellationToken);
             return (false, ContractorRegistrationRejection.AccountSuspendedOrInactive, user, null, "Administrator account is not active or eligible.");
         }
 
         if (decision.Code != AdminSignInCode.MfaRequired)
         {
             user.FailedLoginAttempts++;
-            await workspace.SaveChangesAsync(cancellationToken);
+            var outcomeReason = user.FailedLoginAttempts >= MaxFailedSignInAttempts ? "throttled" : "invalid_credential";
+            await RecordAdminSecurityAuditAsync("User", user.Id, "AdminSignInRejected", user.Id, "Rejected Platform Admin sign-in with invalid credentials.", outcomeReason, now, cancellationToken);
             if (user.FailedLoginAttempts >= MaxFailedSignInAttempts)
             {
                 return (false, ContractorRegistrationRejection.AccountLocked, user, null, "Too many authentication attempts. Try again later or reset password.");
@@ -961,7 +1024,7 @@ public sealed class ContractorRegistrationService(
         };
 
         await workspace.AddChallengeAsync(challenge, cancellationToken);
-        await workspace.SaveChangesAsync(cancellationToken);
+        await RecordAdminSecurityAuditAsync("AuthChallenge", challenge.Id, "AdminMfaChallengeIssued", user.Id, $"Issued Platform Admin MFA challenge {challenge.Id}.", "mfa_required", now, cancellationToken);
         await otpSink.DeliverChallengeAsync(user.Email, user.FullName, otpCode, OtpNotificationKind.AdminLoginMfa, challenge.ExpiresAt, cancellationToken);
         return (true, ContractorRegistrationRejection.None, user, challenge, null);
     }
@@ -983,6 +1046,18 @@ public sealed class ContractorRegistrationService(
             return (false, ContractorRegistrationRejection.InvalidOtp, null, null, "MFA challenge was not found.");
         }
 
+        if (existing.AttemptCount >= MaxOtpAttempts)
+        {
+            await RecordAdminSecurityAuditAsync("AuthChallenge", existing.Id, "AdminMfaResendRejected", existing.UserId, $"Rejected MFA resend for throttled challenge {existing.Id}.", "throttled", now, cancellationToken);
+            return (false, ContractorRegistrationRejection.TooManyOtpAttempts, null, null, "Too many invalid MFA attempts. Sign in again.");
+        }
+
+        if (existing.ConsumedAt is not null)
+        {
+            await RecordAdminSecurityAuditAsync("AuthChallenge", existing.Id, "AdminMfaResendRejected", existing.UserId, $"Rejected MFA resend for consumed challenge {existing.Id}.", "replay", now, cancellationToken);
+            return (false, ContractorRegistrationRejection.InvalidOtp, null, null, "MFA challenge was already used or superseded. Sign in again.");
+        }
+
         var user = await workspace.FindUserByIdAsync(existing.UserId, cancellationToken);
         if (user is null
             || !string.Equals(user.AccountCategory, AccountCategories.PlatformAdmin, StringComparison.Ordinal)
@@ -991,7 +1066,7 @@ public sealed class ContractorRegistrationService(
             return (false, ContractorRegistrationRejection.AccountSuspendedOrInactive, null, null, "Administrator account is not active.");
         }
 
-        existing.ConsumedAt ??= now;
+        existing.ConsumedAt = now;
         var otpCode = GenerateOtpCode();
         var fresh = new AuthChallenge
         {
@@ -1005,7 +1080,7 @@ public sealed class ContractorRegistrationService(
         };
 
         await workspace.AddChallengeAsync(fresh, cancellationToken);
-        await workspace.SaveChangesAsync(cancellationToken);
+        await RecordAdminSecurityAuditAsync("AuthChallenge", fresh.Id, "AdminMfaChallengeResent", user.Id, $"Resent Platform Admin MFA challenge {fresh.Id} superseding {existing.Id}.", "mfa_resent", now, cancellationToken);
         await otpSink.DeliverChallengeAsync(user.Email, user.FullName, otpCode, OtpNotificationKind.AdminLoginMfa, fresh.ExpiresAt, cancellationToken);
         return (true, ContractorRegistrationRejection.None, user, fresh, null);
     }
@@ -1047,7 +1122,7 @@ public sealed class ContractorRegistrationService(
 
         if (!decision.Accepted)
         {
-            await workspace.SaveChangesAsync(cancellationToken);
+            await RecordAdminSecurityAuditAsync("AuthChallenge", challenge.Id, "AdminMfaRejected", user.Id, $"Rejected Platform Admin MFA verification for challenge {challenge.Id}.", decision.Reason, now, cancellationToken);
             if (decision.Reason == "throttled" || challenge.AttemptCount >= MaxOtpAttempts)
             {
                 return Reject(ContractorRegistrationRejection.TooManyOtpAttempts, "Too many invalid MFA attempts. Sign in again.");
@@ -1068,8 +1143,53 @@ public sealed class ContractorRegistrationService(
 
         user.MfaEnabled = true;
         user.LastLoginAt = now;
-        await workspace.SaveChangesAsync(cancellationToken);
+        await RecordAdminSecurityAuditAsync("AuthChallenge", challenge.Id, "AdminMfaVerified", user.Id, $"Verified Platform Admin MFA challenge {challenge.Id}.", "mfa_completed", now, cancellationToken);
         return new ContractorRegistrationOperationResult(true, ContractorRegistrationRejection.None, user, null);
+    }
+
+    public async Task ReleaseAdminMfaChallengeForSessionLimitAsync(
+        string rawChallengeId,
+        CancellationToken cancellationToken = default)
+    {
+        var challengeId = (rawChallengeId ?? string.Empty).Trim();
+        if (string.IsNullOrWhiteSpace(challengeId))
+        {
+            return;
+        }
+
+        var challenge = await workspace.FindChallengeByIdAsync(challengeId, cancellationToken);
+        if (challenge is not null && challenge.ConsumedAt is not null)
+        {
+            challenge.ConsumedAt = null;
+            await workspace.SaveChangesAsync(cancellationToken);
+        }
+    }
+
+    private async Task RecordAdminSecurityAuditAsync(
+        string entityType,
+        string entityId,
+        string actionType,
+        string? actorUserId,
+        string summary,
+        string rationale,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        await workspace.AddAuditEventAsync(
+            new AuditLogEvent
+            {
+                Id = "aud_" + Guid.NewGuid().ToString("N"),
+                EntityType = entityType,
+                EntityId = entityId,
+                ActionType = actionType,
+                ActorUserId = actorUserId,
+                ActorRole = AccountCategories.PlatformAdmin,
+                Summary = summary,
+                Rationale = rationale,
+                OccurredAt = now
+            },
+            cancellationToken);
+        await workspace.SaveChangesAsync(cancellationToken);
     }
 
     public async Task<IReadOnlyList<UserExternalIdentity>> GetLinkedIdentitiesAsync(
@@ -1125,6 +1245,7 @@ public sealed class ContractorRegistrationService(
         string? rawPhone,
         string? rawDistrict,
         string? rawPreferredLocale,
+        string? rawAvatarUrl = null,
         CancellationToken cancellationToken = default)
     {
         var user = await workspace.FindUserByIdAsync(userId, cancellationToken);
@@ -1155,6 +1276,11 @@ public sealed class ContractorRegistrationService(
             {
                 user.PreferredLocale = locale;
             }
+        }
+
+        if (!string.IsNullOrWhiteSpace(rawAvatarUrl))
+        {
+            user.AvatarUrl = rawAvatarUrl.Trim();
         }
 
         await workspace.SaveChangesAsync(cancellationToken);
@@ -1253,6 +1379,15 @@ public sealed class ContractorRegistrationService(
                 "A pending invitation already exists for this work email. Use Resend Invitation if needed.");
         }
 
+        var orgProjects = await workspace.ListOrganisationProjectsAsync(org.Id, cancellationToken);
+        var projectSet = requestedProjectIds is { Count: > 0 }
+            ? new HashSet<string>(requestedProjectIds.Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id.Trim()), StringComparer.Ordinal)
+            : new HashSet<string>(StringComparer.Ordinal);
+        var matchedProjects = orgProjects.Where(p => projectSet.Contains(p.Id)).ToList();
+        var persistedProjectIds = matchedProjects.Count > 0
+            ? matchedProjects.Select(p => p.Id)
+            : projectSet;
+
         var rawToken = GenerateInvitationToken();
         var invitation = new StaffInvitation
         {
@@ -1266,7 +1401,8 @@ public sealed class ContractorRegistrationService(
             Status = "Pending",
             ExpiresAt = now.AddDays(7),
             CreatedAt = now,
-            InviteTokenHash = SecretDigest.Sha256Hex(rawToken)
+            InviteTokenHash = SecretDigest.Sha256Hex(rawToken),
+            AssignedProjectIdsJson = StaffInvitation.SerializeAssignedProjectIds(persistedProjectIds)
         };
 
         await workspace.AddStaffInvitationAsync(invitation, cancellationToken);
@@ -1281,12 +1417,6 @@ public sealed class ContractorRegistrationService(
             activationUrl,
             invitation.ExpiresAt,
             cancellationToken);
-
-        var orgProjects = await workspace.ListOrganisationProjectsAsync(org.Id, cancellationToken);
-        var projectSet = requestedProjectIds is { Count: > 0 }
-            ? new HashSet<string>(requestedProjectIds.Where(id => !string.IsNullOrWhiteSpace(id)).Select(id => id.Trim()), StringComparer.Ordinal)
-            : new HashSet<string>(StringComparer.Ordinal);
-        var matchedProjects = orgProjects.Where(p => projectSet.Contains(p.Id)).ToList();
 
         return (true, ContractorRegistrationRejection.None, invitation, org, matchedProjects, null);
     }

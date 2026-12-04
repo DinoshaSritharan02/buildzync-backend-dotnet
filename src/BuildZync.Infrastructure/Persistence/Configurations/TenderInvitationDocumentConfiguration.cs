@@ -23,5 +23,6 @@ public class TenderInvitationDocumentConfiguration : IEntityTypeConfiguration<Te
         builder.Property(row => row.RevokedAt).HasColumnName("revoked_at").HasColumnType("timestamptz");
         builder.Property(row => row.CreatedByUserId).HasColumnName("created_by_user_id").HasMaxLength(64).IsRequired();
         builder.HasOne<User>().WithMany().HasForeignKey(row => row.CreatedByUserId).IsRequired(true).OnDelete(DeleteBehavior.NoAction);
+        builder.HasIndex(row => new { row.TenderInvitationId, row.ProjectAttachmentId }).IsUnique();
     }
 }

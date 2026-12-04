@@ -17,8 +17,8 @@ public class SyntheticFixtureEnvironmentTests
     public void Normal_composition_does_not_register_an_active_project_fake(string environment, bool enabled)
     {
         var services = new ServiceCollection();
-        services.AddDev2ActiveAndAdminSkeletons();
-        services.AddDev2SyntheticActiveFixtures(new StubHostEnvironment { EnvironmentName = environment }, enabled);
+        services.AddExecutionAndAdminPolicies();
+        services.AddSyntheticExecutionFixtures(new StubHostEnvironment { EnvironmentName = environment }, enabled);
         using var provider = services.BuildServiceProvider();
         Assert.Null(provider.GetService<IActiveProjectReadClient>());
         Assert.DoesNotContain(services, d => d.ImplementationType == typeof(FakeActiveProjectReadClient));
@@ -28,7 +28,7 @@ public class SyntheticFixtureEnvironmentTests
     public void Production_composition_rejects_the_flag_before_registering_a_fake()
     {
         var services = new ServiceCollection();
-        Assert.Throws<InvalidOperationException>(() => services.AddDev2SyntheticActiveFixtures(
+        Assert.Throws<InvalidOperationException>(() => services.AddSyntheticExecutionFixtures(
             new StubHostEnvironment { EnvironmentName = Environments.Production }, true));
         Assert.Empty(services);
     }
@@ -37,7 +37,7 @@ public class SyntheticFixtureEnvironmentTests
     public void Explicit_development_composition_resolves_the_existing_port()
     {
         var services = new ServiceCollection();
-        services.AddDev2SyntheticActiveFixtures(new StubHostEnvironment { EnvironmentName = Environments.Development }, true);
+        services.AddSyntheticExecutionFixtures(new StubHostEnvironment { EnvironmentName = Environments.Development }, true);
         using var provider = services.BuildServiceProvider();
         Assert.IsType<FakeActiveProjectReadClient>(provider.GetRequiredService<IActiveProjectReadClient>());
     }
@@ -54,12 +54,12 @@ public class SyntheticFixtureEnvironmentTests
         var services = new ServiceCollection();
         if (expected)
         {
-            services.AddDev2SyntheticActiveFixtures(env, true);
+            services.AddSyntheticExecutionFixtures(env, true);
             Assert.Contains(services, d => d.ServiceType == typeof(IActiveProjectReadClient));
         }
         else
         {
-            Assert.Throws<InvalidOperationException>(() => services.AddDev2SyntheticActiveFixtures(env, true));
+            Assert.Throws<InvalidOperationException>(() => services.AddSyntheticExecutionFixtures(env, true));
             Assert.DoesNotContain(services, d => d.ServiceType == typeof(IActiveProjectReadClient));
         }
     }
