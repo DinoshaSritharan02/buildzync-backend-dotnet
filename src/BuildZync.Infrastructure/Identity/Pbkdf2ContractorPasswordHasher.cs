@@ -140,7 +140,7 @@ public sealed class DevLoggingOtpNotificationSink(
                 "Reset Your BuildZync Password",
                 "Use the 6-digit recovery code below to reset your password:"),
             OtpNotificationKind.AdminLoginMfa => (
-                "BuildZync Platform Admin MFA Code",
+                $"BuildZync Platform Admin MFA Code ({DateTimeOffset.UtcNow:HH:mm:ss} UTC)",
                 "Platform Admin Multi-Factor Verification",
                 "Enter the 6-digit security code below to complete your Admin Console sign-in:"),
             _ => (

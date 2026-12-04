@@ -138,6 +138,7 @@ internal static class Ipv4SmtpMailSender
         sb.Append("Subject: ").Append(encodedSubject).Append("\r\n");
         sb.Append("Date: ").Append(DateTimeOffset.UtcNow.ToString("r")).Append("\r\n");
         sb.Append("Message-ID: <").Append(Guid.NewGuid().ToString("N")).Append('@').Append(messageIdHost).Append(">\r\n");
+        sb.Append("X-Entity-Ref-ID: ").Append(Guid.NewGuid().ToString("N")).Append("\r\n");
         sb.Append("MIME-Version: 1.0\r\n");
         sb.Append("Content-Type: multipart/alternative; boundary=\"").Append(boundary).Append("\"\r\n");
         sb.Append("\r\n");

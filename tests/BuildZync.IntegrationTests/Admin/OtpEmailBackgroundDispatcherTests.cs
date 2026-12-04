@@ -167,6 +167,7 @@ public sealed class OtpEmailBackgroundDispatcherTests
         await serverTask;
         var rawMime = receivedData.ToString();
         Assert.Contains("Subject: BuildZync Platform Admin MFA Code", rawMime);
+        Assert.Contains("X-Entity-Ref-ID: ", rawMime);
         Assert.Contains("Content-Type: multipart/alternative", rawMime);
         Assert.Contains(Convert.ToBase64String(Encoding.UTF8.GetBytes("Code: 654321")), rawMime);
     }
