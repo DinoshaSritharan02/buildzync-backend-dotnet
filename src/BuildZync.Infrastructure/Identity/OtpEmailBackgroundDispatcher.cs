@@ -6,7 +6,7 @@ namespace BuildZync.Infrastructure.Identity;
 
 /// <summary>
 /// Queues outbound OTP and staff invitation email work items so auth endpoints respond
-/// immediately without waiting on external SMTP round-trips.
+/// without waiting on external SMTP or HTTP email provider round-trips.
 /// </summary>
 public interface IOtpEmailBackgroundQueue
 {

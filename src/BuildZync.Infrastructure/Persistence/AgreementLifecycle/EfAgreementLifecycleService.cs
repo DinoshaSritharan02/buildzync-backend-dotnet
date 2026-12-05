@@ -1,6 +1,7 @@
 using System.Data;
 using System.Globalization;
 using System.Text.Json;
+using BuildZync.Application.Abstractions;
 using BuildZync.Application.Identity;
 using BuildZync.Domain.Modules.Administration;
 using BuildZync.Domain.Modules.Identity;
@@ -52,7 +53,8 @@ public sealed record ActivationConsumptionResult(
 
 public sealed class EfAgreementLifecycleService(
     BuildZyncDbContext db,
-    IActivationTransactionHook? transactionHook = null)
+    IActivationTransactionHook? transactionHook = null,
+    IActiveProjectActivationConsumer? defaultConsumer = null)
 {
     private readonly IActivationTransactionHook _hook = transactionHook ?? new NoOpActivationTransactionHook();
 
@@ -68,6 +70,11 @@ public sealed class EfAgreementLifecycleService(
         string requestId,
         CancellationToken cancellationToken = default)
     {
+        if (agreedSumMinorUnits is <= 0)
+        {
+            return Fail("invalid-money", "Agreed contract sum must be positive minor units.");
+        }
+
         var invActor = ToInvitationActor(actor);
         var now = DateTimeOffset.UtcNow;
 
@@ -87,6 +94,8 @@ public sealed class EfAgreementLifecycleService(
             ? null
             : await db.Set<TenderInvitation>().AsNoTracking()
                 .FirstOrDefaultAsync(i => i.Id == quotation.TenderInvitationId, cancellationToken);
+        var round = await db.Set<TenderRound>().AsNoTracking()
+            .FirstOrDefaultAsync(r => r.Id == tenderId, cancellationToken);
 
         IReadOnlyList<Quotation> history = invitation is null
             ? []
@@ -97,6 +106,18 @@ public sealed class EfAgreementLifecycleService(
         var existingAgreement = await db.Set<Agreement>().AsNoTracking()
             .FirstOrDefaultAsync(a => a.ProjectId == projectId && a.Status != "Superseded" && a.Status != "Cancelled", cancellationToken);
         var existingSnapshot = existingAgreement is null ? null : ToSnapshot(existingAgreement);
+
+        if (round is not null && string.Equals(round.Status, "Cancelled", StringComparison.Ordinal))
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return Fail("invalid-transition", "Cannot select a quotation from a cancelled tender round.");
+        }
+
+        if (invitation is not null && invitation.Status is "Cancelled" or "Declined" or "Expired")
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return Fail("invalid-transition", "Cannot select a quotation from an inactive invitation.");
+        }
 
         var selected = QuotationSelectionRules.Select(
             invActor,
@@ -413,6 +434,148 @@ public sealed class EfAgreementLifecycleService(
         return new AgreementOperationOutcome(true, null, "Agreement returned for amendment.", agreement, ToSnapshot(agreement), null, false, []);
     }
 
+    public async Task<AgreementOperationOutcome> ReadAgreementByProjectAsync(
+        ActorContext? actor,
+        string projectId,
+        CancellationToken cancellationToken = default)
+    {
+        if (actor is null || string.IsNullOrWhiteSpace(actor.UserId))
+        {
+            return Fail(AgreementLifecycleFailures.Unauthenticated, "Authentication is required.");
+        }
+
+        var agreementId = await db.Set<Agreement>().AsNoTracking()
+            .Where(a => a.ProjectId == projectId)
+            .OrderByDescending(a => a.AgreementVersion)
+            .ThenByDescending(a => a.CreatedAt)
+            .Select(a => a.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        return string.IsNullOrWhiteSpace(agreementId)
+            ? Fail(AgreementLifecycleFailures.NotFound, "Agreement not found for project.")
+            : await ReadAgreementAsync(actor, agreementId, cancellationToken);
+    }
+
+    public async Task<AgreementOperationOutcome> AwardQuoteForProjectAsync(
+        ActorContext? actor,
+        string projectId,
+        string quotationId,
+        int expectedQuotationVersion,
+        string requestId,
+        CancellationToken cancellationToken = default)
+    {
+        if (actor is null || string.IsNullOrWhiteSpace(actor.UserId))
+        {
+            return Fail(AgreementLifecycleFailures.Unauthenticated, "Authentication is required.");
+        }
+
+        var quote = await db.Set<Quotation>().AsNoTracking()
+            .FirstOrDefaultAsync(q => q.Id == quotationId && q.ProjectId == projectId, cancellationToken);
+        if (quote is null)
+        {
+            return Fail(AgreementLifecycleFailures.NotFound, "Submitted quotation not found.");
+        }
+
+        var tenderRoundId = await db.Set<TenderInvitation>().AsNoTracking()
+            .Where(i => i.Id == quote.TenderInvitationId)
+            .Select(i => i.TenderRoundId)
+            .FirstOrDefaultAsync(cancellationToken);
+        if (string.IsNullOrWhiteSpace(tenderRoundId))
+        {
+            return Fail(AgreementLifecycleFailures.NotFound, "Tender round not found for quotation.");
+        }
+
+        return await SelectSubmittedQuotationAsync(
+            actor,
+            projectId,
+            tenderRoundId,
+            quotationId,
+            expectedQuotationVersion >= 1 ? expectedQuotationVersion : quote.VersionNo,
+            quote.TotalBidMinorUnits,
+            expectedProjectRowVersion: null,
+            clientOrganisationId: null,
+            requestId,
+            cancellationToken);
+    }
+
+    public async Task<AgreementOperationOutcome> RequestOwnerAmendmentAsync(
+        ActorContext? actor,
+        string agreementId,
+        string reason,
+        string requestId,
+        CancellationToken cancellationToken = default)
+    {
+        if (actor is null || string.IsNullOrWhiteSpace(actor.UserId))
+        {
+            return Fail(AgreementLifecycleFailures.Unauthenticated, "Authentication is required.");
+        }
+
+        if (actor.Role != ActorRole.Owner)
+        {
+            return Fail(AgreementLifecycleFailures.WrongRole, "Only the Project Owner can request an Owner amendment.");
+        }
+
+        if (string.IsNullOrWhiteSpace(reason) || reason.Trim().Length < 5)
+        {
+            return Fail("invalid-metadata", "Amendment reason must be at least 5 characters.");
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        if (db.Database.IsRelational())
+        {
+            await LockRowAsync("agreements", agreementId, cancellationToken);
+        }
+
+        var agreement = await db.Set<Agreement>().FirstOrDefaultAsync(a => a.Id == agreementId, cancellationToken);
+        if (agreement is null || !string.Equals(agreement.OwnerUserId, actor.UserId, StringComparison.Ordinal))
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return Fail(AgreementLifecycleFailures.NotFound, "Agreement not found.");
+        }
+
+        var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == agreement.ProjectId, cancellationToken);
+        if (project is not null && string.Equals(project.Status, AgreementLifecyclePolicy.ActiveStatusLabel, StringComparison.Ordinal))
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return Fail(AgreementLifecycleFailures.AlreadyActive, "Cannot request amendment on an active project agreement.");
+        }
+
+        agreement.Status = "ReturnedForAmendment";
+        agreement.OwnerSigned = false;
+        agreement.OwnerSignedAt = null;
+        agreement.OwnerConfirmedByUserId = null;
+        agreement.ContractorSigned = false;
+        agreement.ContractorSignedAt = null;
+        agreement.ContractorConfirmedByUserId = null;
+        agreement.UpdatedAt = now;
+        agreement.RowVersion += 1;
+
+        db.Set<AuditLogEvent>().Add(new AuditLogEvent
+        {
+            Id = "aud_" + Guid.NewGuid().ToString("N"),
+            EntityType = nameof(Agreement),
+            EntityId = agreement.Id,
+            ActionType = "AgreementOwnerAmendmentRequested",
+            ActorUserId = actor.UserId,
+            ActorRole = actor.Role.ToString(),
+            ActorOrgId = agreement.OrgId,
+            ProjectId = agreement.ProjectId,
+            Summary = $"Owner requested amendment for agreement v{agreement.AgreementVersion}.",
+            Rationale = reason.Trim(),
+            OccurredAt = now,
+            RequestId = requestId
+        });
+
+        await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+
+        return new AgreementOperationOutcome(true, null, "Agreement returned for amendment.", agreement, ToSnapshot(agreement), null, false, []);
+    }
+
     public async Task<AgreementOperationOutcome> ConfirmAgreementAsync(
         ActorContext? actor,
         string agreementId,
@@ -462,6 +625,12 @@ public sealed class EfAgreementLifecycleService(
                 .ToListAsync(cancellationToken);
 
         var currentSnapshot = ToSnapshot(agreement);
+        if (string.Equals(agreement.Status, "ReturnedForAmendment", StringComparison.Ordinal))
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return Fail("invalid-transition", "Agreement was returned for amendment and must be revised before confirmation.");
+        }
+
         var fingerprintToVerify = string.IsNullOrWhiteSpace(expectedFingerprint)
             ? currentSnapshot.Fingerprint
             : expectedFingerprint.Trim();
@@ -548,10 +717,46 @@ public sealed class EfAgreementLifecycleService(
             project.CurrentPhase = AgreementLifecyclePolicy.ActiveStatusLabel;
             project.AwardedContractorOrgId = agreement.OrgId;
             project.ApprovedContractMinorUnits = agreement.AgreedContractSumMinorUnits;
+            if (quotation is not null)
+            {
+                project.StartDate ??= agreement.AgreedStartDate ?? quotation.ProposedStartDate;
+                project.ExpectedCompletionDate ??= quotation.EstimatedCompletionDate;
+            }
             project.UpdatedAt = now;
             project.RowVersion += 1;
 
             agreement.ActivatedAt = now;
+
+            // Transition winning invitation & tender round to Awarded, and close rival open invitations
+            if (quotation is not null)
+            {
+                var winningInvitation = await db.Set<TenderInvitation>()
+                    .FirstOrDefaultAsync(i => i.Id == quotation.TenderInvitationId, cancellationToken);
+                if (winningInvitation is not null)
+                {
+                    winningInvitation.Status = InvitationStatuses.Awarded;
+                    winningInvitation.SubmittedQuotationId = quotation.Id;
+                    winningInvitation.UpdatedAt = now;
+
+                    var tenderRound = await db.Set<TenderRound>()
+                        .FirstOrDefaultAsync(r => r.Id == winningInvitation.TenderRoundId, cancellationToken);
+                    if (tenderRound is not null && !string.Equals(tenderRound.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
+                    {
+                        tenderRound.Status = "Awarded";
+                    }
+
+                    var rivalInvitations = await db.Set<TenderInvitation>()
+                        .Where(i => i.TenderRoundId == winningInvitation.TenderRoundId
+                                 && i.Id != winningInvitation.Id
+                                 && (i.Status == "Invited" || i.Status == "Accepted" || i.Status == "QuoteSubmitted"))
+                        .ToListAsync(cancellationToken);
+                    foreach (var rival in rivalInvitations)
+                    {
+                        rival.Status = InvitationStatuses.NotSelected;
+                        rival.UpdatedAt = now;
+                    }
+                }
+            }
 
             db.Set<ProjectStatusHistory>().Add(new ProjectStatusHistory
             {
@@ -643,12 +848,22 @@ public sealed class EfAgreementLifecycleService(
             agreement,
             nextSnapshot,
             activationEvent,
-            string.Equals(project.Status, AgreementLifecyclePolicy.ActiveStatusLabel, StringComparison.Ordinal),
+            string.Equals(project.Status, AgreementLifecyclePolicy.ActiveStatusLabel, StringComparison.OrdinalIgnoreCase),
             signatures);
     }
 
-    public async Task<ActivationConsumptionResult> TryConsumeActivationEventAsync(
+    public Task<ActivationConsumptionResult> TryConsumeActivationEventAsync(
         string eventId,
+        CancellationToken cancellationToken = default) =>
+        ConsumeActivationEventAsync(eventId, defaultConsumer, cancellationToken);
+
+    /// <summary>
+    /// Validates outbox payload contract, project ACTIVE state, invokes optional downstream Dev2 consumer
+    /// atomically once per eventId, and rejects/deduplicates replays idempotently (M3-08).
+    /// </summary>
+    public async Task<ActivationConsumptionResult> ConsumeActivationEventAsync(
+        string eventId,
+        IActiveProjectActivationConsumer? consumer,
         CancellationToken cancellationToken = default)
     {
         if (string.IsNullOrWhiteSpace(eventId))
@@ -669,7 +884,39 @@ public sealed class EfAgreementLifecycleService(
             return new ActivationConsumptionResult(false, false, null, null, 0, null, 0, "Activation event not found.");
         }
 
+        if (!ProjectActivationEventContractV1.TryDeserialize(outbox.PayloadJson, out var contract, out var payloadError)
+            || contract is null
+            || !string.Equals(contract.EventId, outbox.EventId, StringComparison.Ordinal)
+            || !string.Equals(contract.ProjectId, outbox.ProjectId, StringComparison.Ordinal)
+            || !string.Equals(contract.AgreementId, outbox.AgreementId, StringComparison.Ordinal)
+            || contract.AgreementVersion != outbox.AgreementVersion
+            || !string.Equals(contract.QuotationId, outbox.QuotationId, StringComparison.Ordinal)
+            || contract.QuotationVersion != outbox.QuotationVersion)
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return new ActivationConsumptionResult(false, false, outbox.ProjectId, outbox.AgreementId, outbox.AgreementVersion, outbox.QuotationId, outbox.QuotationVersion, payloadError ?? "Outbox payload contract mismatch.");
+        }
+
+        var project = await db.Projects.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == outbox.ProjectId, cancellationToken);
+        // Accept both Dev1 domain canonical ("Active") and Dev2 seeded uppercase ("ACTIVE") active states.
+        if (project is null || !string.Equals(project.Status, AgreementLifecyclePolicy.ActiveStatusLabel, StringComparison.OrdinalIgnoreCase))
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return new ActivationConsumptionResult(false, false, outbox.ProjectId, outbox.AgreementId, outbox.AgreementVersion, outbox.QuotationId, outbox.QuotationVersion, "Project is not in Active status.");
+        }
+
         var already = outbox.PublishedAt is not null;
+        if (!already && consumer is not null)
+        {
+            var decision = await consumer.HandleProjectActivatedAsync(contract, cancellationToken);
+            if (!decision.Accepted)
+            {
+                if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+                return new ActivationConsumptionResult(false, false, outbox.ProjectId, outbox.AgreementId, outbox.AgreementVersion, outbox.QuotationId, outbox.QuotationVersion, decision.ErrorReason ?? "Consumer rejected activation event.");
+            }
+        }
+
         outbox.DeliveryAttempts += 1;
         outbox.PublishedAt ??= now;
 

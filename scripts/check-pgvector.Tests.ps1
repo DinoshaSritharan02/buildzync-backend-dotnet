@@ -78,7 +78,7 @@ function Test-Row {
     $ok=$ok -and $argv.Count -eq ($expectedArguments.Count+2)
     $ok=$ok -and $argv[0] -eq $pg19.Psql -and $argv[1] -eq 'PASSWORD_PRESENT'
     $ok=$ok -and (($argv | Select-Object -Skip 2) -join "`n") -ceq ($expectedArguments -join "`n")
-    $ok=$ok -and $sql.TrimEnd([char[]]"`r`n") -ceq $expectedSql -and -not (($argv -join "`n").Contains($secretToken))
+    $ok=$ok -and $sql.TrimEnd([char[]]"`r`n") -ceq $expectedSql -and -not $sql.Contains([char]0xFEFF) -and -not (($argv -join "`n").Contains($secretToken))
     if($Code -eq 0){foreach($f in @('PGVECTOR_DEFAULT_VERSION=0.8.7','PGVECTOR_AVAILABLE_INSTALLED_VERSION=0.8.7','PGVECTOR_ENABLED_VERSION=0.8.7','DATABASE=buildzync_m002_pgvector_sandbox')){$ok=$ok -and $r.Text.Contains($f)}}
     Add-Case $Name $ok
 }
@@ -206,8 +206,8 @@ public static class MockPostgres {
         @{Name='-X removed';Before="@('-X', '-w'";After="@('-w'"},
         @{Name='ON_ERROR_STOP removed';Before="'-v', 'ON_ERROR_STOP=1', ";After=''},
         @{Name='unexpected SQL';Before="SELECT current_database(), current_user";After="SELECT 'wrong_database', current_user"},
-        @{Name='mutating SQL';Before='$process.StandardInput.WriteLine($SqlText)';After='$process.StandardInput.WriteLine("DELETE FROM forbidden_table;")'},
-        @{Name='SQL missing';Before='$process.StandardInput.WriteLine($SqlText)';After='# SQL omitted by mutation'}
+        @{Name='mutating SQL';Before='$sqlBytes = $utf8NoBom.GetBytes($SqlText + "`n")';After='$sqlBytes = $utf8NoBom.GetBytes("DELETE FROM forbidden_table;`n")'},
+        @{Name='SQL missing';Before='$process.StandardInput.BaseStream.Write($sqlBytes, 0, $sqlBytes.Length)';After='# SQL omitted by mutation'}
     )
     foreach($m in $mutations){
         if(-not $source.Contains($m.Before)){throw ('Mutation fixture no longer matches: '+$m.Name)}

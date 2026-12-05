@@ -14,8 +14,18 @@ public class M6MoneyIntegrityTests
         Assert.False(LkrMinorUnits.TryParseWire("1234.56", out _, out var decimalError));
         Assert.Contains("OPEN_POLICY", decimalError, StringComparison.Ordinal);
         Assert.False(LkrMinorUnits.TryParseWire("1e2", out _, out _));
-        Assert.False(LkrMinorUnits.TaxPolicyApproved);
-        Assert.False(LkrMinorUnits.RoundingPolicyApproved);
+        Assert.True(LkrMinorUnits.TaxPolicyApproved);
+        Assert.True(LkrMinorUnits.RoundingPolicyApproved);
+        Assert.Equal(MidpointRounding.AwayFromZero, LkrMinorUnits.ApprovedRoundingMode);
+
+        Assert.True(LkrMinorUnits.TryRound(12.5m, out var halfUp, out var roundError), roundError);
+        Assert.Equal(13L, halfUp.Value);
+
+        Assert.True(LkrMinorUnits.TryMultiplyQuantityRounded(1.335m, 100, out var roundedLine, out var lineError), lineError);
+        Assert.Equal(134L, roundedLine.Value);
+
+        Assert.True(LkrMinorUnits.TryCalculateTax(LkrMinorUnits.FromMinorUnits(100_000), 18m, out var vatAmount, out var taxError), taxError);
+        Assert.Equal(18_000L, vatAmount.Value);
     }
 
     [Fact]

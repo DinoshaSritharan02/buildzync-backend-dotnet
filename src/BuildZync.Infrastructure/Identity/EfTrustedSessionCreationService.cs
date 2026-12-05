@@ -104,7 +104,9 @@ public sealed class EfTrustedSessionCreationService(
             ClientLabel = command.ClientLabel
         };
 
-        var created = await familyWorkspace.TryCreateFamilyAsync(newFamily, cancellationToken);
+        var created = command.ReplaceOldestSession
+            ? await familyWorkspace.TryCreateFamilyAsync(newFamily, replaceOldestSession: true, cancellationToken)
+            : await familyWorkspace.TryCreateFamilyAsync(newFamily, cancellationToken);
         if (!created)
         {
             return Failed(SessionCreationRejection.ActiveFamilyLimitReached, "Session family could not be admitted. Active family limit reached or concurrent conflict.");

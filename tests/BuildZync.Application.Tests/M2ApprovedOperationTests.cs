@@ -28,7 +28,7 @@ public sealed class M2ApprovedOperationTests
         var owner = Owner("usr_owner");
         var created = await operations.CreateProjectAsync(owner, ValidDraft(), "trace-create", CancellationToken.None);
         var detail = Assert.IsType<OwnerProjectDetail>(created.Body);
-        Assert.Equal(M2HandlerResult.Created, created.StatusCode);
+        Assert.Equal(TenderHandlerResult.Created, created.StatusCode);
         Assert.Equal(detail.ETag, created.ETag);
         Assert.Null(detail.RequestedHandoverMonths);
         Assert.Null(detail.BaselineBudgetMinorUnits);
@@ -82,7 +82,7 @@ public sealed class M2ApprovedOperationTests
         Assert.Equal("stale-version", Assert.IsType<ApiProblem>(stale.Body).Code);
 
         var edited = await operations.EditProjectAsync(owner, detail.ProjectId, EditedDraft(), detail.ETag, "trace", CancellationToken.None);
-        Assert.Equal(M2HandlerResult.Ok, edited.StatusCode);
+        Assert.Equal(TenderHandlerResult.Ok, edited.StatusCode);
         Assert.Equal("Edited", Assert.IsType<OwnerProjectDetail>(edited.Body).Title);
         Assert.Equal(edited.ETag, Assert.IsType<OwnerProjectDetail>(edited.Body).ETag);
     }
@@ -117,7 +117,7 @@ public sealed class M2ApprovedOperationTests
             "trace",
             CancellationToken.None);
         var directory = Assert.IsType<ContractorDirectoryResponse>(found.Body);
-        Assert.Equal(M2HandlerResult.Ok, found.StatusCode);
+        Assert.Equal(TenderHandlerResult.Ok, found.StatusCode);
         Assert.False(directory.PageApplied);
         var json = JsonSerializer.Serialize(directory, Json);
         Assert.Contains("Firm A", json, StringComparison.Ordinal);
@@ -140,7 +140,7 @@ public sealed class M2ApprovedOperationTests
         var operations = Operations(comparison: comparison);
         var result = await operations.CompareBidsAsync(Owner("usr_owner"), "prj_1", "rnd_1", "trace", CancellationToken.None);
         var body = Assert.IsType<BidsComparisonResponse>(result.Body);
-        Assert.Equal(M2HandlerResult.Ok, result.StatusCode);
+        Assert.Equal(TenderHandlerResult.Ok, result.StatusCode);
         Assert.Equal("rnd_1", body.TenderRoundId);
         var bid = Assert.Single(body.Bids);
         Assert.Equal("tin_1", bid.InvitationId);
@@ -183,7 +183,7 @@ public sealed class M2ApprovedOperationTests
 
         var accepted = await operations.AcceptInvitationAsync(member, "tin_1", null, "trace", CancellationToken.None);
         var receipt = Assert.IsType<TenderInvitationItem>(accepted.Body);
-        Assert.Equal(M2HandlerResult.Ok, accepted.StatusCode);
+        Assert.Equal(TenderHandlerResult.Ok, accepted.StatusCode);
         Assert.Equal("tin_1", receipt.InvitationId);
         Assert.Equal("rnd_1", receipt.TenderRoundId);
 
@@ -196,7 +196,7 @@ public sealed class M2ApprovedOperationTests
             "trace",
             CancellationToken.None);
         var declinedItem = Assert.IsType<TenderInvitationItem>(declined.Body);
-        Assert.Equal(M2HandlerResult.Ok, declined.StatusCode);
+        Assert.Equal(TenderHandlerResult.Ok, declined.StatusCode);
         Assert.Equal("tin_1", declinedItem.InvitationId);
         Assert.Equal("Capacity is full", declinedItem.Explanation);
 
@@ -210,7 +210,7 @@ public sealed class M2ApprovedOperationTests
         Assert.Equal("reason-code-unsupported", Assert.IsType<ApiProblem>(coded.Body).Code);
     }
 
-    private static M2ApprovedOperations Operations(
+    private static ApprovedTenderOperations Operations(
         DraftMemory? drafts = null,
         InvitationMemory? invitations = null,
         ComparisonMemory? comparison = null) =>

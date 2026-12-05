@@ -30,6 +30,7 @@ public class StaffInvitationConfiguration : IEntityTypeConfiguration<StaffInvita
         builder.Property(row => row.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
         builder.Property(row => row.InviteTokenHash).HasColumnName("invite_token_hash").HasMaxLength(128).IsRequired();
         builder.Property(row => row.RevokedAt).HasColumnName("revoked_at").HasColumnType("timestamptz");
+        builder.Property(row => row.AssignedProjectIdsJson).HasColumnName("assigned_project_ids").HasColumnType("text").HasDefaultValue("[]").IsRequired();
         builder.HasIndex(row => row.InviteTokenHash).IsUnique();
     }
 }

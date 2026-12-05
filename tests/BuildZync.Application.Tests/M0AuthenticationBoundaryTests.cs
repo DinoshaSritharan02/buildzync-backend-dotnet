@@ -62,8 +62,8 @@ public class M0AuthenticationBoundaryTests
         var production = new StubHostEnvironment { EnvironmentName = Environments.Production };
 
         Assert.Throws<InvalidOperationException>(() =>
-            services.AddDev2SyntheticActiveFixtures(production, enableSyntheticFixtures: true));
-        services.AddDev2SyntheticActiveFixtures(production, enableSyntheticFixtures: false);
+            services.AddSyntheticExecutionFixtures(production, enableSyntheticFixtures: true));
+        services.AddSyntheticExecutionFixtures(production, enableSyntheticFixtures: false);
 
         Assert.Equal(typeof(UnconfiguredGoogleOidcClient), RegisteredImplementation(services, typeof(IGoogleOidcClient)));
         Assert.Equal(typeof(UnconfiguredAdminMfaVerifier), RegisteredImplementation(services, typeof(IAdminMfaVerifier)));

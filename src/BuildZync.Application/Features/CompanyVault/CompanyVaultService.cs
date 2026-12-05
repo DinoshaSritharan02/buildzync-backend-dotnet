@@ -117,8 +117,11 @@ public sealed class CompanyVaultService(
             return BoqDraftOutcome.Fail(VaultFailures.NotAvailable, "The tender is not available.");
         }
 
-        var invitations = await store.ListInvitationsAsync(input.ProjectId, resolved.OrgId!, cancellationToken);
-        if (invitations.Count != 1)
+        var invitations = (await store.ListInvitationsAsync(input.ProjectId, resolved.OrgId!, cancellationToken))
+            .Where(i => i.Status is not ("Cancelled" or "Declined" or "Expired"))
+            .OrderByDescending(i => i.CreatedAt)
+            .ToArray();
+        if (invitations.Length == 0)
         {
             return BoqDraftOutcome.Fail(VaultFailures.NotAvailable, "The tender is not available.");
         }
@@ -169,7 +172,7 @@ public sealed class CompanyVaultService(
                 .ToHashSet(StringComparer.Ordinal);
         }
 
-        var batch = await retriever.RetrieveAsync(new VaultRetrievalScope(orgId, vault.Id, documentIds), cancellationToken);
+        var batch = await retriever.RetrieveAsync(new VaultRetrievalScope(orgId, vault.Id, documentIds, input.Question), cancellationToken);
         return CompanyVaultRules.Query(orgId, vault, documents, batch, input, quota);
     }
 

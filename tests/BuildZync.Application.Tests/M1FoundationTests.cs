@@ -27,12 +27,12 @@ public class M1FoundationTests
     }
 
     [Fact]
-    public void Session_family_policy_enforces_approved_lifetimes_and_limits_without_sliding_absolute_expiry()
+    public void Session_family_policy_enforces_lifetimes_and_admin_limit_without_sliding_absolute_expiry()
     {
         var standard = SessionFamilyPolicy.For(AccountCategories.ProjectOwner);
         Assert.Equal(TimeSpan.FromDays(7), standard.IdleLifetime);
         Assert.Equal(TimeSpan.FromDays(30), standard.AbsoluteLifetime);
-        Assert.Equal(5, standard.MaximumActiveFamilies);
+        Assert.Equal(int.MaxValue, standard.MaximumActiveFamilies);
         var admin = SessionFamilyPolicy.For(AccountCategories.PlatformAdmin);
         Assert.Equal(TimeSpan.FromMinutes(15), admin.IdleLifetime);
         Assert.Equal(TimeSpan.FromHours(8), admin.AbsoluteLifetime);
@@ -43,7 +43,8 @@ public class M1FoundationTests
         Assert.Equal(absolute, SessionFamilyPolicy.IdleExpiry(AccountCategories.ProjectOwner, Now.AddDays(29), absolute));
         Assert.True(SessionFamilyPolicy.CanAddFamily(AccountCategories.PlatformAdmin, 1));
         Assert.False(SessionFamilyPolicy.CanAddFamily(AccountCategories.PlatformAdmin, 2));
-        Assert.False(SessionFamilyPolicy.CanAddFamily(AccountCategories.ProjectOwner, 5));
+        Assert.True(SessionFamilyPolicy.CanAddFamily(AccountCategories.ProjectOwner, 5));
+        Assert.True(SessionFamilyPolicy.CanAddFamily(AccountCategories.ProjectOwner, 100));
     }
 
     [Fact]
