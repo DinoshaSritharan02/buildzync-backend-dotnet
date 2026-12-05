@@ -169,7 +169,7 @@ public class TrilingualFieldAndChatAiServiceTests
         Assert.Contains("not structural certification", resp.Disclaimer);
         Assert.Equal(4, resp.CheckItems.Count);
         Assert.True(resp.ReadinessScore > 0);
-        Assert.Contains(_store.JobRuns, j => j.JobKind == M5AiFeatures.VisualMilestonePrecheck);
+        Assert.Contains(_store.JobRuns, j => j.JobKind == FieldAiFeatures.VisualMilestonePrecheck);
     }
 
     [Fact]

@@ -245,7 +245,8 @@ public static class GoogleAuthEndpoints
                 request.ClientPlatform,
                 DateTimeOffset.UtcNow,
                 ServerVerifiedMfaAt: null,
-                ClientLabel: request.ClientPlatform);
+                ClientLabel: request.ClientPlatform,
+                ReplaceOldestSession: request.ReplaceOldestSession);
 
             var sessionResult = await sessionService.CreateSessionAsync(sessionCommand, cancellationToken);
             if (!sessionResult.Success)
@@ -293,6 +294,10 @@ public static class GoogleAuthEndpoints
             }
             else
             {
+                var normalizedCategory = string.Equals(decision.AccountCategory, AccountCategories.ProjectOwner, StringComparison.OrdinalIgnoreCase)
+                    || string.IsNullOrWhiteSpace(decision.AccountCategory)
+                    ? "OWNER"
+                    : decision.AccountCategory;
                 sessionPayload = new GoogleAuthSessionDto(
                     AccessToken: sessionResult.AccessToken,
                     RefreshToken: sessionResult.RawRefreshToken,
@@ -301,12 +306,12 @@ public static class GoogleAuthEndpoints
                     UserId: decision.UserId!,
                     Email: decision.Email ?? "",
                     FullName: decision.FullName ?? "",
-                    UserCategory: decision.AccountCategory ?? AccountCategories.ProjectOwner,
+                    UserCategory: normalizedCategory,
                     User: new GoogleAuthUserDto(
                         decision.UserId!,
                         decision.Email ?? "",
                         decision.FullName ?? "",
-                        decision.AccountCategory ?? AccountCategories.ProjectOwner));
+                        normalizedCategory));
             }
 
             NoStore(context.Response);
@@ -469,10 +474,11 @@ public static class GoogleAuthEndpoints
     private static IResult MapSessionFailure(TrustedSessionCreationResult result) => result.Rejection switch
     {
         SessionCreationRejection.ActiveFamilyLimitReached =>
-            Results.Problem(
-                statusCode: StatusCodes.Status403Forbidden,
-                title: "Session limit exceeded",
-                detail: result.Reason ?? "Active session family limit reached."),
+            SessionEndpoints.ProblemWithCode(
+                StatusCodes.Status403Forbidden,
+                "Session limit exceeded",
+                result.Reason ?? "Active session family limit reached.",
+                "SESSION_ACTIVE_FAMILY_LIMIT_REACHED"),
 
         SessionCreationRejection.AccountNotActive =>
             Results.Problem(

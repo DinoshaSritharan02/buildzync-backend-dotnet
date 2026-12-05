@@ -104,6 +104,18 @@ public sealed class EfContractorRegistrationWorkspace(BuildZyncDbContext dbConte
         dbContext.Organisations.Add(organisation);
         dbContext.Set<OrganisationMembership>().Add(membership);
         dbContext.Set<AuthChallenge>().Add(challenge);
+        dbContext.Set<BuildZync.Domain.Modules.Administration.VerificationRequest>().Add(
+            new BuildZync.Domain.Modules.Administration.VerificationRequest
+            {
+                Id = "ver_" + Guid.NewGuid().ToString("N")[..16],
+                OrgId = organisation.Id,
+                SubmittedByUserId = user.Id,
+                CidaCertificateFileUrl = "pending_upload",
+                BrnDocumentUrl = "pending_upload",
+                Status = "PendingReview",
+                ChecklistState = """{"rowVersion":1,"evidenceVersion":0,"files":[],"checklist":[{"code":"CHK-BRN","label":"Business Registration Valid","description":"Verify Registrar of Companies BR document.","checked":false,"notes":""},{"code":"CHK-CIDA","label":"CIDA Registration Grade Confirmed","description":"Verify CIDA grade and certificate expiry.","checked":false,"notes":""},{"code":"CHK-TAX","label":"Tax Compliance Verified","description":"Verify TIN / tax clearance status.","checked":false,"notes":""},{"code":"CHK-ID","label":"PM Identity & Authorisation","description":"Confirm signatory identity and company authority.","checked":false,"notes":""}]}""",
+                CreatedAt = organisation.CreatedAt
+            });
         await dbContext.SaveChangesAsync(cancellationToken);
 
         user.OrganisationId = targetOrganisationId;
@@ -173,7 +185,8 @@ public sealed class EfContractorRegistrationWorkspace(BuildZyncDbContext dbConte
             .AsNoTracking()
             .SingleOrDefaultAsync(u => u.Id == invitation.InvitedByUserId, cancellationToken);
 
-        return new StaffInvitationLookupResult(invitation, organisation, invitedBy, Array.Empty<string>());
+        var assignedProjectIds = StaffInvitation.ParseAssignedProjectIds(invitation.AssignedProjectIdsJson);
+        return new StaffInvitationLookupResult(invitation, organisation, invitedBy, assignedProjectIds);
     }
 
     public async Task<IReadOnlyList<StaffInvitation>> ListStaffInvitationsByOrgAsync(
@@ -241,6 +254,8 @@ public sealed class EfContractorRegistrationWorkspace(BuildZyncDbContext dbConte
         User user,
         bool isNewUser,
         OrganisationMembership? membership,
+        IReadOnlyList<StaffAssignment>? assignments = null,
+        IReadOnlyList<BuildZync.Domain.Modules.Projects.ProjectMembership>? projectMemberships = null,
         CancellationToken cancellationToken = default)
     {
         await using var tx = dbContext.Database.IsRelational()
@@ -255,6 +270,25 @@ public sealed class EfContractorRegistrationWorkspace(BuildZyncDbContext dbConte
         if (membership is not null)
         {
             dbContext.Set<OrganisationMembership>().Add(membership);
+        }
+
+        if (assignments is { Count: > 0 })
+        {
+            dbContext.Set<StaffAssignment>().AddRange(assignments);
+        }
+
+        if (projectMemberships is { Count: > 0 })
+        {
+            foreach (var pm in projectMemberships)
+            {
+                var exists = await dbContext.Set<BuildZync.Domain.Modules.Projects.ProjectMembership>()
+                    .AsNoTracking()
+                    .AnyAsync(m => m.ProjectId == pm.ProjectId && m.UserId == pm.UserId && m.Status == "Active", cancellationToken);
+                if (!exists)
+                {
+                    dbContext.Set<BuildZync.Domain.Modules.Projects.ProjectMembership>().Add(pm);
+                }
+            }
         }
 
         await dbContext.SaveChangesAsync(cancellationToken);

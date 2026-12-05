@@ -339,6 +339,10 @@ public static class AdminVerificationAndAuditEndpoints
                 }
             }
         }
+        else
+        {
+            org.FeaturedOnLanding = false;
+        }
 
         // Resolve canonical User FK for VerificationDecisionHistory.ActorAdminUserId
         var adminId = httpContext.User.FindFirst("sub")?.Value;
@@ -749,6 +753,7 @@ public static class AdminVerificationAndAuditEndpoints
             cidaGrade = org?.CidaGrade ?? string.Empty,
             accountState = applicant?.AccountState ?? "Active",
             verificationState = FormatDisplayState(org?.VerificationState ?? v.Status),
+            featuredOnLanding = org?.FeaturedOnLanding ?? false,
             currentEvidenceVersion = evidenceVersion,
             rowVersion,
             submittedAtUtc = v.CreatedAt.ToString("O"),

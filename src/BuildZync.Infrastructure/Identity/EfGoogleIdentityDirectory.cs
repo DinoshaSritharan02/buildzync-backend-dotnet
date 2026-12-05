@@ -77,4 +77,83 @@ public sealed class EfGoogleIdentityDirectory : IGoogleIdentityDirectory
 
         return !hasCurrentLink;
     }
+
+    public LinkedGoogleAccount? TryLinkVerifiedEmailAccount(
+        string email,
+        string issuer,
+        string subject,
+        string clientPlatform,
+        DateTimeOffset now)
+    {
+        var normalized = email.Trim().ToLowerInvariant();
+        var existingUser = _dbContext.Users
+            .AsNoTracking()
+            .FirstOrDefault(u => u.Email.ToLower() == normalized);
+
+        if (existingUser is null
+            || existingUser.AccountState != AccountStates.Active)
+        {
+            return null;
+        }
+
+        // Never auto-link privileged Admin or invited-only SiteSupervisor accounts,
+        // and require the existing account category to match the requested client platform.
+        var isEligibleForPlatform =
+            (string.Equals(clientPlatform, GoogleClientPlatforms.AngularContractor, StringComparison.Ordinal)
+                && string.Equals(existingUser.AccountCategory, AccountCategories.ContractorPm, StringComparison.OrdinalIgnoreCase))
+            || (string.Equals(clientPlatform, GoogleClientPlatforms.FlutterOwner, StringComparison.Ordinal)
+                && string.Equals(existingUser.AccountCategory, AccountCategories.ProjectOwner, StringComparison.OrdinalIgnoreCase));
+
+        if (!isEligibleForPlatform)
+        {
+            return null;
+        }
+
+        var alreadyHasActiveGoogleLink = _dbContext.Set<UserExternalIdentity>()
+            .AsNoTracking()
+            .Any(x => x.UserId == existingUser.Id && x.ProviderCode == "google" && x.LinkStatus == "Active");
+
+        if (alreadyHasActiveGoogleLink)
+        {
+            return null;
+        }
+
+        var link = new UserExternalIdentity
+        {
+            Id = "uei_" + Guid.NewGuid().ToString("N")[..24],
+            UserId = existingUser.Id,
+            ProviderCode = "google",
+            Issuer = issuer,
+            Subject = subject,
+            EmailAtLink = normalized,
+            EmailVerifiedAtLink = true,
+            LinkMethod = "VerifiedEmailAutoLink",
+            LinkedByUserId = existingUser.Id,
+            LinkedAt = now,
+            LastAuthenticatedAt = now,
+            LinkStatus = "Active"
+        };
+
+        _dbContext.Set<UserExternalIdentity>().Add(link);
+        _dbContext.SaveChanges();
+
+        string? orgVerification = null;
+        if (!string.IsNullOrWhiteSpace(existingUser.OrganisationId))
+        {
+            orgVerification = _dbContext.Organisations
+                .AsNoTracking()
+                .Where(o => o.Id == existingUser.OrganisationId)
+                .Select(o => o.VerificationState)
+                .FirstOrDefault();
+        }
+
+        return new LinkedGoogleAccount(
+            existingUser.Id,
+            existingUser.Email,
+            existingUser.AccountCategory,
+            existingUser.AccountState,
+            orgVerification,
+            existingUser.FullName,
+            existingUser.OrganisationId);
+    }
 }

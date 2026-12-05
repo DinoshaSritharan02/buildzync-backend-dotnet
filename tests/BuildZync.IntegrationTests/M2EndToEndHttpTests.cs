@@ -32,6 +32,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 
 namespace BuildZync.IntegrationTests;
 
@@ -46,6 +47,102 @@ public sealed class M2EndToEndHttpTests
         "Host=127.0.0.1;Port=9;Database=buildzync_model_check;Username=model;Password=unused";
 
     private static readonly DateTimeOffset Now = new(2026, 11, 28, 10, 0, 0, TimeSpan.Zero);
+
+    [Fact]
+    public async Task Owner_tender_read_keeps_awarded_and_not_selected_states_when_quotes_exist()
+    {
+        var dbName = "m2_terminal_tender_" + Guid.NewGuid().ToString("N");
+        var backing = new InMemoryTenderBacking();
+        await using var factory = CreateFactory(dbName, backing);
+        using var client = factory.CreateClient();
+        var ownerToken = await SeedUserAndSessionAsync(factory.Services, "usr_terminal_owner", AccountCategories.ProjectOwner);
+        SeedProject(backing, factory.Services, "prj_terminal_tender", "usr_terminal_owner", "Active", "Awarded House");
+
+        var now = DateTimeOffset.UtcNow;
+        var round = new TenderRound
+        {
+            Id = "rnd_terminal_tender",
+            ProjectId = "prj_terminal_tender",
+            OwnerUserId = "usr_terminal_owner",
+            Kind = "Competitive",
+            Status = "Awarded",
+            CreatedAt = now
+        };
+        var winner = new TenderInvitation
+        {
+            Id = "inv_terminal_winner",
+            ProjectId = round.ProjectId,
+            OrgId = "org_terminal_winner",
+            InvitedByUserId = "usr_terminal_owner",
+            TenderTitle = "Awarded House",
+            TenderRefNo = "TR-TERMINAL-1",
+            Status = InvitationStatuses.Awarded,
+            SubmissionDeadline = DateOnly.FromDateTime(now.UtcDateTime.AddDays(7)),
+            SubmittedQuotationId = "qte_terminal_winner",
+            CreatedAt = now,
+            UpdatedAt = now,
+            TenderRoundId = round.Id
+        };
+        var notSelected = new TenderInvitation
+        {
+            Id = "inv_terminal_not_selected",
+            ProjectId = round.ProjectId,
+            OrgId = "org_terminal_other",
+            InvitedByUserId = "usr_terminal_owner",
+            TenderTitle = "Awarded House",
+            TenderRefNo = "TR-TERMINAL-1",
+            Status = InvitationStatuses.NotSelected,
+            SubmissionDeadline = DateOnly.FromDateTime(now.UtcDateTime.AddDays(7)),
+            SubmittedQuotationId = "qte_terminal_other",
+            CreatedAt = now,
+            UpdatedAt = now,
+            TenderRoundId = round.Id
+        };
+        var quotes = new[]
+        {
+            CreateSubmittedQuote("qte_terminal_winner", winner, "usr_terminal_winner", now),
+            CreateSubmittedQuote("qte_terminal_other", notSelected, "usr_terminal_other", now)
+        };
+        backing.Rounds[round.Id] = round;
+        backing.Invitations[winner.Id] = winner;
+        backing.Invitations[notSelected.Id] = notSelected;
+        foreach (var quote in quotes) backing.Quotations[quote.Id] = quote;
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+            db.Set<TenderRound>().Add(round);
+            db.Set<TenderInvitation>().AddRange(winner, notSelected);
+            db.Set<Quotation>().AddRange(quotes);
+            await db.SaveChangesAsync();
+        }
+
+        var response = await SendAsync(client, HttpMethod.Get, $"/v1/owner/projects/{round.ProjectId}/tenders", ownerToken);
+        Assert.Equal(HttpStatusCode.OK, response.StatusCode);
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Awarded", body.GetProperty("rounds")[0].GetProperty("status").GetString());
+        var invitations = body.GetProperty("invitations");
+        Assert.Equal("Awarded", invitations.EnumerateArray().Single(i => i.GetProperty("id").GetString() == winner.Id).GetProperty("status").GetString());
+        Assert.Equal("NotSelected", invitations.EnumerateArray().Single(i => i.GetProperty("id").GetString() == notSelected.Id).GetProperty("status").GetString());
+    }
+
+    private static Quotation CreateSubmittedQuote(string id, TenderInvitation invitation, string submittedBy, DateTimeOffset now) => new()
+    {
+        Id = id,
+        TenderInvitationId = invitation.Id,
+        ProjectId = invitation.ProjectId,
+        OrgId = invitation.OrgId,
+        SubmittedByUserId = submittedBy,
+        QuotationRefNo = "Q-" + id,
+        TotalBidMinorUnits = 1250000,
+        ProposedDurationMonths = 8,
+        PaymentTermsText = "Milestone payments",
+        Status = QuotationStatuses.Submitted,
+        CreatedAt = now,
+        UpdatedAt = now,
+        ProposedStartDate = DateOnly.FromDateTime(now.UtcDateTime.AddDays(21)),
+        EstimatedCompletionDate = DateOnly.FromDateTime(now.UtcDateTime.AddDays(261)),
+        SubmittedAt = now
+    };
 
     [Fact]
     public async Task Owner_projects_route_disambiguates_drafts_vs_workspace_without_ambiguous_match()
@@ -75,6 +172,9 @@ public sealed class M2EndToEndHttpTests
         Assert.Equal(HttpStatusCode.OK, allProjectsResp.StatusCode);
         var allProjectsJson = await allProjectsResp.Content.ReadFromJsonAsync<JsonElement>();
         Assert.Equal(2, allProjectsJson.GetProperty("items").GetArrayLength());
+        var activeProject = allProjectsJson.GetProperty("items").EnumerateArray()
+            .Single(item => item.GetProperty("projectId").GetString() == "prj_active_1");
+        Assert.Equal("ACTIVE", activeProject.GetProperty("status").GetString());
     }
 
     [Fact]
@@ -315,6 +415,7 @@ public sealed class M2EndToEndHttpTests
         new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Development");
+            builder.ConfigureLogging(logging => logging.ClearProviders());
             builder.UseSetting($"ConnectionStrings:{BuildZyncConnection.Name}", ModelOnlyConnection);
             builder.UseSetting("BuildZync:Session:Issuer", "https://m2-e2e.buildzync.test");
             builder.UseSetting("BuildZync:Session:UseDevelopmentKey", "true");

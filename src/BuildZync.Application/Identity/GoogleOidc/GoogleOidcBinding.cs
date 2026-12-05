@@ -66,6 +66,13 @@ public interface IGoogleIdentityDirectory
     LinkedGoogleAccount? FindByIssuerAndSubject(string issuer, string subject);
 
     bool EmailIsUsedByUnlinkedAccount(string email, string issuer, string subject);
+
+    LinkedGoogleAccount? TryLinkVerifiedEmailAccount(
+        string email,
+        string issuer,
+        string subject,
+        string clientPlatform,
+        DateTimeOffset now) => null;
 }
 
 public sealed record OidcLoginAttempt
@@ -377,6 +384,18 @@ public sealed class GoogleIdentityBindingService
 
         var subject = validation.Subject;
         var linked = _directory.FindByIssuerAndSubject(subject.Issuer, subject.Subject);
+
+        if (linked is null
+            && subject.EmailVerified
+            && !string.IsNullOrWhiteSpace(subject.Email))
+        {
+            linked = _directory.TryLinkVerifiedEmailAccount(
+                subject.Email,
+                subject.Issuer,
+                subject.Subject,
+                attempt.ClientPlatform,
+                command.Now);
+        }
 
         if (linked is null)
         {

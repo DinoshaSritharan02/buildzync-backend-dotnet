@@ -44,5 +44,7 @@ public class Organisation
 
     public DateOnly? VerificationExpiresAt { get; set; }
 
+    public bool FeaturedOnLanding { get; set; }
+
     public required DateTimeOffset CreatedAt { get; set; }
 }

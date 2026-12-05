@@ -139,14 +139,14 @@ public class M5MediaAndAiBoundaryTests
     {
         foreach (var feature in new[]
         {
-            M5AiFeatures.VoiceDailyLogDraft,
-            M5AiFeatures.ChatFormalization,
-            M5AiFeatures.VisualMilestonePrecheck
+            FieldAiFeatures.VoiceDailyLogDraft,
+            FieldAiFeatures.ChatFormalization,
+            FieldAiFeatures.VisualMilestonePrecheck
         })
         {
-            var decision = M5AiPermissionBoundary.Evaluate(feature);
-            Assert.False(M5AiPermissionBoundary.MayInvokeProvider(feature));
-            Assert.False(M5AiPermissionBoundary.ProductionProviderConfigured);
+            var decision = AiPermissionBoundary.Evaluate(feature);
+            Assert.False(AiPermissionBoundary.MayInvokeProvider(feature));
+            Assert.False(AiPermissionBoundary.ProductionProviderConfigured);
             Assert.Equal("unconfigured", decision.ProviderState);
             Assert.False(decision.MaySubmitDailyLog);
             Assert.False(decision.MayPublishEvidence);

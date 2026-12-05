@@ -9,6 +9,7 @@ using BuildZync.Domain.Modules.Identity;
 using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Domain.Modules.Projects;
 using BuildZync.Domain.Modules.ReferenceData;
+using BuildZync.Domain.Modules.Tender.PrivateInvitation;
 using BuildZync.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
 
@@ -66,6 +67,8 @@ public sealed record AdminAnnouncementCreateFlexibleInput(
     string? ScheduledForUtc = null,
     string? CreatedByAdmin = null);
 
+public sealed record AdminLandingVisibilityInput(bool Featured);
+
 /// <summary>
 /// PostgreSQL-backed Platform Admin directory, dashboard, project registry, announcements,
 /// notification inbox, templates, policies, categories, and profile governance endpoints.
@@ -101,6 +104,7 @@ public static class AdminPlatformDirectoryEndpoints
 
         admin.MapGet("/v1/admin/profile", GetAdminProfile);
         admin.MapPatch("/v1/admin/profile", UpdateAdminProfile);
+        admin.MapPost("/v1/admin/organisations/{organisationId}/landing-visibility", SetOrganisationLandingVisibility);
 
         return app;
     }
@@ -222,6 +226,7 @@ public static class AdminPlatformDirectoryEndpoints
                 cidaGrade = org.CidaGrade,
                 district = org.LocationSummary,
                 verificationState = org.VerificationState,
+                featuredOnLanding = org.FeaturedOnLanding,
                 memberCount = orgMembers.Count
             },
             relatedOrganisationUsers = orgMembers.Where(m => m.Id != userId).Select(m => new
@@ -1704,6 +1709,7 @@ public static class AdminPlatformDirectoryEndpoints
             organisationId = org?.Id,
             organisationName = org?.TradingName,
             organisationVerificationState = org?.VerificationState,
+            organisationFeaturedOnLanding = org?.FeaturedOnLanding ?? false,
             accountState = u.AccountState,
             registeredAtUtc = u.RegisteredAt.ToString("O"),
             tokenVersion = u.TokenVersion,
@@ -1711,6 +1717,63 @@ public static class AdminPlatformDirectoryEndpoints
             rowVersion = Math.Max(1, u.TokenVersion),
             linkedProjects
         };
+    }
+
+    private static async Task<IResult> SetOrganisationLandingVisibility(
+        string organisationId,
+        AdminLandingVisibilityInput? input,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        BuildZyncDbContext db,
+        CancellationToken ct)
+    {
+        var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
+        if (error is not null || actor is null) return error!;
+        if (input is null) return AdminGovernanceHttp.BadRequest("featured boolean is required.");
+
+        var org = await db.Organisations.SingleOrDefaultAsync(o => o.Id == organisationId, ct);
+        if (org is null) return Results.NotFound();
+
+        if (input.Featured && !string.Equals(org.VerificationState, ContractorVerificationStates.Verified, StringComparison.Ordinal))
+        {
+            return AdminGovernanceHttp.BadRequest("Only Verified contractor organisations can be featured on the public Landing Page.");
+        }
+
+        org.FeaturedOnLanding = input.Featured;
+        var canonicalAdminId = httpContext.User.FindFirst("sub")?.Value;
+        var validAdminId = !string.IsNullOrWhiteSpace(canonicalAdminId)
+            && await db.Users.AsNoTracking().AnyAsync(u => u.Id == canonicalAdminId, ct)
+                ? canonicalAdminId
+                : null;
+
+        db.Set<AuditLogEvent>().Add(new AuditLogEvent
+        {
+            Id = "aud_" + Guid.NewGuid().ToString("N"),
+            EntityType = "Organisation",
+            EntityId = org.Id,
+            ActionType = input.Featured ? "OrganisationFeaturedOnLanding" : "OrganisationRemovedFromLanding",
+            ActorUserId = validAdminId,
+            ActorRole = "PlatformAdmin",
+            ActorOrgId = org.Id,
+            Summary = input.Featured
+                ? $"Enabled public Landing Page showcase for verified contractor {org.TradingName}."
+                : $"Removed contractor {org.TradingName} from public Landing Page showcase.",
+            OccurredAt = DateTimeOffset.UtcNow,
+            RequestId = httpContext.TraceIdentifier
+        });
+
+        await db.SaveChangesAsync(ct);
+
+        return Results.Ok(new
+        {
+            orgId = org.Id,
+            companyName = org.TradingName,
+            businessRegNo = org.BusinessRegNo,
+            cidaGrade = org.CidaGrade,
+            district = org.LocationSummary,
+            verificationState = org.VerificationState,
+            featuredOnLanding = org.FeaturedOnLanding
+        });
     }
 
     private static string MapUserCategoryLabel(string raw) => raw switch

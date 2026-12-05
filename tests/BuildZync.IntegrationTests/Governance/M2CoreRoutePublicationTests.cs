@@ -1,4 +1,4 @@
-﻿using BuildZync.Api.Endpoints.Tender;
+using BuildZync.Api.Endpoints.Tender;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Routing;
 
@@ -11,10 +11,10 @@ public sealed class M2CoreRoutePublicationTests
     public void Core_tender_routes_are_published()
     {
         var endpoints = new StubEndpoints();
-        Assert.True(M2CoreEndpoints.RoutesPublished);
-        Assert.True(M2ApprovedEndpointMap.MountedOnHost);
-        M2CoreEndpoints.MapM2CoreEndpoints(endpoints);
-        M2ApprovedEndpointMap.MapApprovedM2Handlers(endpoints);
+        Assert.True(TenderCoreEndpoints.RoutesPublished);
+        Assert.True(ApprovedTenderEndpointMap.MountedOnHost);
+        TenderCoreEndpoints.MapTenderCoreEndpoints(endpoints);
+        ApprovedTenderEndpointMap.MapApprovedTenderHandlers(endpoints);
         Assert.NotEmpty(endpoints.DataSources);
     }
 

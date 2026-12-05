@@ -253,21 +253,21 @@ public sealed class SprintRemainingIntegrationTests
     [Fact]
     public void Ai_01_to_14_feature_gates_and_human_review_boundaries_remain_fail_closed()
     {
-        Assert.False(M5AiPermissionBoundary.ProductionProviderConfigured);
-        Assert.False(M5AiPermissionBoundary.AutoSubmitApproved);
-        Assert.False(M5AiPermissionBoundary.AutoPublishApproved);
-        Assert.False(M5AiPermissionBoundary.AutoMessageApproved);
-        Assert.False(M5AiPermissionBoundary.AutoMilestoneApprovalApproved);
+        Assert.False(AiPermissionBoundary.ProductionProviderConfigured);
+        Assert.False(AiPermissionBoundary.AutoSubmitApproved);
+        Assert.False(AiPermissionBoundary.AutoPublishApproved);
+        Assert.False(AiPermissionBoundary.AutoMessageApproved);
+        Assert.False(AiPermissionBoundary.AutoMilestoneApprovalApproved);
 
         foreach (var feature in new[]
         {
-            M5AiFeatures.VoiceDailyLogDraft,
-            M5AiFeatures.ChatFormalization,
-            M5AiFeatures.VisualMilestonePrecheck
+            FieldAiFeatures.VoiceDailyLogDraft,
+            FieldAiFeatures.ChatFormalization,
+            FieldAiFeatures.VisualMilestonePrecheck
         })
         {
-            Assert.False(M5AiPermissionBoundary.MayInvokeProvider(feature));
-            var decision = M5AiPermissionBoundary.Evaluate(feature);
+            Assert.False(AiPermissionBoundary.MayInvokeProvider(feature));
+            var decision = AiPermissionBoundary.Evaluate(feature);
             Assert.False(decision.MayInvokeProvider);
             Assert.True(decision.HumanReviewRequired);
             Assert.True(decision.SourceKeptDistinctFromOutput);

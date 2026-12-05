@@ -238,7 +238,7 @@ public static class TrilingualAiEndpoints
             return (actor, null);
         }
 
-        var m2 = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var m2 = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (m2.Actor is not null)
         {
             var domainRole = m2.Actor.Role switch

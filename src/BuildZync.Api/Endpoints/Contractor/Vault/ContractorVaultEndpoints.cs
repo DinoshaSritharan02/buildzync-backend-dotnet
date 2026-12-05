@@ -36,7 +36,7 @@ public static class ContractorVaultEndpoints
         [FromServices] CompanyVaultService service,
         CancellationToken ct)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, ct);
+        var actor = await TenderSessionActor.ResolveAsync(http, ct);
         if (!actor.Authenticated) return AiServicesProblemHelper.Problem("unauthenticated", http.TraceIdentifier);
 
         var outcome = await service.QueryAsync(actor.Actor, input, ct);
@@ -50,7 +50,7 @@ public static class ContractorVaultEndpoints
         [FromServices] CompanyVaultService service,
         CancellationToken ct)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, ct);
+        var actor = await TenderSessionActor.ResolveAsync(http, ct);
         if (!actor.Authenticated) return AiServicesProblemHelper.Problem("unauthenticated", http.TraceIdentifier);
 
         var outcome = await service.PlanIngestionAsync(actor.Actor, input, ct);
@@ -64,7 +64,7 @@ public static class ContractorVaultEndpoints
         [FromServices] CompanyVaultService service,
         CancellationToken ct)
     {
-        var actor = await M2SessionActor.ResolveAsync(http, ct);
+        var actor = await TenderSessionActor.ResolveAsync(http, ct);
         if (!actor.Authenticated) return AiServicesProblemHelper.Problem("unauthenticated", http.TraceIdentifier);
 
         var outcome = await service.DraftBoqAsync(actor.Actor, input, ct);

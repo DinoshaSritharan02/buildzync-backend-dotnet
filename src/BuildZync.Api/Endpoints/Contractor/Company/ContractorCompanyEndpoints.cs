@@ -434,9 +434,14 @@ public static class ContractorCompanyEndpoints
             }
         }
 
+        var initialPlaceholder = await db.Set<VerificationRequest>()
+            .Where(v => v.OrgId == org.Id && v.Status == "PendingReview" && v.CidaCertificateFileUrl == "pending_upload")
+            .OrderByDescending(v => v.CreatedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+
         var existingCount = await db.Set<VerificationRequest>()
             .AsNoTracking()
-            .CountAsync(v => v.OrgId == org.Id, cancellationToken);
+            .CountAsync(v => v.OrgId == org.Id && v.CidaCertificateFileUrl != "pending_upload", cancellationToken);
         var now = DateTimeOffset.UtcNow;
         var metadata = JsonSerializer.Serialize(new
         {
@@ -463,20 +468,34 @@ public static class ContractorCompanyEndpoints
             checklist = DefaultChecklist()
         }, Json);
 
-        var entity = new VerificationRequest
+        VerificationRequest entity;
+        if (initialPlaceholder is not null)
         {
-            Id = "ver_" + Guid.NewGuid().ToString("N")[..16],
-            OrgId = org.Id,
-            SubmittedByUserId = user.Id,
-            CidaCertificateFileUrl = cidaDoc,
-            BrnDocumentUrl = brnDoc,
-            TaxClearanceUrl = taxDoc,
-            Status = "PendingReview",
-            ChecklistState = metadata,
-            CreatedAt = now
-        };
-
-        db.Set<VerificationRequest>().Add(entity);
+            initialPlaceholder.SubmittedByUserId = user.Id;
+            initialPlaceholder.CidaCertificateFileUrl = cidaDoc;
+            initialPlaceholder.BrnDocumentUrl = brnDoc;
+            initialPlaceholder.TaxClearanceUrl = taxDoc;
+            initialPlaceholder.Status = "PendingReview";
+            initialPlaceholder.ChecklistState = metadata;
+            initialPlaceholder.CreatedAt = now;
+            entity = initialPlaceholder;
+        }
+        else
+        {
+            entity = new VerificationRequest
+            {
+                Id = "ver_" + Guid.NewGuid().ToString("N")[..16],
+                OrgId = org.Id,
+                SubmittedByUserId = user.Id,
+                CidaCertificateFileUrl = cidaDoc,
+                BrnDocumentUrl = brnDoc,
+                TaxClearanceUrl = taxDoc,
+                Status = "PendingReview",
+                ChecklistState = metadata,
+                CreatedAt = now
+            };
+            db.Set<VerificationRequest>().Add(entity);
+        }
 
         if (!string.Equals(org.VerificationState, "Verified", StringComparison.Ordinal))
         {
@@ -780,7 +799,7 @@ public static class ContractorCompanyEndpoints
         CompanyVaultService vaultService,
         CancellationToken cancellationToken)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var (ok, req) = await ReadJsonAsync<CompanyVaultQueryRequest>(http.Request, cancellationToken);
         if (!ok || req is null)
         {
@@ -794,7 +813,7 @@ public static class ContractorCompanyEndpoints
 
         if (!result.Succeeded)
         {
-            var problem = M2ProblemMapper.FromFailure(result.Failure, http.TraceIdentifier);
+            var problem = TenderProblemMapper.FromFailure(result.Failure, http.TraceIdentifier);
             return Results.Json(problem, statusCode: problem.Status, contentType: ApiProblem.MediaType);
         }
 
@@ -807,7 +826,7 @@ public static class ContractorCompanyEndpoints
         CancellationToken cancellationToken,
         bool asTracking = false)
     {
-        var resolved = await M2SessionActor.ResolveAsync(http, cancellationToken);
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null)
         {
             return (null, null, null, ProblemResult("unauthenticated", http.TraceIdentifier));
@@ -1146,7 +1165,7 @@ public static class ContractorCompanyEndpoints
 
     private static IResult ProblemResult(string? failure, string traceId, string? detail = null)
     {
-        var problem = M2ProblemMapper.FromFailure(failure, traceId, detail);
+        var problem = TenderProblemMapper.FromFailure(failure, traceId, detail);
         return Results.Json(problem, statusCode: problem.Status, contentType: ApiProblem.MediaType);
     }
 

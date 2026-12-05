@@ -20,6 +20,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.JsonWebTokens;
 using Microsoft.IdentityModel.Tokens;
 
@@ -70,6 +71,8 @@ public sealed class GoogleOidcSessionIntegrationTests : IDisposable
             builder.UseSetting("BuildZync:GoogleOidc:UseInMemoryAttemptStore", "true");
             builder.UseSetting("BuildZync:Session:SameSite", "Lax");
             builder.UseSetting("BuildZync:Session:AllowedOrigins:0", "https://contractor.example.test");
+            builder.UseEnvironment("Development");
+            builder.ConfigureLogging(logging => logging.ClearProviders());
 
             builder.ConfigureTestServices(services =>
             {
@@ -201,7 +204,7 @@ public sealed class GoogleOidcSessionIntegrationTests : IDisposable
         Assert.Equal("Bearer", tokenType);
         Assert.Equal(owner.Id, userId);
         Assert.Equal(owner.Email, email);
-        Assert.Equal(AccountCategories.ProjectOwner, userCategory);
+        Assert.Equal(GoogleWireCategories.Owner, userCategory);
 
         // 4. Validate JWT Claims and Signature
         var handler = new JsonWebTokenHandler();
@@ -556,7 +559,7 @@ public sealed class GoogleOidcSessionIntegrationTests : IDisposable
     }
 
     [Fact]
-    public async Task ActiveFamilyLimitReached_Returns403Forbidden()
+    public async Task OwnerGoogleExchange_AdmitsSixthFamily()
     {
         await using var db = CreateInMemoryDbContext();
         var owner = new User
@@ -571,7 +574,7 @@ public sealed class GoogleOidcSessionIntegrationTests : IDisposable
         };
         db.Users.Add(owner);
 
-        // Pre-seed maximum active families for ProjectOwner (limit is 5)
+        // Pre-seed five active owner families to verify the former cap is gone.
         var now = DateTimeOffset.UtcNow;
         for (int i = 0; i < 5; i++)
         {
@@ -611,10 +614,9 @@ public sealed class GoogleOidcSessionIntegrationTests : IDisposable
 
         var exchangeResponse = await client.PostAsJsonAsync("/v1/auth/google/exchange",
             new GoogleExchangeRequest(receipt.AttemptId, receipt.State, GoogleClientPlatforms.FlutterOwner, new GoogleProofDto(IdToken: idToken)));
-        Assert.Equal(HttpStatusCode.Forbidden, exchangeResponse.StatusCode);
+        Assert.Equal(HttpStatusCode.OK, exchangeResponse.StatusCode);
 
-        // Invariant: still exactly 5 sessions, no sixth family admitted
-        Assert.Equal(5, db.Set<AuthSession>().Count());
+        Assert.Equal(6, db.Set<AuthSession>().Count());
     }
 
     [Fact]

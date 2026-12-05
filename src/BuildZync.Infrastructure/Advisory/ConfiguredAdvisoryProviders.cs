@@ -6,19 +6,23 @@ using BuildZync.Application.Features.OwnerAdvisory;
 using BuildZync.Domain.Modules.Administration;
 using BuildZync.Domain.Modules.Advisory;
 using BuildZync.Infrastructure.Persistence;
+using BuildZync.Infrastructure.Persistence.CompanyVault;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 
 namespace BuildZync.Infrastructure.Advisory;
 
 /// <summary>
-/// Configuration-backed OpenAI-compatible HTTP advisory model provider.
-/// Fails closed with Unavailable when BuildZync:Ai:Endpoint and ApiKey are not configured.
+/// Configuration-backed OpenAI-compatible (and Gemini OpenAI-compatible) HTTP advisory model provider.
+/// Fails closed with Unavailable when neither BuildZync:Ai:ApiKey nor Gemini:ApiKey is configured.
 /// </summary>
 public sealed class ConfiguredHttpAdvisoryModelProvider(
     IConfiguration configuration,
     HttpClient? httpClient = null) : IAdvisoryModelProvider
 {
+    private const string GeminiOpenAiCompatibleEndpoint =
+        "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions";
+
     private static readonly HttpClient SharedHttpClient = new(new SocketsHttpHandler
     {
         PooledConnectionLifetime = TimeSpan.FromMinutes(10),
@@ -29,12 +33,22 @@ public sealed class ConfiguredHttpAdvisoryModelProvider(
         MaxResponseContentBufferSize = 1024 * 1024
     };
 
-    public string ProviderId => configuration["BuildZync:Ai:ProviderId"] ?? "configured-http";
+    public string ProviderId => configuration["BuildZync:Ai:ProviderId"]
+        ?? (string.IsNullOrWhiteSpace(configuration["BuildZync:Ai:Endpoint"]) && !string.IsNullOrWhiteSpace(configuration["Gemini:ApiKey"])
+            ? "gemini-openai-compatible"
+            : "configured-http");
 
     public async Task<AdvisoryProviderResult> CompleteAsync(string featureCode, CancellationToken cancellationToken)
     {
-        var endpoint = configuration["BuildZync:Ai:Endpoint"]?.Trim();
-        var apiKey = configuration["BuildZync:Ai:ApiKey"]?.Trim();
+        var configuredEndpoint = configuration["BuildZync:Ai:Endpoint"]?.Trim();
+        var configuredKey = configuration["BuildZync:Ai:ApiKey"]?.Trim();
+        var geminiKey = configuration["Gemini:ApiKey"]?.Trim();
+
+        var apiKey = !string.IsNullOrWhiteSpace(configuredKey) ? configuredKey : geminiKey;
+        var endpoint = !string.IsNullOrWhiteSpace(configuredEndpoint)
+            ? configuredEndpoint
+            : (!string.IsNullOrWhiteSpace(geminiKey) ? GeminiOpenAiCompatibleEndpoint : null);
+
         if (string.IsNullOrWhiteSpace(endpoint) || string.IsNullOrWhiteSpace(apiKey))
         {
             return AdvisoryProviderResult.Unavailable();
@@ -45,7 +59,12 @@ public sealed class ConfiguredHttpAdvisoryModelProvider(
             return new AdvisoryProviderResult(AdvisoryProviderStatus.Failed, null);
         }
 
-        var model = configuration["BuildZync:Ai:Model"] ?? "gpt-4o-mini";
+        var defaultModel = string.Equals(endpoint, GeminiOpenAiCompatibleEndpoint, StringComparison.OrdinalIgnoreCase)
+            ? "gemini-2.5-flash"
+            : "gpt-4o-mini";
+        var model = string.IsNullOrWhiteSpace(configuration["BuildZync:Ai:Model"])
+            ? defaultModel
+            : configuration["BuildZync:Ai:Model"]!.Trim();
         var client = httpClient ?? SharedHttpClient;
 
         using var request = new HttpRequestMessage(HttpMethod.Post, uri);
@@ -102,12 +121,18 @@ public sealed class ConfiguredHttpAdvisoryModelProvider(
 }
 
 /// <summary>
-/// Strictly org-scoped retriever reading persisted company knowledge docs from PostgreSQL.
+/// Strictly org-scoped retriever reading persisted company knowledge chunks (pgvector cosine similarity
+/// when embedded chunks &amp; embedding provider are available) or indexed document metadata from PostgreSQL.
 /// Never queries or returns records belonging to another organisation.
 /// </summary>
-public sealed class EfVaultChunkRetriever(BuildZyncDbContext dbContext) : IVaultChunkRetriever
+public sealed class EfVaultChunkRetriever(
+    BuildZyncDbContext dbContext,
+    EfVaultChunkStore? chunkStore = null,
+    IVaultEmbeddingProvider? embeddingProvider = null) : IVaultChunkRetriever
 {
-    public string Mode => "postgres-org-scoped";
+    public string Mode => embeddingProvider?.IsConfigured == true
+        ? "postgres-pgvector-cosine"
+        : "postgres-org-scoped";
 
     public async Task<VaultRetrievalBatch> RetrieveAsync(
         VaultRetrievalScope scope,
@@ -118,6 +143,61 @@ public sealed class EfVaultChunkRetriever(BuildZyncDbContext dbContext) : IVault
             return new VaultRetrievalBatch(scope.OrgId ?? string.Empty, [], Mode);
         }
 
+        if (scope.DocumentIds is not null && scope.DocumentIds.Count == 0)
+        {
+            return new VaultRetrievalBatch(scope.OrgId, [], Mode);
+        }
+
+        // 1. Prefer persisted B13 company_ai_doc_chunks with strict org_id + vault_id scoping
+        var store = chunkStore ?? new EfVaultChunkStore(dbContext);
+        var hasChunks = await dbContext.Set<CompanyAiDocChunk>()
+            .AsNoTracking()
+            .AnyAsync(c => c.OrgId == scope.OrgId && c.VaultId == scope.VaultId, cancellationToken);
+
+        if (hasChunks)
+        {
+            IReadOnlyList<VaultPersistedChunk> chunks;
+            var retrievalMode = "postgres-chunk-org-scoped";
+
+            if (embeddingProvider?.IsConfigured == true && !string.IsNullOrWhiteSpace(scope.QueryText))
+            {
+                var queryEmb = await embeddingProvider.EmbedAsync(scope.QueryText, cancellationToken);
+                if (queryEmb.Succeeded && queryEmb.Vector is { Length: EfVaultChunkStore.VectorDimension })
+                {
+                    chunks = await store.SearchByCosineSimilarityAsync(
+                        scope.OrgId,
+                        scope.VaultId,
+                        queryEmb.Vector,
+                        topK: 10,
+                        scope.DocumentIds,
+                        cancellationToken);
+                    retrievalMode = "postgres-pgvector-cosine";
+                }
+                else
+                {
+                    chunks = await store.ListChunksAsync(scope.OrgId, scope.VaultId, scope.DocumentIds, cancellationToken);
+                }
+            }
+            else
+            {
+                chunks = await store.ListChunksAsync(scope.OrgId, scope.VaultId, scope.DocumentIds, cancellationToken);
+            }
+
+            var chunkEvidence = chunks
+                .Select(c => new VaultChunkEvidence(
+                    c.ChunkId,
+                    c.DocumentId,
+                    c.VaultId,
+                    c.OrgId,
+                    c.ChunkIndex,
+                    c.Text,
+                    c.DocumentVersion))
+                .ToArray();
+
+            return new VaultRetrievalBatch(scope.OrgId, chunkEvidence, retrievalMode);
+        }
+
+        // 2. Fallback to indexed CompanyAiKnowledgeDoc metadata (strictly org-scoped)
         var query = dbContext.Set<CompanyAiKnowledgeDoc>()
             .AsNoTracking()
             .Where(doc => doc.OrgId == scope.OrgId
@@ -126,11 +206,6 @@ public sealed class EfVaultChunkRetriever(BuildZyncDbContext dbContext) : IVault
 
         if (scope.DocumentIds is not null)
         {
-            if (scope.DocumentIds.Count == 0)
-            {
-                return new VaultRetrievalBatch(scope.OrgId, [], Mode);
-            }
-
             query = query.Where(doc => scope.DocumentIds.Contains(doc.Id));
         }
 
@@ -150,6 +225,6 @@ public sealed class EfVaultChunkRetriever(BuildZyncDbContext dbContext) : IVault
                 CompanyVaultRules.VersionOf(doc)))
             .ToArray();
 
-        return new VaultRetrievalBatch(scope.OrgId, evidence, Mode);
+        return new VaultRetrievalBatch(scope.OrgId, evidence, "postgres-org-scoped");
     }
 }

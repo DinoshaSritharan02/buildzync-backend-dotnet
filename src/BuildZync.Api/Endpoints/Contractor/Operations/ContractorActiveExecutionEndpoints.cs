@@ -205,17 +205,97 @@ public static class ContractorActiveExecutionEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct);
+        if (project is null) return Results.Forbid();
 
         var task = await db.Set<ProjectTask>().FirstOrDefaultAsync(t => t.Id == taskId && t.ProjectId == projectId, ct);
         if (task is null) return Results.NotFound();
 
         var now = DateTimeOffset.UtcNow;
+        var prevState = task.Status;
+        var wasFlagged = task.OwnerIssueStatus == "Flagged";
         task.PublishedToOwner = true;
         task.PublishedByPmUserId = actor.UserId;
         task.PublishedAt = now;
-        if (task.CompletionPct >= 100) task.Status = "Published";
+        if (wasFlagged)
+        {
+            task.OwnerIssueStatus = "Rectified";
+        }
+        else if (task.OwnerIssueStatus == "Returned")
+        {
+            task.OwnerIssueStatus = "None";
+        }
+        if (task.CompletionPct >= 100) task.Status = wasFlagged ? "ReinspectionRequired" : "Published";
         task.UpdatedAt = now;
+        task.RowVersion += 1;
+
+        // If publishing a completed rectification subtask, transition parent flagged task to ReinspectionRequired cleanly
+        if (task.TaskCode.StartsWith("RCT-", StringComparison.OrdinalIgnoreCase))
+        {
+            var parentTask = await db.Set<ProjectTask>().FirstOrDefaultAsync(t => t.ProjectId == projectId && t.RectificationSubtaskId == task.Id, ct);
+            if (parentTask is not null && parentTask.OwnerIssueStatus == "Flagged")
+            {
+                parentTask.OwnerIssueStatus = "Rectified";
+                parentTask.Status = "ReinspectionRequired";
+                parentTask.PublishedToOwner = true;
+                parentTask.PublishedAt = now;
+                if (!string.IsNullOrWhiteSpace(task.EvidencePhotos) && task.EvidencePhotos != "[]")
+                {
+                    parentTask.EvidencePhotos = task.EvidencePhotos;
+                }
+                parentTask.RowVersion += 1;
+                db.Set<TaskDefectEvent>().Add(new TaskDefectEvent
+                {
+                    Id = "tde_" + Guid.NewGuid().ToString("N")[..14],
+                    TaskId = parentTask.Id,
+                    ProjectId = projectId,
+                    RoundNo = (int)parentTask.RowVersion,
+                    EventType = "ContractorRepublished",
+                    ActorUserId = actor.UserId,
+                    IssueNote = $"Rectification work '{task.Title}' verified by Contractor PM and published for Owner reinspection.",
+                    RectificationTaskId = task.Id,
+                    CreatedAt = now
+                });
+            }
+        }
+        else if (wasFlagged)
+        {
+            db.Set<TaskDefectEvent>().Add(new TaskDefectEvent
+            {
+                Id = "tde_" + Guid.NewGuid().ToString("N")[..14],
+                TaskId = task.Id,
+                ProjectId = projectId,
+                RoundNo = (int)task.RowVersion,
+                EventType = "ContractorRepublished",
+                ActorUserId = actor.UserId,
+                IssueNote = "Updated site completion evidence approved by PM for Owner reinspection.",
+                CreatedAt = now
+            });
+        }
+
+        var ms = await db.Set<Milestone>().FirstOrDefaultAsync(m => m.Id == task.MilestoneId && m.ProjectId == projectId, ct);
+        if (ms is not null && (ms.Status == "Pending" || ms.Status == "CorrectionRequired" || ms.Status == "InProgress"))
+        {
+            var otherUnpublished = await db.Set<ProjectTask>().AnyAsync(t => t.ProjectId == projectId && t.MilestoneId == ms.Id && t.Id != task.Id && !t.PublishedToOwner, ct);
+            ms.Status = otherUnpublished ? "InProgress" : "Reported";
+        }
+
+        if (!string.IsNullOrWhiteSpace(project.OwnerUserId))
+        {
+            db.Set<Notification>().Add(new Notification
+            {
+                Id = "ntf_" + Guid.NewGuid().ToString("N")[..14],
+                RecipientUserId = project.OwnerUserId,
+                ProjectId = projectId,
+                Category = "Progress",
+                Title = wasFlagged ? $"Reinspection Ready: {task.Title}" : $"Task Published for Review: {task.Title}",
+                Body = "Contractor PM verified site completion photos and published this task for your inspection.",
+                SourceEntityId = task.Id,
+                DeepLinkRoute = $"/workspace/{projectId}/progress/{task.MilestoneId}",
+                IsRead = false,
+                CreatedAt = now
+            });
+        }
 
         db.Set<TaskStateEvent>().Add(new TaskStateEvent
         {
@@ -223,8 +303,8 @@ public static class ContractorActiveExecutionEndpoints
             TaskId = task.Id,
             ProjectId = projectId,
             EventType = "PublishedToOwner",
-            FromState = task.Status,
-            ToState = "Published",
+            FromState = prevState,
+            ToState = task.Status,
             ActorUserId = actor.UserId,
             Reason = "Published by Contractor PM.",
             OccurredAt = now
@@ -246,9 +326,11 @@ public static class ContractorActiveExecutionEndpoints
         var now = DateTimeOffset.UtcNow;
         task.PublishedToOwner = false;
         task.Status = "InProgress";
+        task.OwnerIssueStatus = "Returned";
         task.CompletionPct = Math.Max(0, task.CompletionPct - 20);
         task.OwnerIssueNote = string.IsNullOrWhiteSpace(input?.Reason) ? "Returned for rework by Contractor PM." : input.Reason.Trim();
         task.UpdatedAt = now;
+        task.RowVersion += 1;
 
         db.Set<TaskStateEvent>().Add(new TaskStateEvent
         {
@@ -261,6 +343,22 @@ public static class ContractorActiveExecutionEndpoints
             Reason = task.OwnerIssueNote,
             OccurredAt = now
         });
+        if (!string.IsNullOrWhiteSpace(task.AssignedToUserId))
+        {
+            db.Set<Notification>().Add(new Notification
+            {
+                Id = "ntf_" + Guid.NewGuid().ToString("N")[..14],
+                RecipientUserId = task.AssignedToUserId,
+                ProjectId = projectId,
+                Category = "Quality",
+                Title = $"Task Returned for Rework: {task.Title}",
+                Body = task.OwnerIssueNote,
+                SourceEntityId = task.Id,
+                DeepLinkRoute = $"/supervisor/sites/{projectId}?tab=tasks",
+                IsRead = false,
+                CreatedAt = now
+            });
+        }
         await db.SaveChangesAsync(ct);
         return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(task, new Dictionary<string, string>()));
     }
@@ -297,8 +395,37 @@ public static class ContractorActiveExecutionEndpoints
         };
         db.Set<ProjectTask>().Add(rect);
         parent.RectificationSubtaskId = rect.Id;
-        parent.Status = "InProgress";
         parent.UpdatedAt = now;
+
+        db.Set<TaskDefectEvent>().Add(new TaskDefectEvent
+        {
+            Id = "tde_" + Guid.NewGuid().ToString("N")[..14],
+            TaskId = parent.Id,
+            ProjectId = projectId,
+            RoundNo = (int)parent.RowVersion,
+            EventType = "RectificationDispatched",
+            ActorUserId = actor.UserId,
+            IssueNote = $"PM dispatched site rectification task: {rect.Title}",
+            RectificationTaskId = rect.Id,
+            CreatedAt = now
+        });
+
+        if (!string.IsNullOrWhiteSpace(rect.AssignedToUserId))
+        {
+            db.Set<Notification>().Add(new Notification
+            {
+                Id = "ntf_" + Guid.NewGuid().ToString("N")[..14],
+                RecipientUserId = rect.AssignedToUserId,
+                ProjectId = projectId,
+                Category = "Quality",
+                Title = $"Rectification Assigned: {rect.Title}",
+                Body = input.InstructionText.Trim(),
+                SourceEntityId = rect.Id,
+                DeepLinkRoute = $"/supervisor/sites/{projectId}?tab=tasks",
+                IsRead = false,
+                CreatedAt = now
+            });
+        }
         await db.SaveChangesAsync(ct);
 
         return Results.Created($"/v1/contractor/projects/{projectId}/tasks/{rect.Id}", new
@@ -489,7 +616,7 @@ public static class ContractorActiveExecutionEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var input = await http.Request.ReadFromJsonAsync<PostDocumentNoteInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.Text)) return Results.BadRequest();
@@ -520,7 +647,7 @@ public static class ContractorActiveExecutionEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var input = await http.Request.ReadFromJsonAsync<CreateProcurementRequestInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.MaterialName) || input.RequestedQty <= 0)
@@ -678,7 +805,7 @@ public static class ContractorActiveExecutionEndpoints
         {
             return Results.Json(new { error = "PM cannot self-attest physical site gate receipts. Assigned Site Supervisor attestation is required." }, statusCode: 403);
         }
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var input = await http.Request.ReadFromJsonAsync<AttestProcurementReceiptInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.PoId) || string.IsNullOrWhiteSpace(input.DeliveryNoteNo))
@@ -897,7 +1024,8 @@ public static class ContractorActiveExecutionEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct);
+        if (project is null) return Results.Forbid();
 
         var input = await http.Request.ReadFromJsonAsync<UpsertHandoverPackageInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.Action)) return Results.BadRequest();
@@ -921,6 +1049,11 @@ public static class ContractorActiveExecutionEndpoints
         {
             handover.Status = "Submitted";
             handover.SubmittedAt = now;
+            if (string.Equals(project.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
+            {
+                project.Status = "HANDOVER";
+                project.UpdatedAt = now;
+            }
         }
         else if (string.Equals(input.Action, "openCorrection", StringComparison.OrdinalIgnoreCase))
         {

@@ -1,4 +1,4 @@
-﻿using System.Security.Claims;
+using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using BuildZync.Api.Endpoints.Tender;
@@ -30,10 +30,10 @@ public sealed class M2ApprovedHandlerHostTests
     [Fact]
     public void Approved_handlers_are_mounted_on_the_host_entry_point()
     {
-        Assert.True(M2ApprovedEndpointMap.MountedOnHost);
-        Assert.True(M2CoreEndpoints.RoutesPublished);
+        Assert.True(ApprovedTenderEndpointMap.MountedOnHost);
+        Assert.True(TenderCoreEndpoints.RoutesPublished);
         var endpoints = new StubEndpoints();
-        M2ApprovedEndpointMap.MapApprovedM2Handlers(endpoints);
+        ApprovedTenderEndpointMap.MapApprovedTenderHandlers(endpoints);
         Assert.NotEmpty(endpoints.DataSources);
     }
 
@@ -41,10 +41,10 @@ public sealed class M2ApprovedHandlerHostTests
     public void Direct_registration_registers_all_approved_endpoints()
     {
         var endpoints = new StubEndpoints();
-        M2ApprovedEndpointMap.Register(endpoints);
+        ApprovedTenderEndpointMap.Register(endpoints);
         Assert.NotEmpty(endpoints.DataSources);
-        Assert.True(M2ApprovedEndpointMap.MountedOnHost);
-        Assert.True(M2CoreEndpoints.RoutesPublished);
+        Assert.True(ApprovedTenderEndpointMap.MountedOnHost);
+        Assert.True(TenderCoreEndpoints.RoutesPublished);
     }
 
     [Fact]
@@ -60,7 +60,7 @@ public sealed class M2ApprovedHandlerHostTests
         ], authenticationType: "Bearer"));
         http.RequestServices = new ResolverServices(new CategoryResolver(AccountCategories.ProjectOwner));
 
-        var result = await M2ApprovedHandlers.CreateProject(
+        var result = await ApprovedTenderHandlers.CreateProject(
             http,
             new OwnerProjectWriteRequest
             {
@@ -83,7 +83,7 @@ public sealed class M2ApprovedHandlerHostTests
         var granted = new DefaultHttpContext { RequestServices = http.RequestServices };
         granted.Response.Body = new MemoryStream();
         granted.User = http.User;
-        var created = await M2ApprovedHandlers.CreateProject(
+        var created = await ApprovedTenderHandlers.CreateProject(
             granted,
             new OwnerProjectWriteRequest
             {
@@ -109,12 +109,12 @@ public sealed class M2ApprovedHandlerHostTests
             [new Claim("sub", "usr_owner"), new Claim("sid", "family_1")],
             authenticationType: "Bearer"));
         http.RequestServices = new ResolverServices(new CategoryResolver(null));
-        var result = await M2ApprovedHandlers.ReadProject(http, "prj_1", HandlerOperations(), CancellationToken.None);
+        var result = await ApprovedTenderHandlers.ReadProject(http, "prj_1", HandlerOperations(), CancellationToken.None);
         await result.ExecuteAsync(http);
         Assert.Equal(StatusCodes.Status401Unauthorized, http.Response.StatusCode);
 
         var anonymous = new DefaultHttpContext { Response = { Body = new MemoryStream() } };
-        var missing = await M2SessionActor.ResolveAsync(anonymous, CancellationToken.None);
+        var missing = await TenderSessionActor.ResolveAsync(anonymous, CancellationToken.None);
         Assert.False(missing.Authenticated);
         Assert.Null(missing.Actor);
     }
@@ -125,7 +125,7 @@ public sealed class M2ApprovedHandlerHostTests
         var invitations = new AcceptMemory();
         var member = ContractorContext("usr_pm");
         member.Request.ContentLength = 0;
-        var accepted = await M2ApprovedHandlers.AcceptInvitation(member, "tin_1", AcceptOperations(invitations), CancellationToken.None);
+        var accepted = await ApprovedTenderHandlers.AcceptInvitation(member, "tin_1", AcceptOperations(invitations), CancellationToken.None);
         await accepted.ExecuteAsync(member);
         Assert.Equal(StatusCodes.Status200OK, member.Response.StatusCode);
         Assert.Equal("Accepted", invitations.Invitation.Status);
@@ -137,7 +137,7 @@ public sealed class M2ApprovedHandlerHostTests
         invitations.Invitation.Status = InvitationStatuses.Invited;
         invitations.Invitation.AcceptedAt = null;
         var stranger = ContractorContext("usr_stranger");
-        var denied = await M2ApprovedHandlers.AcceptInvitation(stranger, "tin_1", AcceptOperations(invitations), CancellationToken.None);
+        var denied = await ApprovedTenderHandlers.AcceptInvitation(stranger, "tin_1", AcceptOperations(invitations), CancellationToken.None);
         await denied.ExecuteAsync(stranger);
         Assert.Equal(StatusCodes.Status404NotFound, stranger.Response.StatusCode);
         Assert.Equal(InvitationStatuses.Invited, invitations.Invitation.Status);
@@ -149,7 +149,7 @@ public sealed class M2ApprovedHandlerHostTests
         anonymous.Request.ContentType = "application/json";
         anonymous.Request.Body = new MemoryStream(Encoding.UTF8.GetBytes("{\"organisationId\":\"org_forged\"}"));
         anonymous.Request.ContentLength = anonymous.Request.Body.Length;
-        var unauthenticated = await M2ApprovedHandlers.AcceptInvitation(anonymous, "tin_1", AcceptOperations(invitations), CancellationToken.None);
+        var unauthenticated = await ApprovedTenderHandlers.AcceptInvitation(anonymous, "tin_1", AcceptOperations(invitations), CancellationToken.None);
         await unauthenticated.ExecuteAsync(anonymous);
         Assert.Equal(StatusCodes.Status401Unauthorized, anonymous.Response.StatusCode);
         Assert.Equal(InvitationStatuses.Invited, invitations.Invitation.Status);
@@ -173,7 +173,7 @@ public sealed class M2ApprovedHandlerHostTests
             http.Request.ContentType = contentType;
         }
 
-        var result = await M2ApprovedHandlers.AcceptInvitation(http, "tin_1", AcceptOperations(invitations), CancellationToken.None);
+        var result = await ApprovedTenderHandlers.AcceptInvitation(http, "tin_1", AcceptOperations(invitations), CancellationToken.None);
         await result.ExecuteAsync(http);
         Assert.Equal(StatusCodes.Status400BadRequest, http.Response.StatusCode);
         Assert.Equal(InvitationStatuses.Invited, invitations.Invitation.Status);
@@ -192,7 +192,7 @@ public sealed class M2ApprovedHandlerHostTests
         http.Request.ContentLength = null;
         http.Request.Headers.TransferEncoding = "chunked";
 
-        var result = await M2ApprovedHandlers.AcceptInvitation(http, "tin_1", AcceptOperations(invitations), CancellationToken.None);
+        var result = await ApprovedTenderHandlers.AcceptInvitation(http, "tin_1", AcceptOperations(invitations), CancellationToken.None);
         await result.ExecuteAsync(http);
         Assert.Equal(StatusCodes.Status400BadRequest, http.Response.StatusCode);
         Assert.Equal(InvitationStatuses.Invited, invitations.Invitation.Status);
@@ -207,7 +207,7 @@ public sealed class M2ApprovedHandlerHostTests
         throw new InvalidOperationException(M2LiveBearerReadiness.SkipReason);
     }
 
-    private static M2ApprovedOperations AcceptOperations(AcceptMemory invitations) =>
+    private static ApprovedTenderOperations AcceptOperations(AcceptMemory invitations) =>
         new(
             new OwnerDraftApplicationService(new EmptyDraftStore(), new GuidDraftIdGenerator()),
             new PrivateInvitationApplicationService(
@@ -230,7 +230,7 @@ public sealed class M2ApprovedHandlerHostTests
         return http;
     }
 
-    private static M2ApprovedOperations HandlerOperations() =>
+    private static ApprovedTenderOperations HandlerOperations() =>
         new(
             new BuildZync.Application.Features.OwnerDrafts.OwnerDraftApplicationService(
                 new EmptyDraftStore(),

@@ -5030,6 +5030,12 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasDefaultValue(0)
                         .HasColumnName("experience_years");
 
+                    b.Property<bool>("FeaturedOnLanding")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("featured_on_landing");
+
                     b.Property<string>("HeadOfficeAddress")
                         .IsRequired()
                         .HasColumnType("text")
@@ -5343,6 +5349,13 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)")
                         .HasColumnName("accepted_user_id");
+
+                    b.Property<string>("AssignedProjectIdsJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("text")
+                        .HasDefaultValue("[]")
+                        .HasColumnName("assigned_project_ids");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamptz")

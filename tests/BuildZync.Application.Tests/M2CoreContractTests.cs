@@ -20,12 +20,12 @@ public sealed class M2CoreContractTests
         var fixture = File.ReadAllText(Path.Combine(AppContext.BaseDirectory, "ContractFixtures", "m2-core-route-catalog.json"));
         var document = JsonSerializer.Deserialize<CatalogFixture>(fixture, Json);
         Assert.NotNull(document);
-        Assert.Equal(M2ContractMaturity.ApprovedUnpublished, document.Maturity);
-        Assert.Equal(M2CoreRouteCatalog.Operations.Count, document.Operations.Count);
-        Assert.DoesNotContain(M2CoreRouteCatalog.Operations, operation => operation.Published);
+        Assert.Equal(TenderContractMaturity.ApprovedUnpublished, document.Maturity);
+        Assert.Equal(TenderCoreRouteCatalog.Operations.Count, document.Operations.Count);
+        Assert.DoesNotContain(TenderCoreRouteCatalog.Operations, operation => operation.Published);
         for (var index = 0; index < document.Operations.Count; index++)
         {
-            var expected = M2CoreRouteCatalog.Operations[index];
+            var expected = TenderCoreRouteCatalog.Operations[index];
             var actual = document.Operations[index];
             Assert.Equal(expected.Method, actual.Method);
             Assert.Equal(expected.Path, actual.Path);
@@ -33,19 +33,19 @@ public sealed class M2CoreContractTests
             Assert.Equal(expected.RegisterStatus, actual.RegisterStatus);
         }
 
-        Assert.Equal(M2CoreRouteCatalog.ApprovedUnpublished, M2CoreRouteCatalog.AcceptProposal.Approval);
-        Assert.Equal(M2CoreRouteCatalog.RegisterApproved, M2CoreRouteCatalog.AcceptProposal.RegisterStatus);
-        Assert.False(M2CoreRouteCatalog.AcceptProposal.Published);
+        Assert.Equal(TenderCoreRouteCatalog.ApprovedUnpublished, TenderCoreRouteCatalog.AcceptProposal.Approval);
+        Assert.Equal(TenderCoreRouteCatalog.RegisterApproved, TenderCoreRouteCatalog.AcceptProposal.RegisterStatus);
+        Assert.False(TenderCoreRouteCatalog.AcceptProposal.Published);
         Assert.Equal(
             "OwnerQuoteComparisonService.ReadSubmittedAsync",
-            M2CoreRouteCatalog.Operations.Single(operation => operation.Path == "/v1/owner/quotations/{quotationId}").ApplicationService);
+            TenderCoreRouteCatalog.Operations.Single(operation => operation.Path == "/v1/owner/quotations/{quotationId}").ApplicationService);
     }
 
     [Fact]
     public void Problems_share_one_not_found_shape_and_drop_internal_text()
     {
-        var owner = M2ProblemMapper.FromFailure("not-owner", "trace-1");
-        var missing = M2ProblemMapper.FromFailure("not-found", "trace-1");
+        var owner = TenderProblemMapper.FromFailure("not-owner", "trace-1");
+        var missing = TenderProblemMapper.FromFailure("not-found", "trace-1");
         Assert.Equal(404, owner.Status);
         Assert.Equal("not-found", owner.Code);
         Assert.Equal(missing.Code, owner.Code);
@@ -56,11 +56,11 @@ public sealed class M2CoreContractTests
         Assert.DoesNotContain("errorCode", problemJson, StringComparison.Ordinal);
         Assert.DoesNotContain("Secret house", JsonSerializer.Serialize(owner, Json), StringComparison.Ordinal);
 
-        var stale = M2ProblemMapper.FromFailure("stale-version", "trace-2");
+        var stale = TenderProblemMapper.FromFailure("stale-version", "trace-2");
         Assert.Equal(412, stale.Status);
         Assert.Equal("stale-version", stale.Code);
 
-        var unknown = M2ProblemMapper.FromFailure("Secret house", "trace-3");
+        var unknown = TenderProblemMapper.FromFailure("Secret house", "trace-3");
         Assert.Equal(500, unknown.Status);
         Assert.Equal("unavailable", unknown.Code);
         Assert.DoesNotContain("Secret house", unknown.Title, StringComparison.Ordinal);
@@ -69,21 +69,21 @@ public sealed class M2CoreContractTests
     [Fact]
     public void If_match_accepts_only_a_strong_positive_token()
     {
-        Assert.Equal("precondition-required", M2Preconditions.ParseIfMatch(null).Failure);
-        Assert.Equal("precondition-required", M2Preconditions.ParseIfMatch("  ").Failure);
-        Assert.Equal("precondition-malformed", M2Preconditions.ParseIfMatch("1").Failure);
-        Assert.Equal("precondition-malformed", M2Preconditions.ParseIfMatch("W/\"1\"").Failure);
-        Assert.Equal("precondition-malformed", M2Preconditions.ParseIfMatch("\"0\"").Failure);
-        var parsed = M2Preconditions.ParseIfMatch("\"12\"");
+        Assert.Equal("precondition-required", TenderPreconditions.ParseIfMatch(null).Failure);
+        Assert.Equal("precondition-required", TenderPreconditions.ParseIfMatch("  ").Failure);
+        Assert.Equal("precondition-malformed", TenderPreconditions.ParseIfMatch("1").Failure);
+        Assert.Equal("precondition-malformed", TenderPreconditions.ParseIfMatch("W/\"1\"").Failure);
+        Assert.Equal("precondition-malformed", TenderPreconditions.ParseIfMatch("\"0\"").Failure);
+        var parsed = TenderPreconditions.ParseIfMatch("\"12\"");
         Assert.True(parsed.Succeeded);
         Assert.Equal(12, parsed.RowVersion);
-        Assert.Equal("\"12\"", M2Preconditions.StrongETag(12));
+        Assert.Equal("\"12\"", TenderPreconditions.StrongETag(12));
     }
 
     [Fact]
     public void Draft_mapping_hides_the_physical_duration_and_rejects_unapproved_money()
     {
-        var created = M2RequestMaps.CreateDraft(new OwnerProjectWriteRequest
+        var created = TenderRequestMaps.CreateDraft(new OwnerProjectWriteRequest
         {
             Title = " House ",
             District = "Colombo",
@@ -94,7 +94,7 @@ public sealed class M2CoreContractTests
         Assert.Equal("House", created.Value!.Title);
         Assert.Null(created.Value.ClientSuppliedOwnerUserId);
 
-        var budget = M2RequestMaps.CreateDraft(new OwnerProjectWriteRequest
+        var budget = TenderRequestMaps.CreateDraft(new OwnerProjectWriteRequest
         {
             Title = "House",
             District = "Colombo",
@@ -112,9 +112,9 @@ public sealed class M2CoreContractTests
         Assert.Contains("budgetMinorUnits", budget.Detail, StringComparison.Ordinal);
         Assert.Contains("scopeDescription", budget.Detail, StringComparison.Ordinal);
         Assert.Contains("attachments", budget.Detail, StringComparison.Ordinal);
-        Assert.Equal("search-unsupported", M2RequestMaps.Directory(new ContractorDirectoryQuery { Search = "villa", SavedOnly = true }).Failure);
+        Assert.Equal("search-unsupported", TenderRequestMaps.Directory(new ContractorDirectoryQuery { Search = "villa", SavedOnly = true }).Failure);
 
-        var detail = M2ResponseMaps.Project(SampleProject());
+        var detail = TenderResponseMaps.Project(SampleProject());
         Assert.Null(detail.RequestedHandoverMonths);
         Assert.Null(detail.BaselineBudgetMinorUnits);
         Assert.Equal("\"1\"", detail.ETag);
@@ -124,9 +124,9 @@ public sealed class M2CoreContractTests
     [Fact]
     public void Tender_and_quotation_maps_keep_unapproved_policies_unchanged()
     {
-        Assert.False(M2RequestMaps.RejectPastSubmissionDeadline);
-        Assert.False(M2RequestMaps.QuotationRequiresAcceptedInvitation);
-        var issued = M2RequestMaps.Issue("prj_1", new TenderIssueRequest
+        Assert.False(TenderRequestMaps.RejectPastSubmissionDeadline);
+        Assert.False(TenderRequestMaps.QuotationRequiresAcceptedInvitation);
+        var issued = TenderRequestMaps.Issue("prj_1", new TenderIssueRequest
         {
             Mode = InvitationKinds.DirectQuotation,
             ContractorOrgIds = ["org_a"],
@@ -134,13 +134,13 @@ public sealed class M2CoreContractTests
         });
         Assert.True(issued.Accepted);
         Assert.Equal(new DateOnly(2020, 1, 1), issued.Value!.SubmissionDeadline);
-        Assert.Equal("invalid-metadata", M2RequestMaps.Issue("prj_1", new TenderIssueRequest
+        Assert.Equal("invalid-metadata", TenderRequestMaps.Issue("prj_1", new TenderIssueRequest
         {
             Mode = "Direct",
             ContractorOrgIds = ["org_a"],
             SubmissionDeadline = "2026-12-15"
         }).Failure);
-        Assert.Equal("idempotency-unsupported", M2RequestMaps.Issue("prj_1", new TenderIssueRequest
+        Assert.Equal("idempotency-unsupported", TenderRequestMaps.Issue("prj_1", new TenderIssueRequest
         {
             Mode = InvitationKinds.Competitive,
             ContractorOrgIds = ["org_a", "org_b"],
@@ -148,23 +148,23 @@ public sealed class M2CoreContractTests
             IdempotencyKey = "retry-1"
         }).Failure);
 
-        Assert.Equal("reason-code-unsupported", M2RequestMaps.Decline("tin_1", new TenderDeclineRequest
+        Assert.Equal("reason-code-unsupported", TenderRequestMaps.Decline("tin_1", new TenderDeclineRequest
         {
             Explanation = "Capacity is full",
             ReasonCode = "BUSY"
         }).Failure);
-        var accepted = M2RequestMaps.Accept("tin_1", null);
+        var accepted = TenderRequestMaps.Accept("tin_1", null);
         Assert.Equal(InvitationDecisions.Accept, accepted.Value!.Decision);
         Assert.Null(accepted.Value.ClientSuppliedOrganisationId);
-        Assert.Equal("invalid-metadata", M2RequestMaps.Accept("tin_1", new TenderAcceptRequest()).Failure);
-        Assert.Equal("invalid-metadata", M2RequestMaps.Accept("tin_1", new TenderAcceptRequest { OrganisationId = "org_forged" }).Failure);
+        Assert.Equal("invalid-metadata", TenderRequestMaps.Accept("tin_1", new TenderAcceptRequest()).Failure);
+        Assert.Equal("invalid-metadata", TenderRequestMaps.Accept("tin_1", new TenderAcceptRequest { OrganisationId = "org_forged" }).Failure);
 
-        Assert.Equal("duration-unit-unsupported", M2RequestMaps.Quotation("tin_1", new QuotationWriteRequest
+        Assert.Equal("duration-unit-unsupported", TenderRequestMaps.Quotation("tin_1", new QuotationWriteRequest
         {
             EstimatedDurationDays = 90,
             ProposedDurationMonths = 3
         }).Failure);
-        var quoted = M2RequestMaps.Quotation("tin_1", new QuotationWriteRequest
+        var quoted = TenderRequestMaps.Quotation("tin_1", new QuotationWriteRequest
         {
             ProposedDurationMonths = 3,
             PaymentTermsText = "Milestone",
@@ -177,8 +177,8 @@ public sealed class M2CoreContractTests
         });
         Assert.Null(quoted.Value!.Lines![0].AmountMinorUnits);
         Assert.Equal("0", quoted.Value.Lines[1].AmountMinorUnits);
-        Assert.False(M2RequestMaps.SessionCanOwn(new ActorContext { UserId = "usr_pm", Role = ActorRole.ContractorPm, OrganisationId = "org_forged" }, "org_forged"));
-        Assert.False(M2ActorRules.TrustActorOrganisationId);
+        Assert.False(TenderRequestMaps.SessionCanOwn(new ActorContext { UserId = "usr_pm", Role = ActorRole.ContractorPm, OrganisationId = "org_forged" }, "org_forged"));
+        Assert.False(TenderActorRules.TrustActorOrganisationId);
     }
 
     [Fact]
@@ -193,20 +193,20 @@ public sealed class M2CoreContractTests
             new ComparedBid("tin_b", "rnd_2", "org_b", "Firm B", "C3", true, "qte_2", 1, null, "usr_pm_b", 2500, 3, 14, false, true, [])
         ]);
 
-        var first = M2ResponseMaps.Comparison(outcome, "rnd_1");
+        var first = TenderResponseMaps.Comparison(outcome, "rnd_1");
         Assert.Equal(["tin_a"], first.Value!.Bids.Select(bid => bid.InvitationId).ToArray());
         Assert.Null(first.Value.Bids[0].Lines[0].AmountMinorUnits);
         Assert.True(first.Value.Bids[0].SelectionReady);
-        Assert.Equal("tender-id-required", M2ResponseMaps.Comparison(outcome, null).Failure);
-        Assert.Empty(M2ResponseMaps.Comparison(outcome, "rnd_missing").Value!.Bids);
+        Assert.Equal("tender-id-required", TenderResponseMaps.Comparison(outcome, null).Failure);
+        Assert.Empty(TenderResponseMaps.Comparison(outcome, "rnd_missing").Value!.Bids);
 
-        var card = M2ResponseMaps.Directory(
+        var card = TenderResponseMaps.Directory(
         [
             new ContractorPublicCard("org_a", "Firm A", "C3", "Colombo", ["Residential"], ["Colombo"], 8, null, null, 0, 4, null, null, null, "Verified")
         ]);
         Assert.False(card.PageApplied);
         Assert.Equal("Firm A", card.Items[0].TradingName);
-        Assert.Equal("pagination-unsupported", M2RequestMaps.Directory(new ContractorDirectoryQuery { Page = 2 }).Failure);
+        Assert.Equal("pagination-unsupported", TenderRequestMaps.Directory(new ContractorDirectoryQuery { Page = 2 }).Failure);
     }
 
     private static Project SampleProject() => new()

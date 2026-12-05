@@ -494,7 +494,7 @@ public sealed class SignedSessionRefreshIntegrationTests
     }
 
     [Fact]
-    public async Task Trusted_session_creation_service_enforces_limits_and_creates_family()
+    public async Task Trusted_session_creation_service_allows_unlimited_owner_families_and_enforces_admin_mfa()
     {
         var familyWorkspace = new InMemorySessionFamilyWorkspace();
         var now = DateTimeOffset.UtcNow;
@@ -540,8 +540,8 @@ public sealed class SignedSessionRefreshIntegrationTests
 
         var service = new EfTrustedSessionCreationService(familyWorkspace, db, tokenIssuer, issuanceGate);
 
-        // 1. Create 5 session families for Owner -> All 5 succeed (Owner limit is 5)
-        for (int i = 0; i < 5; i++)
+        // Owner sessions are not capped; repeated logins remain available across devices.
+        for (int i = 0; i < 7; i++)
         {
             var result = await service.CreateSessionAsync(new TrustedSessionCreationCommand(
                 UserId: ownerUser.Id,
@@ -558,13 +558,13 @@ public sealed class SignedSessionRefreshIntegrationTests
             Assert.True(Math.Abs((result.IdleExpiresAt!.Value - now.AddDays(7)).TotalSeconds) < 5);
         }
 
-        // 2. 6th session family for Owner -> Rejection.ActiveFamilyLimitReached
-        var ownerLimitExceeded = await service.CreateSessionAsync(new TrustedSessionCreationCommand(
+        // An additional owner login also succeeds beyond the previous five-family limit.
+        var ownerAdditionalSession = await service.CreateSessionAsync(new TrustedSessionCreationCommand(
             UserId: ownerUser.Id,
             ClientPlatform: "Flutter",
             Now: now));
-        Assert.False(ownerLimitExceeded.Success);
-        Assert.Equal(SessionCreationRejection.ActiveFamilyLimitReached, ownerLimitExceeded.Rejection);
+        Assert.True(ownerAdditionalSession.Success);
+        Assert.NotNull(ownerAdditionalSession.AccessToken);
 
         // 3. Admin without MFA assurance -> Rejection.MfaAssuranceRequired
         var adminNoMfa = await service.CreateSessionAsync(new TrustedSessionCreationCommand(

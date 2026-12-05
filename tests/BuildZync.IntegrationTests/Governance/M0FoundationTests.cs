@@ -104,7 +104,12 @@ public class M0FoundationTests
         foreach (var table in manifest.Tables.Where(table => table.Status == "NEWLY_MAPPED"))
         {
             var entityType = byTable[table.Table];
-            var expectedCount = table.Table == "agreements" ? table.Columns.Count + 4 : table.Columns.Count;
+            var expectedCount = table.Table switch
+            {
+                "agreements" => table.Columns.Count + 4,
+                "staff_invitations" => table.Columns.Count + 1,
+                _ => table.Columns.Count
+            };
             Assert.Equal(expectedCount, entityType.GetProperties().Count());
             foreach (var column in table.Columns)
             {
@@ -340,7 +345,7 @@ public class M0FoundationTests
             98 => "ABE75D24D7BCDD888F00B1262BEA1D42C77FF244EFF8D148ED6EBD5E3761AE14",
             99 => "7A858A5B8429CCF28038D03DED6E4C71312F28AE4D8371D6B209BBD68AF18D1C",
             100 => "428E80310679B03440A30980EE47E74E2ACACD1022675A5C2C51785DD60252CF",
-            101 => "6AC97EC9C058FBF3F23E4DD4983ACB1EC5815C09401A23E492EBC8F6D056789A",
+            101 => "7843DA5014EC0FD083070DAE491D05BC908F30F9E4A28380A35100D89B7B2CD8",
             _ => "66F63E19569AAB3A1972864F47154BBD5B664BFA82F0FD84DB5E6A9E486B2FA8"
         };
         Assert.Equal(expectedHash, HashFile(snapshotPath));
@@ -438,7 +443,7 @@ public class M0FoundationTests
         Assert.DoesNotContain("Database.Migrate", program, StringComparison.Ordinal);
         Assert.Contains("AddBuildZyncApplication(", program, StringComparison.Ordinal);
         Assert.Contains("AddBuildZyncPersistence(", program, StringComparison.Ordinal);
-        Assert.Contains("AddDev2ActiveAndAdminSkeletons(", program, StringComparison.Ordinal);
+        Assert.Contains("AddExecutionAndAdminPolicies(", program, StringComparison.Ordinal);
         Assert.Contains("MapActiveProjectSkeletonEndpoints(", program, StringComparison.Ordinal);
         Assert.Contains("MapAdminGovernanceSkeletonEndpoints(", program, StringComparison.Ordinal);
         foreach (var project in new[]

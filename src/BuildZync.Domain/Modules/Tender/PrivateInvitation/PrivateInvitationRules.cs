@@ -27,6 +27,7 @@ public static class PrivateInvitationRules
         var category = Normalize(filter.Category);
         var cards = organisations
             .Where(organisation => IsEligible(organisation, asOf))
+            .Where(organisation => !filter.FeaturedOnly || organisation.FeaturedOnLanding)
             .Where(organisation => district is null || organisation.ServiceDistricts.Contains(district, StringComparer.Ordinal))
             .Where(organisation => grade is null || string.Equals(organisation.CidaGrade, grade, StringComparison.Ordinal))
             .Where(organisation => category is null || organisation.ServiceCategories.Contains(category, StringComparer.Ordinal))
@@ -393,7 +394,9 @@ public static class PrivateInvitationRules
             organisation.Bio,
             organisation.ThumbnailUrl,
             organisation.CoverImageUrl,
-            organisation.VerifiedScopeLabel);
+            organisation.VerifiedScopeLabel,
+            organisation.VerificationState,
+            organisation.FeaturedOnLanding);
 
     private static TenderInvitation Copy(TenderInvitation source) => new()
     {

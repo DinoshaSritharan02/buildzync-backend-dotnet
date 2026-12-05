@@ -39,14 +39,16 @@ public sealed record ContractorVerifyOtpRequest(
     string? ClientPlatform = null,
     string? ChallengeId = null,
     string? Action = null,
-    bool ClientClaimsVerified = false);
+    bool ClientClaimsVerified = false,
+    bool ReplaceOldestSession = false);
 
 public sealed record ContractorSignInRequest(
     string Email,
     string Password,
     string? ClientPlatform = null,
     bool ClientClaimsMfaVerified = false,
-    bool MfaVerified = false);
+    bool MfaVerified = false,
+    bool ReplaceOldestSession = false);
 
 public sealed record AdminMfaChallengeResponse(
     string ChallengeId,

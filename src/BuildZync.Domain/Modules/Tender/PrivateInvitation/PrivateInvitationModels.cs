@@ -17,6 +17,10 @@ public static class InvitationKinds
 public static class InvitationStatuses
 {
     public const string Invited = "Invited";
+
+    public const string Awarded = "Awarded";
+
+    public const string NotSelected = "NotSelected";
 }
 
 public static class RoundStatuses
@@ -130,9 +134,11 @@ public sealed record ContractorPublicCard(
     string? Bio,
     string? ThumbnailUrl,
     string? CoverImageUrl,
-    string? VerifiedScopeLabel);
+    string? VerifiedScopeLabel,
+    string VerificationState = ContractorVerificationStates.Verified,
+    bool IsFeaturedOnLanding = false);
 
-public sealed record ContractorDirectoryFilter(string? District, string? CidaGrade, string? Category);
+public sealed record ContractorDirectoryFilter(string? District, string? CidaGrade, string? Category, bool FeaturedOnly = false);
 
 public sealed record InvitationIssueInput(
     string? ProjectId,

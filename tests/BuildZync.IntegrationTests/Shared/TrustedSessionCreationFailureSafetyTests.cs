@@ -1,4 +1,4 @@
-﻿using System.Security.Cryptography;
+using System.Security.Cryptography;
 using BuildZync.Application.Identity.Sessions;
 using BuildZync.Domain.Modules.Identity;
 using BuildZync.Infrastructure.Identity;
@@ -155,7 +155,7 @@ public sealed class TrustedSessionCreationFailureSafetyTests : IDisposable
         var activeCount = await db.Set<AuthSession>().CountAsync(s => s.UserId == user.Id && s.RevokedAt == null);
         Assert.Equal(0, activeCount);
 
-        // Verify slot was not leaked: user can now successfully create up to their limit (5 for ProjectOwner)
+        // Verify failed token issuance left no active family before new sessions are created.
         var validKeyProvider = new StaticTestKeyProvider(_rsa);
         var validTokenIssuer = new BuildZyncAccessTokenIssuer(Issuer, validKeyProvider, gate);
         var workingService = new EfTrustedSessionCreationService(familyWorkspace, db, validTokenIssuer, gate);
@@ -171,13 +171,13 @@ public sealed class TrustedSessionCreationFailureSafetyTests : IDisposable
             Assert.True(fillResult.Success, $"Session {i + 1} should succeed because failed session did not leak a slot.");
         }
 
-        // The 6th session correctly hits ActiveFamilyLimitReached
-        var limitExceeded = await workingService.CreateSessionAsync(new TrustedSessionCreationCommand(
+        // Standard accounts have no five-family cap; a sixth session also succeeds.
+        var sixthSession = await workingService.CreateSessionAsync(new TrustedSessionCreationCommand(
             UserId: user.Id,
             ClientPlatform: "Flutter",
             Now: now.AddSeconds(10)));
-        Assert.False(limitExceeded.Success);
-        Assert.Equal(SessionCreationRejection.ActiveFamilyLimitReached, limitExceeded.Rejection);
+        Assert.True(sixthSession.Success);
+        Assert.Equal(6, await db.Set<AuthSession>().CountAsync(s => s.UserId == user.Id && s.RevokedAt == null));
     }
 
     [Fact]
@@ -467,5 +467,130 @@ public sealed class TrustedSessionCreationFailureSafetyTests : IDisposable
         Assert.Null(result.RawRefreshToken);
         Assert.Contains(logger.Entries, e => e.Level == LogLevel.Error && e.Message.Contains("Compensating revocation failed") && e.Message.Contains("DbUpdateException"));
         Assert.DoesNotContain(logger.Entries, e => e.Message.Contains("Simulated database write failure", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task CreateSession_ContractorAdmitsAdditionalFamiliesWithoutEviction()
+    {
+        using var db = CreateInMemoryDbContext();
+        var user = SeedUser(db, id: "usr_contractor_optb", category: AccountCategories.ContractorPm);
+        var now = DateTimeOffset.UtcNow;
+
+        for (var i = 0; i < 5; i++)
+        {
+            db.Set<AuthSession>().Add(new AuthSession
+            {
+                Id = $"ses_existing_{i}",
+                UserId = user.Id,
+                FamilyId = $"fam_existing_{i}",
+                RefreshTokenHash = $"hash_{i}",
+                CreatedAt = now.AddHours(-(10 - i)),
+                LastUsedAt = now.AddMinutes(-(50 - i * 10)),
+                ExpiresAt = now.AddDays(6),
+                FamilyExpiresAt = now.AddDays(29),
+                UserTokenVersion = user.TokenVersion
+            });
+        }
+        await db.SaveChangesAsync();
+
+        var gate = new TestHostSessionIssuanceGate(isApproved: true);
+        var issuer = new BuildZyncAccessTokenIssuer(Issuer, new StaticTestKeyProvider(_rsa), gate);
+        var service = new EfTrustedSessionCreationService(new EfSessionFamilyWorkspace(db), db, issuer, gate);
+
+        // Contractor sessions are uncapped and do not evict an existing family.
+        var sixthResult = await service.CreateSessionAsync(new TrustedSessionCreationCommand(
+            UserId: user.Id,
+            ClientPlatform: "AngularContractor",
+            Now: now,
+            ClientLabel: "SixthSession"));
+        Assert.True(sixthResult.Success);
+
+        // A replacement request is harmless when the account is below its effective limit.
+        var replaceResult = await service.CreateSessionAsync(new TrustedSessionCreationCommand(
+            UserId: user.Id,
+            ClientPlatform: "AngularContractor",
+            Now: now,
+            ClientLabel: "ConfirmedEviction",
+            ReplaceOldestSession: true));
+        Assert.True(replaceResult.Success);
+        Assert.NotNull(replaceResult.FamilyId);
+        Assert.NotNull(replaceResult.AccessToken);
+
+        var oldest = await db.Set<AuthSession>().SingleAsync(s => s.FamilyId == "fam_existing_0");
+        Assert.Null(oldest.RevokedAt);
+
+        var activeFamilies = await db.Set<AuthSession>()
+            .Where(s => s.UserId == user.Id && s.RevokedAt == null)
+            .Select(s => s.FamilyId)
+            .Distinct()
+            .ToListAsync();
+        Assert.Equal(7, activeFamilies.Count);
+        Assert.Contains(sixthResult.FamilyId, activeFamilies);
+        Assert.Contains(replaceResult.FamilyId, activeFamilies);
+        Assert.Contains("fam_existing_0", activeFamilies);
+        Assert.Contains("fam_existing_1", activeFamilies);
+    }
+
+    [Fact]
+    public async Task CreateSession_AdminAtLimit_RejectsByDefault_AndEvictsOldestWhenExplicitlyRequested()
+    {
+        using var db = CreateInMemoryDbContext();
+        var admin = SeedUser(db, id: "usr_admin_optb", category: AccountCategories.PlatformAdmin);
+        admin.MfaEnabled = true;
+        await db.SaveChangesAsync();
+
+        var now = DateTimeOffset.UtcNow;
+        for (var i = 0; i < 2; i++)
+        {
+            db.Set<AuthSession>().Add(new AuthSession
+            {
+                Id = $"ses_adm_{i}",
+                UserId = admin.Id,
+                FamilyId = $"fam_adm_{i}",
+                RefreshTokenHash = $"adm_hash_{i}",
+                CreatedAt = now.AddMinutes(-(20 - i * 5)),
+                LastUsedAt = now.AddMinutes(-(10 - i * 5)),
+                ExpiresAt = now.AddMinutes(10),
+                FamilyExpiresAt = now.AddHours(7),
+                MfaVerifiedAt = now.AddMinutes(-20),
+                UserTokenVersion = admin.TokenVersion
+            });
+        }
+        await db.SaveChangesAsync();
+
+        var gate = new TestHostSessionIssuanceGate(isApproved: true);
+        var issuer = new BuildZyncAccessTokenIssuer(Issuer, new StaticTestKeyProvider(_rsa), gate);
+        var service = new EfTrustedSessionCreationService(new EfSessionFamilyWorkspace(db), db, issuer, gate);
+
+        var strictResult = await service.CreateSessionAsync(new TrustedSessionCreationCommand(
+            UserId: admin.Id,
+            ClientPlatform: "AngularAdmin",
+            Now: now,
+            ServerVerifiedMfaAt: now,
+            ClientLabel: "AdminStrict"));
+        Assert.False(strictResult.Success);
+        Assert.Equal(SessionCreationRejection.ActiveFamilyLimitReached, strictResult.Rejection);
+
+        var replaceResult = await service.CreateSessionAsync(new TrustedSessionCreationCommand(
+            UserId: admin.Id,
+            ClientPlatform: "AngularAdmin",
+            Now: now,
+            ServerVerifiedMfaAt: now,
+            ClientLabel: "AdminReplace",
+            ReplaceOldestSession: true));
+        Assert.True(replaceResult.Success);
+        Assert.NotNull(replaceResult.FamilyId);
+
+        var oldest = await db.Set<AuthSession>().SingleAsync(s => s.FamilyId == "fam_adm_0");
+        Assert.NotNull(oldest.RevokedAt);
+
+        var activeFamilies = await db.Set<AuthSession>()
+            .Where(s => s.UserId == admin.Id && s.RevokedAt == null)
+            .Select(s => s.FamilyId)
+            .Distinct()
+            .ToListAsync();
+        Assert.Equal(2, activeFamilies.Count);
+        Assert.Contains(replaceResult.FamilyId, activeFamilies);
+        Assert.Contains("fam_adm_1", activeFamilies);
     }
 }
