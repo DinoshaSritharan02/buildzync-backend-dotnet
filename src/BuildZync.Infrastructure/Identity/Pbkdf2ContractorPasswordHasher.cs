@@ -55,7 +55,8 @@ public sealed class Pbkdf2ContractorPasswordHasher : IContractorPasswordHasher
 public sealed class DevLoggingOtpNotificationSink(
     ILogger<DevLoggingOtpNotificationSink> logger,
     IHostEnvironment environment,
-    IConfiguration? configuration = null) : IOtpNotificationSink
+    IConfiguration? configuration = null,
+    IOtpEmailBackgroundQueue? emailBackgroundQueue = null) : IOtpNotificationSink
 {
     public Task DeliverRegistrationOtpAsync(
         string email,
@@ -252,53 +253,65 @@ public sealed class DevLoggingOtpNotificationSink(
                 host);
         }
 
-        try
+        async Task SendCoreAsync(CancellationToken sendToken, bool rethrowOnFailure)
         {
-            using var message = new MailMessage
+            try
             {
-                From = new MailAddress(fromAddress, fromName),
-                Subject = subject,
-                Body = plainText,
-                IsBodyHtml = false,
-                BodyEncoding = Encoding.UTF8,
-                SubjectEncoding = Encoding.UTF8
-            };
-            message.To.Add(new MailAddress(email, fullName));
-            message.AlternateViews.Add(
-                AlternateView.CreateAlternateViewFromString(plainText, Encoding.UTF8, MediaTypeNames.Text.Plain));
-            message.AlternateViews.Add(
-                AlternateView.CreateAlternateViewFromString(htmlBody, Encoding.UTF8, MediaTypeNames.Text.Html));
+                using var message = new MailMessage
+                {
+                    From = new MailAddress(fromAddress, fromName),
+                    Subject = subject,
+                    Body = plainText,
+                    IsBodyHtml = false,
+                    BodyEncoding = Encoding.UTF8,
+                    SubjectEncoding = Encoding.UTF8
+                };
+                message.To.Add(new MailAddress(email, fullName));
+                message.AlternateViews.Add(
+                    AlternateView.CreateAlternateViewFromString(plainText, Encoding.UTF8, MediaTypeNames.Text.Plain));
+                message.AlternateViews.Add(
+                    AlternateView.CreateAlternateViewFromString(htmlBody, Encoding.UTF8, MediaTypeNames.Text.Html));
 
-            using var smtp = new SmtpClient(host, port)
-            {
-                EnableSsl = enableSsl,
-                DeliveryMethod = SmtpDeliveryMethod.Network,
-                UseDefaultCredentials = false,
-                Timeout = 15_000
-            };
+                using var smtp = new SmtpClient(host, port)
+                {
+                    EnableSsl = enableSsl,
+                    DeliveryMethod = SmtpDeliveryMethod.Network,
+                    UseDefaultCredentials = false,
+                    Timeout = 15_000
+                };
 
-            if (!string.IsNullOrWhiteSpace(username) && !string.IsNullOrWhiteSpace(password))
-            {
-                smtp.Credentials = new NetworkCredential(username, password);
+                if (!string.IsNullOrWhiteSpace(username) && !string.IsNullOrWhiteSpace(password))
+                {
+                    smtp.Credentials = new NetworkCredential(username, password);
+                }
+                else if (!string.IsNullOrWhiteSpace(username) && string.IsNullOrWhiteSpace(password))
+                {
+                    logger.LogWarning(
+                        "BuildZync:Smtp:Username is configured for {Host}, but BuildZync:Smtp:Password is empty.",
+                        host);
+                }
+
+                await smtp.SendMailAsync(message, sendToken).ConfigureAwait(false);
+                logger.LogInformation("SMTP {Kind} message delivered for {Email} via {Host}:{Port}.", kindLabel, email, host, port);
             }
-            else if (!string.IsNullOrWhiteSpace(username) && string.IsNullOrWhiteSpace(password))
+            catch (Exception ex) when (ex is SmtpException or InvalidOperationException or TimeoutException)
             {
-                logger.LogWarning(
-                    "BuildZync:Smtp:Username is configured for {Host}, but BuildZync:Smtp:Password is empty.",
-                    host);
+                logger.LogError(ex, "SMTP delivery failed for {Kind} to {Email} via {Host}:{Port}.", kindLabel, email, host, port);
+                if (rethrowOnFailure && !environment.IsDevelopment())
+                {
+                    throw;
+                }
             }
-
-            await smtp.SendMailAsync(message, cancellationToken);
-            logger.LogInformation("SMTP {Kind} message delivered for {Email} via {Host}:{Port}.", kindLabel, email, host, port);
         }
-        catch (Exception ex) when (ex is SmtpException or InvalidOperationException or TimeoutException)
+
+        if (emailBackgroundQueue is not null &&
+            emailBackgroundQueue.TryEnqueue(ct => SendCoreAsync(ct, rethrowOnFailure: false)))
         {
-            logger.LogError(ex, "SMTP delivery failed for {Kind} to {Email} via {Host}:{Port}.", kindLabel, email, host, port);
-            if (!environment.IsDevelopment())
-            {
-                throw;
-            }
+            logger.LogInformation("Queued SMTP {Kind} message for {Email} via {Host}:{Port}.", kindLabel, email, host, port);
+            return;
         }
+
+        await SendCoreAsync(cancellationToken, rethrowOnFailure: true).ConfigureAwait(false);
     }
 
     private static string? NormalizeSmtpPassword(string host, string? rawPassword)
