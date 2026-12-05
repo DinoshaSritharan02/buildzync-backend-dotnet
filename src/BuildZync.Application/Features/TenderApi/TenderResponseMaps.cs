@@ -42,7 +42,9 @@ public static class TenderResponseMaps
             card.Bio,
             card.ThumbnailUrl,
             card.CoverImageUrl,
-            card.VerifiedScopeLabel)).ToArray());
+            card.VerifiedScopeLabel,
+            card.VerificationState,
+            card.IsFeaturedOnLanding)).ToArray());
 
     public static TenderRoundReceipt Round(TenderRound round, IReadOnlyList<TenderInvitation> invitations) =>
         new(

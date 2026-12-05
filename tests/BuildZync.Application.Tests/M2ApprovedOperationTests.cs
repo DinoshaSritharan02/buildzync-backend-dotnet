@@ -107,6 +107,23 @@ public sealed class M2ApprovedOperationTests
                     ServiceCategories = ["Residential"],
                     ServiceDistricts = ["Colombo"],
                     VerificationState = ContractorVerificationStates.Verified,
+                    FeaturedOnLanding = true,
+                    CreatedAt = Now
+                },
+                new Organisation
+                {
+                    Id = "org_unfeatured",
+                    OwnerPmUserId = "usr_pm_unfeatured",
+                    LegalName = "Unfeatured Firm",
+                    TradingName = "Firm B Unfeatured",
+                    BusinessRegNo = "BR-2",
+                    CidaGrade = "C3",
+                    LocationSummary = "Colombo",
+                    HeadOfficeAddress = "Hidden Office",
+                    ServiceCategories = ["Residential"],
+                    ServiceDistricts = ["Colombo"],
+                    VerificationState = ContractorVerificationStates.Verified,
+                    FeaturedOnLanding = false,
                     CreatedAt = Now
                 }
             ]
@@ -119,6 +136,17 @@ public sealed class M2ApprovedOperationTests
         var directory = Assert.IsType<ContractorDirectoryResponse>(found.Body);
         Assert.Equal(TenderHandlerResult.Ok, found.StatusCode);
         Assert.False(directory.PageApplied);
+        Assert.Equal(2, directory.Items.Count);
+        Assert.All(directory.Items, item => Assert.Equal("Verified", item.VerificationState));
+
+        var featuredFound = await operations.SearchDirectoryAsync(
+            new Dictionary<string, string?> { ["district"] = "Colombo", ["featuredOnly"] = "true" },
+            "trace",
+            CancellationToken.None);
+        var featuredDir = Assert.IsType<ContractorDirectoryResponse>(featuredFound.Body);
+        Assert.Single(featuredDir.Items);
+        Assert.Equal("org_a", featuredDir.Items[0].OrganisationId);
+        Assert.True(featuredDir.Items[0].IsFeaturedOnLanding);
         var json = JsonSerializer.Serialize(directory, Json);
         Assert.Contains("Firm A", json, StringComparison.Ordinal);
         Assert.DoesNotContain("Secret Legal Name", json, StringComparison.Ordinal);

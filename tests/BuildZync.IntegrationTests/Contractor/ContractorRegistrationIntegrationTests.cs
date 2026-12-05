@@ -236,9 +236,13 @@ public sealed class ContractorRegistrationIntegrationTests
         using var shortResp = await client.PostAsJsonAsync("/v1/auth/contractor/register", shortPassword);
         Assert.Equal(HttpStatusCode.BadRequest, shortResp.StatusCode);
 
-        var missingBrn = ValidRegisterRequest() with { BusinessRegNo = "  " };
-        using var brnResp = await client.PostAsJsonAsync("/v1/auth/contractor/register", missingBrn);
-        Assert.Equal(HttpStatusCode.BadRequest, brnResp.StatusCode);
+        var missingLegal = ValidRegisterRequest() with { LegalName = "  " };
+        using var legalResp = await client.PostAsJsonAsync("/v1/auth/contractor/register", missingLegal);
+        Assert.Equal(HttpStatusCode.BadRequest, legalResp.StatusCode);
+
+        var optionalFieldsOmitted = ValidRegisterRequest() with { BusinessRegNo = "  ", HeadOfficeAddress = null };
+        using var optionalResp = await client.PostAsJsonAsync("/v1/auth/contractor/register", optionalFieldsOmitted);
+        Assert.Equal(HttpStatusCode.Created, optionalResp.StatusCode);
     }
 
     [Fact]

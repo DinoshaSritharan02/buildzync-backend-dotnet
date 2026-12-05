@@ -35,7 +35,8 @@ public static class TenderRequestMaps
 
                 if (!string.Equals(key, "district", StringComparison.OrdinalIgnoreCase)
                     && !string.Equals(key, "cidaGrade", StringComparison.OrdinalIgnoreCase)
-                    && !string.Equals(key, "category", StringComparison.OrdinalIgnoreCase))
+                    && !string.Equals(key, "category", StringComparison.OrdinalIgnoreCase)
+                    && !string.Equals(key, "featuredOnly", StringComparison.OrdinalIgnoreCase))
                 {
                     return TenderMapped<ContractorDirectoryFilter>.Reject("search-unsupported");
                 }
@@ -45,11 +46,23 @@ public static class TenderRequestMaps
         string? Value(string name) =>
             query?.FirstOrDefault(pair => string.Equals(pair.Key, name, StringComparison.OrdinalIgnoreCase)).Value;
 
+        var rawFeatured = Value("featuredOnly");
+        bool? featuredOnly = null;
+        if (!string.IsNullOrWhiteSpace(rawFeatured))
+        {
+            if (!bool.TryParse(rawFeatured.Trim(), out var parsedFeatured))
+            {
+                return TenderMapped<ContractorDirectoryFilter>.Reject("invalid-metadata");
+            }
+            featuredOnly = parsedFeatured;
+        }
+
         return Directory(new ContractorDirectoryQuery
         {
             District = Value("district"),
             CidaGrade = Value("cidaGrade"),
-            Category = Value("category")
+            Category = Value("category"),
+            FeaturedOnly = featuredOnly
         });
     }
 
@@ -68,7 +81,11 @@ public static class TenderRequestMaps
         }
 
         return TenderMapped<ContractorDirectoryFilter>.Accept(
-            new ContractorDirectoryFilter(query?.District, query?.CidaGrade, query?.Category));
+            new ContractorDirectoryFilter(
+                query?.District,
+                query?.CidaGrade,
+                query?.Category,
+                query?.FeaturedOnly == true));
     }
 
     public static TenderMapped<InvitationIssueInput> Issue(string projectId, TenderIssueRequest? request)
