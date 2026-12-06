@@ -1323,7 +1323,7 @@ public sealed class ContractorRegistrationService(
         return (true, ContractorRegistrationRejection.None, pmGate.User, org, invitations, staffUsers, projects, assignments, null);
     }
 
-    public async Task<(bool Success, ContractorRegistrationRejection Rejection, StaffInvitation? Invitation, Organisation? Organisation, IReadOnlyList<BuildZync.Domain.Modules.Projects.Project> MatchedProjects, string? ErrorMessage)> CreateStaffInvitationAsync(
+    public async Task<(bool Success, ContractorRegistrationRejection Rejection, StaffInvitation? Invitation, Organisation? Organisation, IReadOnlyList<BuildZync.Domain.Modules.Projects.Project> MatchedProjects, string? ErrorMessage, string? ActivationUrl)> CreateStaffInvitationAsync(
         string pmUserId,
         string rawFullName,
         string rawEmail,
@@ -1337,7 +1337,7 @@ public sealed class ContractorRegistrationService(
         var pmGate = await ResolveActiveContractorPmAsync(pmUserId, cancellationToken);
         if (!pmGate.Success)
         {
-            return (false, pmGate.Rejection, null, null, Array.Empty<BuildZync.Domain.Modules.Projects.Project>(), pmGate.ErrorMessage);
+            return (false, pmGate.Rejection, null, null, Array.Empty<BuildZync.Domain.Modules.Projects.Project>(), pmGate.ErrorMessage, null);
         }
 
         var fullName = (rawFullName ?? string.Empty).Trim();
@@ -1345,12 +1345,12 @@ public sealed class ContractorRegistrationService(
         var normalizedEmail = email.ToLowerInvariant();
         if (fullName.Length < 2)
         {
-            return (false, ContractorRegistrationRejection.InvalidInput, null, null, Array.Empty<BuildZync.Domain.Modules.Projects.Project>(), "Supervisor full name is required.");
+            return (false, ContractorRegistrationRejection.InvalidInput, null, null, Array.Empty<BuildZync.Domain.Modules.Projects.Project>(), "Supervisor full name is required.", null);
         }
 
         if (!IsValidEmail(normalizedEmail))
         {
-            return (false, ContractorRegistrationRejection.InvalidInput, null, null, Array.Empty<BuildZync.Domain.Modules.Projects.Project>(), "A valid work email address is required.");
+            return (false, ContractorRegistrationRejection.InvalidInput, null, null, Array.Empty<BuildZync.Domain.Modules.Projects.Project>(), "A valid work email address is required.", null);
         }
 
         var role = string.Equals(rawRole?.Trim(), "SiteEngineer", StringComparison.OrdinalIgnoreCase)
@@ -1366,7 +1366,8 @@ public sealed class ContractorRegistrationService(
                 null,
                 null,
                 Array.Empty<BuildZync.Domain.Modules.Projects.Project>(),
-                "An account with this work email already exists in BuildZync.");
+                "An account with this work email already exists in BuildZync.",
+                null);
         }
 
         var org = pmGate.Organisation!;
@@ -1379,7 +1380,8 @@ public sealed class ContractorRegistrationService(
                 null,
                 null,
                 Array.Empty<BuildZync.Domain.Modules.Projects.Project>(),
-                "A pending invitation already exists for this work email. Use Resend Invitation if needed.");
+                "A pending invitation already exists for this work email. Use Resend Invitation if needed.",
+                null);
         }
 
         var orgProjects = await workspace.ListOrganisationProjectsAsync(org.Id, cancellationToken);
@@ -1421,10 +1423,10 @@ public sealed class ContractorRegistrationService(
             invitation.ExpiresAt,
             cancellationToken);
 
-        return (true, ContractorRegistrationRejection.None, invitation, org, matchedProjects, null);
+        return (true, ContractorRegistrationRejection.None, invitation, org, matchedProjects, null, activationUrl);
     }
 
-    public async Task<(bool Success, ContractorRegistrationRejection Rejection, StaffInvitation? Invitation, Organisation? Organisation, string? ErrorMessage)> ResendStaffInvitationAsync(
+    public async Task<(bool Success, ContractorRegistrationRejection Rejection, StaffInvitation? Invitation, Organisation? Organisation, string? ErrorMessage, string? ActivationUrl)> ResendStaffInvitationAsync(
         string pmUserId,
         string rawInvitationId,
         string activationBaseUrl,
@@ -1434,26 +1436,26 @@ public sealed class ContractorRegistrationService(
         var pmGate = await ResolveActiveContractorPmAsync(pmUserId, cancellationToken);
         if (!pmGate.Success)
         {
-            return (false, pmGate.Rejection, null, null, pmGate.ErrorMessage);
+            return (false, pmGate.Rejection, null, null, pmGate.ErrorMessage, null);
         }
 
         var invitationId = (rawInvitationId ?? string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(invitationId))
         {
-            return (false, ContractorRegistrationRejection.InvalidInput, null, null, "Invitation identifier is required.");
+            return (false, ContractorRegistrationRejection.InvalidInput, null, null, "Invitation identifier is required.", null);
         }
 
         var org = pmGate.Organisation!;
         var invitation = await workspace.FindStaffInvitationByIdAsync(invitationId, org.Id, cancellationToken);
         if (invitation is null)
         {
-            return (false, ContractorRegistrationRejection.InvalidInput, null, null, "Staff invitation was not found for your organisation.");
+            return (false, ContractorRegistrationRejection.InvalidInput, null, null, "Staff invitation was not found for your organisation.", null);
         }
 
         if (string.Equals(invitation.Status, "Accepted", StringComparison.OrdinalIgnoreCase)
             || string.Equals(invitation.Status, "Revoked", StringComparison.OrdinalIgnoreCase))
         {
-            return (false, ContractorRegistrationRejection.InvalidInput, null, null, $"Invitation is already {invitation.Status} and cannot be resent.");
+            return (false, ContractorRegistrationRejection.InvalidInput, null, null, $"Invitation is already {invitation.Status} and cannot be resent.", null);
         }
 
         var rawToken = GenerateInvitationToken();
@@ -1472,7 +1474,7 @@ public sealed class ContractorRegistrationService(
             invitation.ExpiresAt,
             cancellationToken);
 
-        return (true, ContractorRegistrationRejection.None, invitation, org, null);
+        return (true, ContractorRegistrationRejection.None, invitation, org, null, activationUrl);
     }
 
     public async Task<(bool Success, ContractorRegistrationRejection Rejection, string? ErrorMessage)> RevokeStaffAccessAsync(

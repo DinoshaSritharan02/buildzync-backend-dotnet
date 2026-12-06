@@ -5,6 +5,8 @@ using BuildZync.Application.Identity;
 using BuildZync.Domain.Modules.Administration;
 using BuildZync.Domain.Modules.Commercial;
 using BuildZync.Domain.Modules.Execution;
+using BuildZync.Domain.Modules.Identity;
+using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Domain.Modules.Procurement;
 using BuildZync.Domain.Modules.Workforce;
 using BuildZync.Infrastructure.Persistence;
@@ -165,8 +167,30 @@ public static class ContractorActiveExecutionEndpoints
         string? assigneeId = null;
         if (!string.IsNullOrWhiteSpace(input.AssignedSupervisorId))
         {
-            var userExists = await db.Users.AnyAsync(u => u.Id == input.AssignedSupervisorId && u.OrganisationId == orgId, ct);
-            if (userExists) assigneeId = input.AssignedSupervisorId;
+            var candidateId = input.AssignedSupervisorId.Trim();
+            var userExists = await db.Users.AnyAsync(
+                u => u.Id == candidateId
+                     && (u.OrganisationId == orgId
+                         || db.Set<OrganisationMembership>().Any(m =>
+                             m.OrgId == orgId && m.UserId == u.Id && m.Status == "Active" && m.RevokedAt == null)),
+                ct);
+            if (userExists)
+            {
+                assigneeId = candidateId;
+            }
+            else
+            {
+                // Allow passing a StaffInvitation ID and resolve to its accepted User ID when available
+                var acceptedUserId = await db.Set<StaffInvitation>()
+                    .AsNoTracking()
+                    .Where(inv => inv.Id == candidateId && inv.OrgId == orgId && inv.AcceptedUserId != null)
+                    .Select(inv => inv.AcceptedUserId)
+                    .FirstOrDefaultAsync(ct);
+                if (!string.IsNullOrWhiteSpace(acceptedUserId))
+                {
+                    assigneeId = acceptedUserId;
+                }
+            }
         }
 
         var count = await db.Set<ProjectTask>().CountAsync(t => t.ProjectId == projectId, ct);

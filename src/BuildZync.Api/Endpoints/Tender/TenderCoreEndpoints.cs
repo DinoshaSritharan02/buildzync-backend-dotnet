@@ -700,10 +700,19 @@ public static class TenderCoreEndpoints
                 .ToDictionaryAsync(o => o.Id, cancellationToken);
 
         var submittedQuotes = await db.Set<Quotation>().AsNoTracking()
-            .Where(q => q.ProjectId == projectId && q.Status == QuotationStatuses.Submitted)
+            .Where(q => q.ProjectId == projectId
+                     && q.Status != QuotationStatuses.Draft
+                     && q.Status != "Withdrawn")
             .ToListAsync(cancellationToken);
         var quotes = submittedQuotes
+            .Where(q => !string.IsNullOrWhiteSpace(q.TenderInvitationId))
             .GroupBy(q => q.TenderInvitationId, StringComparer.Ordinal)
+            .ToDictionary(
+                g => g.Key,
+                g => g.OrderByDescending(q => q.VersionNo).First(),
+                StringComparer.Ordinal);
+        var quotesByOrg = submittedQuotes
+            .GroupBy(q => q.OrgId, StringComparer.Ordinal)
             .ToDictionary(
                 g => g.Key,
                 g => g.OrderByDescending(q => q.VersionNo).First(),
@@ -721,7 +730,10 @@ public static class TenderCoreEndpoints
         var enrichedInvitations = outcome.Invitations.Select(inv =>
         {
             orgs.TryGetValue(inv.OrgId, out var org);
-            quotes.TryGetValue(inv.Id, out var quote);
+            if (!quotes.TryGetValue(inv.Id, out var quote))
+            {
+                quotesByOrg.TryGetValue(inv.OrgId, out quote);
+            }
             var effectiveQuotationId = quote?.Id ?? inv.SubmittedQuotationId;
             var effectiveStatus = inv.Status switch
             {
