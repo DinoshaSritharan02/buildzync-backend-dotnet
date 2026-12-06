@@ -65,10 +65,15 @@ public sealed class CompanyVaultService(
         }
 
         var queried = await QueryOwnedAsync(resolved.OrgId!, input, resolved.Quota, cancellationToken);
+        var chunkSnippets = queried.Citations is { Count: > 0 }
+            ? string.Join("\n", queried.Citations.Take(6).Select(c => $"- [{c.ChunkId}] {c.Excerpt}"))
+            : "No matching vault chunks retrieved.";
+        var promptContext = $"Question: {input.Question}\nRetrieved organisation vault evidence:\n{chunkSnippets}";
         return await FinishAsync(
             queried,
             queried.Disposition,
             "ai-07-vault-query",
+            promptContext,
             resolved.Quota,
             cancellationToken,
             queried.WithDisposition,
@@ -139,10 +144,15 @@ public sealed class CompanyVaultService(
         }
 
         var drafted = BoqDraftRules.Draft(resolved.OrgId!, project, invitations[0], evidence, input, resolved.Quota);
+        var evidenceSnippets = evidence?.Citations is { Count: > 0 }
+            ? string.Join("\n", evidence.Citations.Take(6).Select(c => $"- [{c.ChunkId}] {c.Excerpt}"))
+            : "No vault rate excerpts matched.";
+        var promptContext = $"Project: {project?.ProjectType} in {project?.District}; HandoverMonths={project?.RequestedHandoverMonths}; Notes={input.Assumptions}\nVault evidence:\n{evidenceSnippets}";
         return await FinishAsync(
             drafted,
             drafted.Disposition,
             "ai-08-boq-draft",
+            promptContext,
             resolved.Quota,
             cancellationToken,
             drafted.WithDisposition,
@@ -215,6 +225,7 @@ public sealed class CompanyVaultService(
         T outcome,
         AdvisoryDisposition? disposition,
         string featureCode,
+        string? promptContext,
         AiQuotaDecision quota,
         CancellationToken cancellationToken,
         Func<AdvisoryDisposition, T> apply,
@@ -229,7 +240,7 @@ public sealed class CompanyVaultService(
         AdvisoryProviderResult result;
         try
         {
-            result = await provider.CompleteAsync(featureCode, cancellationToken);
+            result = await provider.CompleteAsync(featureCode, promptContext, cancellationToken);
         }
         catch (OperationCanceledException)
         {
@@ -255,9 +266,9 @@ public sealed class CompanyVaultService(
             return fail(VaultFailures.ProviderFailed, "The advisory provider could not be used.");
         }
 
-        if (result.Status == AdvisoryProviderStatus.Completed && AdvisoryNarrative.TryRead(result.StructuredJson, out _))
+        if (result.Status == AdvisoryProviderStatus.Completed && AdvisoryNarrative.TryRead(result.StructuredJson, out var narrative))
         {
-            return apply(disposition.WithProvider("completed", null));
+            return apply(disposition.WithProvider("completed", narrative));
         }
 
         return fail(VaultFailures.MalformedOutput, "The advisory provider could not be used.");

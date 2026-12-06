@@ -19,6 +19,9 @@ public interface IOwnerDraftStore
     Task<bool> InsertIfAbsentAsync(Project project, CancellationToken cancellationToken);
 
     Task UpdateAsync(Project project, long originalRowVersion, CancellationToken cancellationToken);
+
+    Task<bool> IsLockedByActiveTenderOrAgreementAsync(string projectId, CancellationToken cancellationToken) =>
+        Task.FromResult(false);
 }
 
 public sealed class OwnerDraftConcurrencyConflictException : Exception
@@ -117,6 +120,13 @@ public sealed class OwnerDraftApplicationService(IOwnerDraftStore store, IDraftI
         if (project is null)
         {
             return DraftOutcome.Fail(DraftFailures.NotFound, "The draft is not available.");
+        }
+
+        if (await store.IsLockedByActiveTenderOrAgreementAsync(projectId, cancellationToken))
+        {
+            return DraftOutcome.Fail(
+                DraftFailures.NotDraft,
+                "Project details are locked while an active tender round or agreement is in progress.");
         }
 
         var edited = OwnerDraftRules.Edit(ToActor(actor), project, input, expectedRowVersion, now);

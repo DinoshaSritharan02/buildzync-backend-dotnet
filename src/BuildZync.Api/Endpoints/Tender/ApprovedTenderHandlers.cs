@@ -85,7 +85,25 @@ public static class ApprovedTenderHandlers
             query[pair.Key] = pair.Value.ToString();
         }
 
-        return ToResult(await operations.SearchDirectoryAsync(query, http.TraceIdentifier, cancellationToken));
+        var result = await operations.SearchDirectoryAsync(query, http.TraceIdentifier, cancellationToken);
+        if (result.StatusCode == TenderHandlerResult.Ok && result.Body is ContractorDirectoryResponse directory)
+        {
+            var lightweightCards = directory.Items
+                .Select(card => card with
+                {
+                    ThumbnailUrl = TenderCoreEndpoints.ExternalizeOversizedContractorImage(
+                        http.Request, card.OrganisationId, "thumbnail", card.ThumbnailUrl),
+                    CoverImageUrl = TenderCoreEndpoints.ExternalizeOversizedContractorImage(
+                        http.Request, card.OrganisationId, "cover", card.CoverImageUrl)
+                })
+                .ToArray();
+            result = TenderHandlerResult.Success(
+                TenderHandlerResult.Ok,
+                directory with { Items = lightweightCards },
+                result.ETag);
+        }
+
+        return ToResult(result);
     }
 
     public static async Task<IResult> CompareBids(

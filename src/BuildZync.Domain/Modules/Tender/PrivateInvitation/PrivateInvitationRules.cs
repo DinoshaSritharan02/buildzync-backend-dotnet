@@ -134,7 +134,8 @@ public static class PrivateInvitationRules
 
             if (existingInvitations.Any(invitation =>
                     string.Equals(invitation.ProjectId, project.Id, StringComparison.Ordinal)
-                    && string.Equals(invitation.OrgId, orgId, StringComparison.Ordinal)))
+                    && string.Equals(invitation.OrgId, orgId, StringComparison.Ordinal)
+                    && invitation.Status is not ("Cancelled" or "Declined" or "Expired")))
             {
                 return PrivateInvitationOutcome.Fail(
                     InvitationFailures.DuplicateFirm,
@@ -148,6 +149,16 @@ public static class PrivateInvitationRules
             return PrivateInvitationOutcome.Fail(InvitationFailures.InvalidMetadata, "The project title cannot be used as a tender title.");
         }
 
+        var submissionDeadlineAt = input.SubmissionWindowDays is int swDays
+            ? now.AddDays(swDays)
+            : new DateTimeOffset(deadline.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero);
+        var storedDeadline = input.SubmissionWindowDays.HasValue
+            ? DateOnly.FromDateTime(submissionDeadlineAt.UtcDateTime)
+            : deadline;
+        DateTimeOffset? responseDueAt = input.AwardWindowDays is int awDays
+            ? now.AddDays(awDays)
+            : null;
+
         var round = new TenderRound
         {
             Id = ids.NewRoundId(),
@@ -155,8 +166,8 @@ public static class PrivateInvitationRules
             OwnerUserId = actor.UserId!,
             Kind = input.Kind,
             Status = RoundStatuses.Open,
-            SubmissionDeadlineAt = new DateTimeOffset(deadline.ToDateTime(TimeOnly.MinValue), TimeSpan.Zero),
-            TargetBudgetDisclosed = false,
+            SubmissionDeadlineAt = submissionDeadlineAt,
+            TargetBudgetDisclosed = input.DiscloseBudget,
             ScopeVersion = 1,
             CreatedAt = now
         };
@@ -169,14 +180,14 @@ public static class PrivateInvitationRules
             TenderTitle = title,
             TenderRefNo = ids.NewTenderRef(),
             Status = InvitationStatuses.Invited,
-            SubmissionDeadline = deadline,
+            SubmissionDeadline = storedDeadline,
             SubmittedQuotationId = null,
             DeclinedReason = null,
             CreatedAt = now,
             UpdatedAt = now,
             TenderRoundId = round.Id,
             AcceptedAt = null,
-            ResponseDueAt = null
+            ResponseDueAt = responseDueAt
         }).ToArray();
         return PrivateInvitationOutcome.Issued(round, invitations);
     }
@@ -280,6 +291,14 @@ public static class PrivateInvitationRules
                 "The invitation has already been answered.");
         }
 
+        if (invitation.SubmissionDeadline != default
+            && DateOnly.FromDateTime(now.UtcDateTime) > invitation.SubmissionDeadline)
+        {
+            return PrivateInvitationOutcome.Fail(
+                InvitationFailures.InvalidTransition,
+                "The tender response deadline has expired.");
+        }
+
         var next = Copy(invitation);
         if (string.Equals(input.Decision, InvitationDecisions.Accept, StringComparison.Ordinal))
         {
@@ -289,8 +308,9 @@ public static class PrivateInvitationRules
         }
         else if (string.Equals(input.Decision, InvitationDecisions.Decline, StringComparison.Ordinal))
         {
+            var reasonCode = input.ReasonCode?.Trim();
             var explanation = input.Explanation?.Trim();
-            if (string.IsNullOrEmpty(explanation))
+            if (string.IsNullOrEmpty(explanation) && string.IsNullOrEmpty(reasonCode))
             {
                 return PrivateInvitationOutcome.Fail(
                     InvitationFailures.InvalidMetadata,
@@ -299,7 +319,11 @@ public static class PrivateInvitationRules
 
             next.Status = "Declined";
             next.AcceptedAt = null;
-            next.DeclinedReason = explanation;
+            next.DeclinedReason = !string.IsNullOrEmpty(reasonCode) && !string.IsNullOrEmpty(explanation)
+                ? $"[{reasonCode}] {explanation}"
+                : !string.IsNullOrEmpty(explanation)
+                    ? explanation
+                    : reasonCode;
         }
         else
         {

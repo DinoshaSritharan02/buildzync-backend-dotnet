@@ -66,7 +66,10 @@ public sealed record DraftCreateInput(
     string? Location,
     string? ProjectType,
     string? ClientSuppliedProjectId,
-    string? ClientSuppliedOwnerUserId);
+    string? ClientSuppliedOwnerUserId,
+    long? BaselineBudgetMinorUnits = null,
+    int? RequestedHandoverMonths = null,
+    DateOnly? OwnerRequiredStartDate = null);
 
 public sealed record DraftEditInput(
     string? Title,
@@ -74,10 +77,19 @@ public sealed record DraftEditInput(
     string? Location,
     string? ProjectType,
     string? ClientSuppliedProjectId,
-    string? ClientSuppliedOwnerUserId)
+    string? ClientSuppliedOwnerUserId,
+    long? BaselineBudgetMinorUnits = null,
+    int? RequestedHandoverMonths = null,
+    DateOnly? OwnerRequiredStartDate = null)
 {
     public bool HasMetadata =>
-        Title is not null || District is not null || Location is not null || ProjectType is not null;
+        Title is not null
+        || District is not null
+        || Location is not null
+        || ProjectType is not null
+        || BaselineBudgetMinorUnits is not null
+        || RequestedHandoverMonths is not null
+        || OwnerRequiredStartDate is not null;
 }
 
 public interface IDraftIdGenerator

@@ -653,6 +653,9 @@ public static class ContractorCompanyEndpoints
     private static async Task<IResult> UploadCompanyAiVaultDoc(
         HttpContext http,
         BuildZyncDbContext db,
+        BuildZync.Application.Features.CompanyVault.IVaultDocumentChunker chunker,
+        BuildZync.Application.Features.CompanyVault.IVaultEmbeddingProvider embeddingProvider,
+        BuildZync.Infrastructure.Persistence.CompanyVault.EfVaultChunkStore chunkStore,
         CancellationToken cancellationToken)
     {
         var (actor, org, user, error) = await ResolveContractorOrganisationAsync(http, db, cancellationToken);
@@ -764,7 +767,7 @@ public static class ContractorCompanyEndpoints
             MimeType = mime,
             DocType = mappedDocType,
             Status = VaultDocumentStates.Indexed,
-            ChunkCount = 4,
+            ChunkCount = 0,
             UploadedByUserId = user.Id,
             FileAssetId = assetId,
             CreatedAt = now
@@ -772,6 +775,25 @@ public static class ContractorCompanyEndpoints
 
         db.Set<CompanyAiKnowledgeDoc>().Add(doc);
         await db.SaveChangesAsync(cancellationToken);
+
+        var indexableText = !string.IsNullOrWhiteSpace(req.CustomNotes)
+            ? $"{title}\nCategory: {mappedDocType}\n{req.CustomNotes.Trim()}"
+            : $"{title} ({mappedDocType})";
+        var docVersion = BuildZync.Domain.Modules.Advisory.CompanyVaultRules.VersionOf(doc);
+        var chunkCount = await chunkStore.IndexDocumentTextAsync(
+            org.Id,
+            vault.Id,
+            doc.Id,
+            docVersion,
+            indexableText,
+            chunker,
+            embeddingProvider,
+            cancellationToken);
+        if (chunkCount != doc.ChunkCount)
+        {
+            doc.ChunkCount = chunkCount;
+            await db.SaveChangesAsync(cancellationToken);
+        }
 
         return Results.Created($"/v1/contractor/company/ai-vault/documents/{doc.Id}", MapVaultDocDto(doc));
     }

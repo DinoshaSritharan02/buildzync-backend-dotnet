@@ -59,6 +59,17 @@ public static class OwnerDraftRules
             return metadataFailure!;
         }
 
+        if (input.BaselineBudgetMinorUnits is < 0)
+        {
+            return DraftOutcome.Fail(DraftFailures.InvalidMetadata, "Baseline budget cannot be negative.");
+        }
+
+        if (input.RequestedHandoverMonths is < 1 or > 120)
+        {
+            return DraftOutcome.Fail(DraftFailures.InvalidMetadata, "Requested handover duration must be between 1 and 120 months.");
+        }
+
+        var handoverMonths = input.RequestedHandoverMonths ?? PhysicalDurationDefault;
         var project = new Project
         {
             Id = ids.NewProjectId(),
@@ -71,9 +82,9 @@ public static class OwnerDraftRules
             District = metadata.District,
             StartDate = null,
             ExpectedCompletionDate = null,
-            RequestedHandoverMonths = PhysicalDurationDefault,
+            RequestedHandoverMonths = handoverMonths,
             CurrentPhase = StoredDraftStatus,
-            BaselineBudgetMinorUnits = null,
+            BaselineBudgetMinorUnits = input.BaselineBudgetMinorUnits,
             ApprovedContractMinorUnits = 0,
             TotalPaidMinorUnits = 0,
             Status = StoredDraftStatus,
@@ -83,7 +94,7 @@ public static class OwnerDraftRules
             UpdatedAt = now,
             OriginType = StoredOrigin,
             PrivateOwnerLinkStatus = null,
-            OwnerRequiredStartDate = null,
+            OwnerRequiredStartDate = input.OwnerRequiredStartDate,
             RowVersion = RecordVersion.Initial
         };
 
@@ -130,6 +141,16 @@ public static class OwnerDraftRules
                 "The stored row version has changed. The edit was not applied.");
         }
 
+        if (input.BaselineBudgetMinorUnits is < 0)
+        {
+            return DraftOutcome.Fail(DraftFailures.InvalidMetadata, "Baseline budget cannot be negative.");
+        }
+
+        if (input.RequestedHandoverMonths is < 1 or > 120)
+        {
+            return DraftOutcome.Fail(DraftFailures.InvalidMetadata, "Requested handover duration must be between 1 and 120 months.");
+        }
+
         var title = input.Title ?? project.Title;
         var district = input.District ?? project.District;
         var location = input.Location ?? project.Location;
@@ -144,6 +165,9 @@ public static class OwnerDraftRules
         updated.District = metadata.District;
         updated.Location = metadata.Location;
         updated.ProjectType = metadata.ProjectType;
+        updated.BaselineBudgetMinorUnits = input.BaselineBudgetMinorUnits ?? project.BaselineBudgetMinorUnits;
+        updated.RequestedHandoverMonths = input.RequestedHandoverMonths ?? project.RequestedHandoverMonths;
+        updated.OwnerRequiredStartDate = input.OwnerRequiredStartDate ?? project.OwnerRequiredStartDate;
         updated.UpdatedAt = now;
         updated.RowVersion = RecordVersion.RequireNext(project.RowVersion);
         ProjectIdentity.RequireUnchanged(project.Id, updated.Id);

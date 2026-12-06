@@ -20,10 +20,12 @@ public static class TenderResponseMaps
             project.Location,
             project.ProjectType,
             project.Status,
-            RequestedHandoverMonths: null,
-            BaselineBudgetMinorUnits: Money(project.BaselineBudgetMinorUnits),
+            project.RequestedHandoverMonths,
+            Money(project.BaselineBudgetMinorUnits),
             project.RowVersion.ToString(CultureInfo.InvariantCulture),
-            TenderPreconditions.StrongETag(project.RowVersion));
+            TenderPreconditions.StrongETag(project.RowVersion),
+            project.OwnerRequiredStartDate?.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+            project.DraftReadinessPct);
     }
 
     public static ContractorDirectoryResponse Directory(IReadOnlyList<ContractorPublicCard> cards) =>
@@ -46,17 +48,54 @@ public static class TenderResponseMaps
             card.VerificationState,
             card.IsFeaturedOnLanding)).ToArray());
 
-    public static TenderRoundReceipt Round(TenderRound round, IReadOnlyList<TenderInvitation> invitations) =>
-        new(
+    public static (DateTimeOffset ExpiresAt, DateTimeOffset AwardClosesAt, int SubmissionWindowDays, int AwardWindowDays) ResolveTimingWindows(
+        TenderInvitation invitation,
+        TenderRound? round)
+    {
+        var hasExactDeadline = round?.SubmissionDeadlineAt is { } sda
+            && sda > invitation.CreatedAt
+            && (sda.TimeOfDay != TimeSpan.Zero || invitation.CreatedAt.UtcDateTime.TimeOfDay == TimeSpan.Zero);
+        var expiresAt = hasExactDeadline
+            ? round!.SubmissionDeadlineAt!.Value
+            : new DateTimeOffset(invitation.SubmissionDeadline.ToDateTime(new TimeOnly(23, 59, 59)), TimeSpan.Zero);
+        var submissionWindowDays = Math.Max(1, (int)Math.Round((expiresAt - invitation.CreatedAt).TotalDays));
+        var awardWindowDays = invitation.ResponseDueAt is { } explicitDue && explicitDue > invitation.CreatedAt
+            ? Math.Max(1, (int)Math.Round((explicitDue - invitation.CreatedAt).TotalDays))
+            : Math.Max(submissionWindowDays, 10);
+        var awardClosesAt = invitation.ResponseDueAt is { } rda && rda > invitation.CreatedAt
+            ? rda
+            : invitation.CreatedAt.AddDays(awardWindowDays);
+        if (awardClosesAt < expiresAt)
+        {
+            awardClosesAt = expiresAt;
+        }
+        return (expiresAt, awardClosesAt, submissionWindowDays, awardWindowDays);
+    }
+
+    public static TenderRoundReceipt Round(TenderRound round, IReadOnlyList<TenderInvitation> invitations)
+    {
+        var firstInv = invitations.FirstOrDefault();
+        var timing = firstInv is not null ? ResolveTimingWindows(firstInv, round) : default;
+        return new(
             round.Id,
             round.ProjectId,
             round.Kind,
             round.Status,
             round.TargetBudgetDisclosed,
-            invitations.Select(Invitation).ToArray());
+            invitations.Select(inv => Invitation(inv, round)).ToArray(),
+            firstInv is not null ? timing.SubmissionWindowDays : null,
+            firstInv is not null ? timing.AwardWindowDays : null,
+            firstInv is not null ? timing.ExpiresAt.ToString("O") : round.SubmissionDeadlineAt?.ToString("O"),
+            firstInv is not null ? timing.AwardClosesAt.ToString("O") : null);
+    }
 
     public static TenderInvitationItem Invitation(TenderInvitation invitation) =>
-        new(
+        Invitation(invitation, round: null);
+
+    public static TenderInvitationItem Invitation(TenderInvitation invitation, TenderRound? round)
+    {
+        var timing = ResolveTimingWindows(invitation, round);
+        return new(
             invitation.Id,
             invitation.TenderRoundId,
             invitation.ProjectId,
@@ -64,7 +103,12 @@ public static class TenderResponseMaps
             invitation.Status,
             invitation.SubmissionDeadline.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
             invitation.SubmittedQuotationId,
-            invitation.DeclinedReason);
+            invitation.DeclinedReason,
+            timing.ExpiresAt.ToString("O"),
+            timing.AwardClosesAt.ToString("O"),
+            timing.SubmissionWindowDays,
+            timing.AwardWindowDays);
+    }
 
     public static QuotationDetail Quotation(Quotation quotation, IReadOnlyList<QuotationLineItem> lines) =>
         new(

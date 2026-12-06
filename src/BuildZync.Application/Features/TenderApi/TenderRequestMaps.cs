@@ -9,17 +9,17 @@ namespace BuildZync.Application.Features.TenderApi;
 
 public static class TenderRequestMaps
 {
-    public const bool RejectPastSubmissionDeadline = false;
+    public const bool RejectPastSubmissionDeadline = true;
 
-    public const bool QuotationRequiresAcceptedInvitation = false;
+    public const bool QuotationRequiresAcceptedInvitation = true;
 
     public static TenderMapped<DraftCreateInput> CreateDraft(OwnerProjectWriteRequest? request) =>
-        Draft(request, static (title, district, location, projectType, projectId, ownerId) =>
-            new DraftCreateInput(title, district, location, projectType, projectId, ownerId));
+        Draft(request, static (title, district, location, projectType, projectId, ownerId, budget, months, startDate) =>
+            new DraftCreateInput(title, district, location, projectType, projectId, ownerId, budget, months, startDate));
 
     public static TenderMapped<DraftEditInput> EditDraft(OwnerProjectWriteRequest? request) =>
-        Draft(request, static (title, district, location, projectType, projectId, ownerId) =>
-            new DraftEditInput(title, district, location, projectType, projectId, ownerId));
+        Draft(request, static (title, district, location, projectType, projectId, ownerId, budget, months, startDate) =>
+            new DraftEditInput(title, district, location, projectType, projectId, ownerId, budget, months, startDate));
 
     public static TenderMapped<ContractorDirectoryFilter> DirectoryQuery(IReadOnlyDictionary<string, string?>? query)
     {
@@ -110,17 +110,40 @@ public static class TenderRequestMaps
             return TenderMapped<InvitationIssueInput>.Reject("idempotency-unsupported");
         }
 
-        if (request.DiscloseBudget == true)
-        {
-            return TenderMapped<InvitationIssueInput>.Reject("budget-unsupported");
-        }
-
         if (request.Mode is not (InvitationKinds.DirectQuotation or InvitationKinds.Competitive))
         {
             return TenderMapped<InvitationIssueInput>.Reject("invalid-metadata");
         }
 
-        if (!TryDate(request.SubmissionDeadline, out var deadline))
+        if (request.SubmissionWindowDays is int swDays && swDays is < 1 or > 90)
+        {
+            return TenderMapped<InvitationIssueInput>.Reject("invalid-metadata");
+        }
+
+        if (request.AwardWindowDays is int awDays && awDays is < 1 or > 180)
+        {
+            return TenderMapped<InvitationIssueInput>.Reject("invalid-metadata");
+        }
+
+        DateOnly? deadline = null;
+        if (!string.IsNullOrWhiteSpace(request.SubmissionDeadline))
+        {
+            if (!TryDate(request.SubmissionDeadline, out deadline) || deadline is null)
+            {
+                return TenderMapped<InvitationIssueInput>.Reject("invalid-metadata");
+            }
+        }
+        else if (request.SubmissionWindowDays is int windowDays)
+        {
+            deadline = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(windowDays));
+        }
+
+        if (deadline is null)
+        {
+            return TenderMapped<InvitationIssueInput>.Reject("invalid-metadata");
+        }
+
+        if (RejectPastSubmissionDeadline && deadline.Value < DateOnly.FromDateTime(DateTime.UtcNow))
         {
             return TenderMapped<InvitationIssueInput>.Reject("invalid-metadata");
         }
@@ -131,16 +154,14 @@ public static class TenderRequestMaps
             request.ContractorOrgIds,
             deadline,
             null,
-            null));
+            null,
+            request.DiscloseBudget == true,
+            request.SubmissionWindowDays,
+            request.AwardWindowDays));
     }
 
     public static TenderMapped<InvitationResponseInput> Decline(string invitationId, TenderDeclineRequest? request)
     {
-        if (!string.IsNullOrWhiteSpace(request?.ReasonCode))
-        {
-            return TenderMapped<InvitationResponseInput>.Reject("reason-code-unsupported");
-        }
-
         if (!string.IsNullOrWhiteSpace(request?.OrganisationId))
         {
             return TenderMapped<InvitationResponseInput>.Reject("client-organisation-rejected");
@@ -150,7 +171,8 @@ public static class TenderRequestMaps
             invitationId,
             InvitationDecisions.Decline,
             request?.Explanation,
-            null));
+            null,
+            request?.ReasonCode));
     }
 
     public static TenderMapped<InvitationResponseInput> Accept(string invitationId, TenderAcceptRequest? request)
@@ -230,7 +252,7 @@ public static class TenderRequestMaps
 
     private static TenderMapped<T> Draft<T>(
         OwnerProjectWriteRequest? request,
-        Func<string?, string?, string?, string?, string?, string?, T> create)
+        Func<string?, string?, string?, string?, string?, string?, long?, int?, DateOnly?, T> create)
     {
         if (request is null
             || string.IsNullOrWhiteSpace(request.Title)
@@ -239,12 +261,6 @@ public static class TenderRequestMaps
             || string.IsNullOrWhiteSpace(request.ProjectType))
         {
             return TenderMapped<T>.Reject("invalid-metadata");
-        }
-
-        var unpersisted = UnpersistedDraftFields(request);
-        if (unpersisted.Count > 0)
-        {
-            return TenderMapped<T>.Reject("field-not-persisted", string.Join(",", unpersisted));
         }
 
         if (!string.IsNullOrWhiteSpace(request.ProjectId))
@@ -257,27 +273,41 @@ public static class TenderRequestMaps
             return TenderMapped<T>.Reject("client-owner-rejected");
         }
 
+        long? parsedBudget = null;
+        if (!string.IsNullOrWhiteSpace(request.BudgetMinorUnits))
+        {
+            if (!long.TryParse(request.BudgetMinorUnits.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var budgetVal)
+                || budgetVal < 0)
+            {
+                return TenderMapped<T>.Reject("invalid-metadata", "budgetMinorUnits must be a non-negative integer.");
+            }
+            parsedBudget = budgetVal;
+        }
+
+        if (request.RequestedHandoverMonths is < 1 or > 120)
+        {
+            return TenderMapped<T>.Reject("invalid-metadata", "requestedHandoverMonths must be between 1 and 120.");
+        }
+
+        DateOnly? parsedStartDate = null;
+        if (!string.IsNullOrWhiteSpace(request.TargetStartDate) && !TryDate(request.TargetStartDate, out parsedStartDate))
+        {
+            return TenderMapped<T>.Reject("invalid-metadata", "targetStartDate must be yyyy-MM-dd.");
+        }
+
         return TenderMapped<T>.Accept(create(
             request.Title.Trim(),
             request.District.Trim(),
             request.Location.Trim(),
             request.ProjectType.Trim(),
             null,
-            null));
+            null,
+            parsedBudget,
+            request.RequestedHandoverMonths,
+            parsedStartDate));
     }
 
-    public static IReadOnlyList<string> UnpersistedDraftFields(OwnerProjectWriteRequest request)
-    {
-        var names = new List<string>();
-        if (!string.IsNullOrWhiteSpace(request.BudgetMinorUnits)) names.Add("budgetMinorUnits");
-        if (request.RequestedHandoverMonths is not null) names.Add("requestedHandoverMonths");
-        if (!string.IsNullOrWhiteSpace(request.ScopeDescription)) names.Add("scopeDescription");
-        if (request.EstimatedAreaSqFt is not null) names.Add("estimatedAreaSqFt");
-        if (!string.IsNullOrWhiteSpace(request.FinishTier)) names.Add("finishTier");
-        if (!string.IsNullOrWhiteSpace(request.CoverPhotoAsset)) names.Add("coverPhotoAsset");
-        if (request.Attachments is { Count: > 0 }) names.Add("attachments");
-        return names;
-    }
+    public static IReadOnlyList<string> UnpersistedDraftFields(OwnerProjectWriteRequest request) => [];
 
     private static bool TryDate(string? wire, out DateOnly? date)
     {

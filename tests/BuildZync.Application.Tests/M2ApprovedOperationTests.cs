@@ -22,7 +22,7 @@ public sealed class M2ApprovedOperationTests
     private static readonly DateTimeOffset Now = DateTimeOffset.Parse("2026-11-26T08:00:00Z");
 
     [Fact]
-    public async Task Create_returns_201_and_rejects_fields_the_limited_draft_does_not_store()
+    public async Task Create_returns_201_and_persists_budget_months_and_start_date()
     {
         var operations = Operations();
         var owner = Owner("usr_owner");
@@ -30,11 +30,11 @@ public sealed class M2ApprovedOperationTests
         var detail = Assert.IsType<OwnerProjectDetail>(created.Body);
         Assert.Equal(TenderHandlerResult.Created, created.StatusCode);
         Assert.Equal(detail.ETag, created.ETag);
-        Assert.Null(detail.RequestedHandoverMonths);
+        Assert.Equal(OwnerDraftRules.PhysicalDurationDefault, detail.RequestedHandoverMonths);
         Assert.Null(detail.BaselineBudgetMinorUnits);
         Assert.StartsWith("prj_", detail.ProjectId, StringComparison.Ordinal);
 
-        var rejected = await operations.CreateProjectAsync(owner, new OwnerProjectWriteRequest
+        var rich = await operations.CreateProjectAsync(owner, new OwnerProjectWriteRequest
         {
             Title = "House",
             District = "Colombo",
@@ -44,16 +44,28 @@ public sealed class M2ApprovedOperationTests
             EstimatedAreaSqFt = 2500,
             FinishTier = "Semi-Luxury",
             BudgetMinorUnits = "1850000000",
-            RequestedHandoverMonths = 12,
+            RequestedHandoverMonths = 18,
+            TargetStartDate = "2027-02-01",
             CoverPhotoAsset = "assets/hero.png",
             Attachments = ["plan.pdf"]
         }, "trace-fields", CancellationToken.None);
-        var problem = Assert.IsType<ApiProblem>(rejected.Body);
+        var richDetail = Assert.IsType<OwnerProjectDetail>(rich.Body);
+        Assert.Equal(TenderHandlerResult.Created, rich.StatusCode);
+        Assert.Equal("1850000000", richDetail.BaselineBudgetMinorUnits);
+        Assert.Equal(18, richDetail.RequestedHandoverMonths);
+        Assert.Equal("2027-02-01", richDetail.OwnerRequiredStartDate);
+
+        var invalidBudget = await operations.CreateProjectAsync(owner, new OwnerProjectWriteRequest
+        {
+            Title = "House",
+            District = "Colombo",
+            Location = "Borella",
+            ProjectType = "Residential",
+            BudgetMinorUnits = "-5"
+        }, "trace-bad-budget", CancellationToken.None);
+        var problem = Assert.IsType<ApiProblem>(invalidBudget.Body);
         Assert.Equal(400, problem.Status);
-        Assert.Equal("field-not-persisted", problem.Code);
-        Assert.Contains("scopeDescription", problem.Detail, StringComparison.Ordinal);
-        Assert.Contains("budgetMinorUnits", problem.Detail, StringComparison.Ordinal);
-        Assert.Contains("attachments", problem.Detail, StringComparison.Ordinal);
+        Assert.Equal("invalid-metadata", problem.Code);
         Assert.DoesNotContain("errorCode", JsonSerializer.Serialize(problem, Json), StringComparison.Ordinal);
     }
 
@@ -228,14 +240,17 @@ public sealed class M2ApprovedOperationTests
         Assert.Equal("tin_1", declinedItem.InvitationId);
         Assert.Equal("Capacity is full", declinedItem.Explanation);
 
+        invitations.Invitation.Status = InvitationStatuses.Invited;
+        invitations.Invitation.AcceptedAt = null;
         var coded = await operations.DeclineInvitationAsync(
             member,
             "tin_1",
             new TenderDeclineRequest { Explanation = "Capacity is full", ReasonCode = "BUSY" },
             "trace",
             CancellationToken.None);
-        Assert.Equal(400, coded.StatusCode);
-        Assert.Equal("reason-code-unsupported", Assert.IsType<ApiProblem>(coded.Body).Code);
+        Assert.Equal(TenderHandlerResult.Ok, coded.StatusCode);
+        var codedItem = Assert.IsType<TenderInvitationItem>(coded.Body);
+        Assert.Contains("BUSY", codedItem.Explanation, StringComparison.Ordinal);
     }
 
     private static ApprovedTenderOperations Operations(

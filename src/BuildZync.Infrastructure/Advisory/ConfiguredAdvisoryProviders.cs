@@ -38,7 +38,13 @@ public sealed class ConfiguredHttpAdvisoryModelProvider(
             ? "gemini-openai-compatible"
             : "configured-http");
 
-    public async Task<AdvisoryProviderResult> CompleteAsync(string featureCode, CancellationToken cancellationToken)
+    public Task<AdvisoryProviderResult> CompleteAsync(string featureCode, CancellationToken cancellationToken) =>
+        CompleteAsync(featureCode, promptContext: null, cancellationToken);
+
+    public async Task<AdvisoryProviderResult> CompleteAsync(
+        string featureCode,
+        string? promptContext,
+        CancellationToken cancellationToken)
     {
         var configuredEndpoint = configuration["BuildZync:Ai:Endpoint"]?.Trim();
         var configuredKey = configuration["BuildZync:Ai:ApiKey"]?.Trim();
@@ -67,6 +73,14 @@ public sealed class ConfiguredHttpAdvisoryModelProvider(
             : configuration["BuildZync:Ai:Model"]!.Trim();
         var client = httpClient ?? SharedHttpClient;
 
+        var safeContext = string.IsNullOrWhiteSpace(promptContext)
+            ? $"Provide grounded advisory narrative for feature {featureCode}."
+            : promptContext.Trim();
+        if (safeContext.Length > 6000)
+        {
+            safeContext = safeContext[..6000];
+        }
+
         using var request = new HttpRequestMessage(HttpMethod.Post, uri);
         request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", apiKey);
         var payload = new
@@ -74,8 +88,12 @@ public sealed class ConfiguredHttpAdvisoryModelProvider(
             model,
             messages = new[]
             {
-                new { role = "system", content = $"You are BuildZync advisory helper for {featureCode}. Return concise JSON." },
-                new { role = "user", content = $"Provide grounded advisory narrative for feature {featureCode}." }
+                new
+                {
+                    role = "system",
+                    content = $"You are BuildZync construction advisory helper for {featureCode}. Rely ONLY on the supplied facts, never invent prices or select a contractor, and respond concisely in plain text under 1500 characters."
+                },
+                new { role = "user", content = safeContext }
             },
             temperature = 0.2
         };
@@ -98,12 +116,16 @@ public sealed class ConfiguredHttpAdvisoryModelProvider(
                 var content = choices[0].GetProperty("message").GetProperty("content").GetString();
                 if (!string.IsNullOrWhiteSpace(content))
                 {
-                    var wrapped = JsonSerializer.Serialize(new
+                    var normalized = NormalizeModelNarrative(content);
+                    if (!string.IsNullOrWhiteSpace(normalized))
                     {
-                        schema = AdvisoryNarrative.Schema,
-                        narrative = content.Trim()
-                    });
-                    return new AdvisoryProviderResult(AdvisoryProviderStatus.Completed, wrapped);
+                        var wrapped = JsonSerializer.Serialize(new
+                        {
+                            schema = AdvisoryNarrative.Schema,
+                            narrative = normalized
+                        });
+                        return new AdvisoryProviderResult(AdvisoryProviderStatus.Completed, wrapped);
+                    }
                 }
             }
 
@@ -117,6 +139,49 @@ public sealed class ConfiguredHttpAdvisoryModelProvider(
         {
             return new AdvisoryProviderResult(AdvisoryProviderStatus.Failed, null);
         }
+    }
+
+    private static string NormalizeModelNarrative(string rawContent)
+    {
+        var text = rawContent.Trim();
+        if (text.StartsWith("```", StringComparison.Ordinal))
+        {
+            var firstNewline = text.IndexOf('\n');
+            if (firstNewline >= 0)
+            {
+                text = text[(firstNewline + 1)..];
+            }
+            if (text.EndsWith("```", StringComparison.Ordinal))
+            {
+                text = text[..^3];
+            }
+            text = text.Trim();
+        }
+
+        if (text.StartsWith('{'))
+        {
+            try
+            {
+                using var parsed = JsonDocument.Parse(text);
+                if (parsed.RootElement.ValueKind == JsonValueKind.Object)
+                {
+                    if (parsed.RootElement.TryGetProperty("narrative", out var n) && n.ValueKind == JsonValueKind.String)
+                    {
+                        text = n.GetString()?.Trim() ?? text;
+                    }
+                    else if (parsed.RootElement.TryGetProperty("summary", out var s) && s.ValueKind == JsonValueKind.String)
+                    {
+                        text = s.GetString()?.Trim() ?? text;
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                // Keep plain text when model response is not JSON.
+            }
+        }
+
+        return text.Length <= 1900 ? text : text[..1900].TrimEnd() + "...";
     }
 }
 

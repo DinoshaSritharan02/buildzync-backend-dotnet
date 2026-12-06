@@ -73,10 +73,25 @@ public static class TenderExtendedEndpoints
         string projectId,
         IssueTenderInvitationsRequest request,
         [FromServices] PrivateInvitationApplicationService service,
+        [FromServices] BuildZync.Infrastructure.Persistence.BuildZyncDbContext db,
         CancellationToken ct)
     {
         var actor = await TenderSessionActor.ResolveAsync(http, ct);
         if (!actor.Authenticated) return Problem("unauthenticated", http.TraceIdentifier);
+
+        if (request.SubmissionDeadline is not DateOnly deadline || deadline < DateOnly.FromDateTime(DateTime.UtcNow))
+        {
+            return Problem("invalid-metadata", http.TraceIdentifier, "SubmissionDeadline must be today or a future date.");
+        }
+
+        var hasOpenRound = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AnyAsync(
+            Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.Set<BuildZync.Domain.Modules.Tender.TenderRound>()),
+            r => r.ProjectId == projectId && r.Status == RoundStatuses.Open,
+            ct);
+        if (hasOpenRound)
+        {
+            return Problem("duplicate-firm", http.TraceIdentifier, "An open tender round already exists for this project.");
+        }
 
         var outcome = await service.IssueAsync(
             actor.Actor,
@@ -89,7 +104,36 @@ public static class TenderExtendedEndpoints
                 request.ClientSuppliedOwnerUserId),
             ct);
 
-        if (!outcome.Succeeded) return Problem(outcome.Failure, http.TraceIdentifier, outcome.Message);
+        if (!outcome.Succeeded || outcome.Round is null || outcome.Invitations is null)
+            return Problem(outcome.Failure, http.TraceIdentifier, outcome.Message);
+
+        var attachments = await Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.ToArrayAsync(
+            Microsoft.EntityFrameworkCore.EntityFrameworkQueryableExtensions.AsNoTracking(db.Set<BuildZync.Domain.Modules.Projects.ProjectAttachment>())
+                .Where(a => a.ProjectId == projectId
+                         && a.Category != "CoverPhoto"
+                         && a.Category != "ScopeDescription"
+                         && a.FileName != "tender-description.txt"),
+            ct);
+        if (attachments.Length > 0)
+        {
+            var now = DateTimeOffset.UtcNow;
+            foreach (var invitation in outcome.Invitations)
+            {
+                foreach (var attachment in attachments)
+                {
+                    db.Set<BuildZync.Domain.Modules.Tender.TenderInvitationDocument>().Add(new BuildZync.Domain.Modules.Tender.TenderInvitationDocument
+                    {
+                        Id = "tid_" + Guid.NewGuid().ToString("N"),
+                        TenderInvitationId = invitation.Id,
+                        ProjectAttachmentId = attachment.Id,
+                        SharedAt = now,
+                        CreatedByUserId = actor.Actor!.UserId
+                    });
+                }
+            }
+            await db.SaveChangesAsync(ct);
+        }
+
         return Results.Created($"/v1/owner/projects/{projectId}/invitations", new
         {
             round = outcome.Round,
@@ -142,8 +186,10 @@ public static class TenderExtendedEndpoints
         var actor = await TenderSessionActor.ResolveAsync(http, ct);
         if (!actor.Authenticated) return Problem("unauthenticated", http.TraceIdentifier);
 
-        var rowVersion = ParseRowVersion(ifMatch);
-        var outcome = await service.ReplaceDraftAsync(actor.Actor, quotationId, request, rowVersion, ct);
+        var precondition = TenderPreconditions.ParseIfMatch(ifMatch);
+        if (!precondition.Succeeded) return Problem(precondition.Failure, http.TraceIdentifier);
+
+        var outcome = await service.ReplaceDraftAsync(actor.Actor, quotationId, request, precondition.RowVersion, ct);
         if (!outcome.Succeeded) return Problem(outcome.Failure, http.TraceIdentifier, outcome.Message);
         return Results.Ok(new { quotation = outcome.Quotation, lines = outcome.Lines });
     }

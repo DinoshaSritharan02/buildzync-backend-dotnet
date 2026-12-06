@@ -42,7 +42,7 @@ public static class AdminGovernanceOperationalEndpoints
             .WithTags("Admin - Governance")
             .WithSummary("Admin loads one user directory row (GUID or usr_ directory id).");
 
-        routes.MapPost("/v1/admin/users/{userId:guid}/suspend", SuspendUser)
+        routes.MapPost("/v1/admin/users/{userId}/suspend", SuspendUser)
             .WithName("SuspendAdminUser")
             .WithTags("Admin - Governance")
             .WithSummary("Suspend a non-self platform user account with reasoned audit.");
@@ -64,17 +64,17 @@ public static class AdminGovernanceOperationalEndpoints
             .WithTags("Admin - Governance")
             .WithSummary("Admin organisation directory (account status separate from verification).");
 
-        routes.MapGet("/v1/admin/organisations/{organisationId:guid}", GetOrganisation)
+        routes.MapGet("/v1/admin/organisations/{organisationId}", GetOrganisation)
             .WithName("GetAdminOrganisation")
             .WithTags("Admin - Governance")
             .WithSummary("Admin loads one organisation directory row.");
 
-        routes.MapPost("/v1/admin/organisations/{organisationId:guid}/suspend", SuspendOrganisation)
+        routes.MapPost("/v1/admin/organisations/{organisationId}/suspend", SuspendOrganisation)
             .WithName("SuspendAdminOrganisation")
             .WithTags("Admin - Governance")
             .WithSummary("Suspend an organisation account with reasoned audit (verification unchanged).");
 
-        routes.MapPost("/v1/admin/organisations/{organisationId:guid}/reactivate", ReactivateOrganisation)
+        routes.MapPost("/v1/admin/organisations/{organisationId}/reactivate", ReactivateOrganisation)
             .WithName("ReactivateAdminOrganisation")
             .WithTags("Admin - Governance")
             .WithSummary("Reactivate a suspended organisation account with reasoned audit.");
@@ -90,7 +90,7 @@ public static class AdminGovernanceOperationalEndpoints
             .WithSummary("Compliance-safe project metadata detail (GUID or prj_ directory id).");
 
         routes.MapGet(
-                "/v1/admin/projects/{projectId:guid}/compliance-docs",
+                "/v1/admin/projects/{projectId}/compliance-docs",
                 ListComplianceDocs)
             .WithName("ListAdminComplianceDocs")
             .WithTags("Admin - Governance")

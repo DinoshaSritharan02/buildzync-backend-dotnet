@@ -113,7 +113,8 @@ public sealed record InvitationResponseInput(
     string? InvitationId,
     string? Decision,
     string? Explanation,
-    string? ClientSuppliedOrganisationId);
+    string? ClientSuppliedOrganisationId,
+    string? ReasonCode = null);
 
 /// <summary>
 /// Directory fields the organisation table describes as public profile data.
@@ -146,7 +147,10 @@ public sealed record InvitationIssueInput(
     IReadOnlyList<string?>? ContractorOrgIds,
     DateOnly? SubmissionDeadline,
     string? ClientSuppliedProjectId,
-    string? ClientSuppliedOwnerUserId);
+    string? ClientSuppliedOwnerUserId,
+    bool DiscloseBudget = false,
+    int? SubmissionWindowDays = null,
+    int? AwardWindowDays = null);
 
 public interface IPrivateInvitationIdGenerator
 {
