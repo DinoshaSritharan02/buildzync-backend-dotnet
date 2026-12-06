@@ -251,9 +251,11 @@ public sealed record CreateStaffInvitationResponse(
     bool Ok,
     ContractorSupervisorDto? Supervisor = null,
     IReadOnlyList<ContractorStaffAssignmentDto>? Assignments = null,
-    string? Error = null);
+    string? Error = null,
+    string? ActivationUrl = null);
 
 public sealed record ResendStaffInvitationResponse(
     bool Ok,
     ContractorSupervisorDto? Supervisor = null,
-    string? Error = null);
+    string? Error = null,
+    string? ActivationUrl = null);

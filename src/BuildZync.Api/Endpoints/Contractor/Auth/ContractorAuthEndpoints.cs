@@ -537,7 +537,11 @@ public static class ContractorAuthEndpoints
             AssignedProjectNames: projectNames,
             UserId: null);
 
-        return Results.Ok(new CreateStaffInvitationResponse(Ok: true, Supervisor: dto, Assignments: Array.Empty<ContractorStaffAssignmentDto>()));
+        return Results.Ok(new CreateStaffInvitationResponse(
+            Ok: true,
+            Supervisor: dto,
+            Assignments: Array.Empty<ContractorStaffAssignmentDto>(),
+            ActivationUrl: result.ActivationUrl));
     }
 
     private static async Task<IResult> ResendContractorStaffInvitation(
@@ -579,7 +583,10 @@ public static class ContractorAuthEndpoints
             AssignedProjectNames: Array.Empty<string>(),
             UserId: null);
 
-        return Results.Ok(new ResendStaffInvitationResponse(Ok: true, Supervisor: dto));
+        return Results.Ok(new ResendStaffInvitationResponse(
+            Ok: true,
+            Supervisor: dto,
+            ActivationUrl: result.ActivationUrl));
     }
 
     private static async Task<IResult> RevokeContractorStaffAccess(
