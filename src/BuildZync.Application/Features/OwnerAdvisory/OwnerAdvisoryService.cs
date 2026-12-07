@@ -37,6 +37,12 @@ public interface IAdvisoryModelProvider
     string ProviderId { get; }
 
     Task<AdvisoryProviderResult> CompleteAsync(string featureCode, CancellationToken cancellationToken);
+
+    Task<AdvisoryProviderResult> CompleteAsync(
+        string featureCode,
+        string? promptContext,
+        CancellationToken cancellationToken) =>
+        CompleteAsync(featureCode, cancellationToken);
 }
 
 public sealed class UnconfiguredAdvisoryModelProvider : IAdvisoryModelProvider
@@ -279,7 +285,7 @@ public static class AdvisoryNarrative
             }
 
             narrative = text.GetString();
-            return narrative is { Length: > 0 and <= 500 };
+            return narrative is { Length: > 0 and <= 2000 };
         }
         catch (JsonException)
         {

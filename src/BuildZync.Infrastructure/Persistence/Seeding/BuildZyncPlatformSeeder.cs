@@ -366,7 +366,7 @@ public static class BuildZyncPlatformSeeder
                 Bio = "CIDA C2 turnkey residential & boutique commercial contractor specializing in tropical modernism, Grade 30 structural concrete, and fixed-schedule delivery across Western Province.",
                 ThumbnailUrl = "/assets/images/Project 4tos/2058710d-574f-48eb-b61c-d06277e5a9fe.webp",
                 CoverImageUrl = "/assets/images/phase1/contractor_cover.png",
-                VerificationState = "Verified", VerifiedScopeLabel = "CIDA C2 General Building",
+                VerificationState = "Verified", VerifiedScopeLabel = "CIDA C2 General Building", FeaturedOnLanding = true,
                 VerificationExpiresAt = new DateOnly(2028, 12, 31), CreatedAt = BaseSeedTime.AddDays(-165)
             },
             new Organisation
@@ -381,7 +381,7 @@ public static class BuildZyncPlatformSeeder
                 Bio = "Hill-country hillside piling, rainwater harvesting villas, exposed timber soffits, and thermally insulated tropical roofs.",
                 ThumbnailUrl = "/assets/images/Project 4tos/524489aa-fd31-42cd-b7cf-21da04549d66.webp",
                 CoverImageUrl = "/assets/images/phase1/contractor_cover.png",
-                VerificationState = "Verified", VerifiedScopeLabel = "CIDA C3 Eco & Hill Country",
+                VerificationState = "Verified", VerifiedScopeLabel = "CIDA C3 Eco & Hill Country", FeaturedOnLanding = true,
                 VerificationExpiresAt = new DateOnly(2028, 6, 30), CreatedAt = BaseSeedTime.AddDays(-155)
             },
             new Organisation
@@ -396,7 +396,7 @@ public static class BuildZyncPlatformSeeder
                 Bio = "UNESCO-compliant Dutch colonial lime-plaster restoration, marine-grade stainless reinforcement, and coastal luxury residences.",
                 ThumbnailUrl = "/assets/images/Project 4tos/d7150b31-311b-4bd7-90a2-d58c609403f2.webp",
                 CoverImageUrl = "/assets/images/phase1/contractor_cover.png",
-                VerificationState = "Verified", VerifiedScopeLabel = "CIDA C2 Coastal & Heritage",
+                VerificationState = "Verified", VerifiedScopeLabel = "CIDA C2 Coastal & Heritage", FeaturedOnLanding = true,
                 VerificationExpiresAt = new DateOnly(2028, 9, 15), CreatedAt = BaseSeedTime.AddDays(-150)
             },
             new Organisation
@@ -411,7 +411,7 @@ public static class BuildZyncPlatformSeeder
                 Bio = "Heavy steel portal frames, multi-storey RC commercial complexes, and fast-track mixed-use structures certified to BS EN standards.",
                 ThumbnailUrl = "/assets/images/Project 4tos/2058710d-574f-48eb-b61c-d06277e5a9fe.webp",
                 CoverImageUrl = "/assets/images/phase1/contractor_cover.png",
-                VerificationState = "Verified", VerifiedScopeLabel = "CIDA C1 Structural & Commercial",
+                VerificationState = "Verified", VerifiedScopeLabel = "CIDA C1 Structural & Commercial", FeaturedOnLanding = true,
                 VerificationExpiresAt = new DateOnly(2029, 3, 31), CreatedAt = BaseSeedTime.AddDays(-145)
             },
             new Organisation
@@ -426,7 +426,7 @@ public static class BuildZyncPlatformSeeder
                 Bio = "Solar-ready coastal bungalows, passive cooling courtyards, and transparent fixed-BOQ residential contracting.",
                 ThumbnailUrl = "/assets/images/Project 4tos/524489aa-fd31-42cd-b7cf-21da04549d66.webp",
                 CoverImageUrl = "/assets/images/phase1/contractor_cover.png",
-                VerificationState = "Verified", VerifiedScopeLabel = "CIDA C4 Green Homes",
+                VerificationState = "Verified", VerifiedScopeLabel = "CIDA C4 Green Homes", FeaturedOnLanding = true,
                 VerificationExpiresAt = new DateOnly(2027, 11, 30), CreatedAt = BaseSeedTime.AddDays(-135)
             },
             new Organisation
@@ -441,7 +441,7 @@ public static class BuildZyncPlatformSeeder
                 Bio = "Soil-stabilized retaining walls, cantilevered steel hillside decks, and residential annexes in Central Sri Lanka.",
                 ThumbnailUrl = "/assets/images/Project 4tos/d7150b31-311b-4bd7-90a2-d58c609403f2.webp",
                 CoverImageUrl = "/assets/images/phase1/contractor_cover.png",
-                VerificationState = "Verified", VerifiedScopeLabel = "CIDA C3 Structural Works",
+                VerificationState = "Verified", VerifiedScopeLabel = "CIDA C3 Structural Works", FeaturedOnLanding = true,
                 VerificationExpiresAt = new DateOnly(2028, 4, 30), CreatedAt = BaseSeedTime.AddDays(-120)
             },
             new Organisation

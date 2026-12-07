@@ -224,12 +224,11 @@ public sealed class ContractorRegistrationService(
             || !IsValidEmail(email)
             || string.IsNullOrWhiteSpace(phone)
             || string.IsNullOrWhiteSpace(legalName)
-            || string.IsNullOrWhiteSpace(district)
-            || string.IsNullOrWhiteSpace(brn))
+            || string.IsNullOrWhiteSpace(district))
         {
             return Reject(
                 ContractorRegistrationRejection.InvalidInput,
-                "Full name, valid work email, phone number, legal company name, BRN, and primary district are required.");
+                "Full name, valid work email, phone number, legal company name, and primary district are required.");
         }
 
         if (string.IsNullOrWhiteSpace(command.Password) || command.Password.Trim().Length < 8)
@@ -246,7 +245,8 @@ public sealed class ContractorRegistrationService(
                 "An account with this work email address is already registered.");
         }
 
-        if (await workspace.BusinessRegNoExistsAsync(brn, cancellationToken))
+        if (!string.IsNullOrWhiteSpace(brn)
+            && await workspace.BusinessRegNoExistsAsync(brn, cancellationToken))
         {
             return Reject(
                 ContractorRegistrationRejection.DuplicateBusinessRegNo,
@@ -254,6 +254,9 @@ public sealed class ContractorRegistrationService(
         }
 
         var orgId = "org_" + Guid.NewGuid().ToString("N");
+        var effectiveBrn = string.IsNullOrWhiteSpace(brn)
+            ? $"PENDING-{orgId[^8..].ToUpperInvariant()}"
+            : brn;
         var userId = "usr_" + Guid.NewGuid().ToString("N");
         var membershipId = "mem_" + Guid.NewGuid().ToString("N");
         var passwordHash = passwordHasher.HashPassword(command.Password);
@@ -280,7 +283,7 @@ public sealed class ContractorRegistrationService(
             OwnerPmUserId = user.Id,
             LegalName = legalName,
             TradingName = tradingName,
-            BusinessRegNo = brn,
+            BusinessRegNo = effectiveBrn,
             CidaGrade = cidaGrade,
             LocationSummary = district,
             HeadOfficeAddress = headOfficeAddress,

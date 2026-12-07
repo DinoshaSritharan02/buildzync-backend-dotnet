@@ -35,6 +35,10 @@ public sealed record OwnerProjectWriteRequest
     public string? ProjectId { get; init; }
 
     public string? OwnerUserId { get; init; }
+
+    public string? TargetStartDate { get; init; }
+
+    public bool? DiscloseBudget { get; init; }
 }
 
 public sealed record OwnerProjectDetail(
@@ -48,7 +52,9 @@ public sealed record OwnerProjectDetail(
     int? RequestedHandoverMonths,
     string? BaselineBudgetMinorUnits,
     string RowVersion,
-    string ETag);
+    string ETag,
+    string? OwnerRequiredStartDate = null,
+    int DraftReadinessPct = 0);
 
 public sealed record ContractorDirectoryQuery
 {
@@ -63,6 +69,8 @@ public sealed record ContractorDirectoryQuery
     public string? Specialization { get; init; }
 
     public bool? SavedOnly { get; init; }
+
+    public bool? FeaturedOnly { get; init; }
 
     public int? Page { get; init; }
 
@@ -84,7 +92,9 @@ public sealed record ContractorDirectoryCard(
     string? Bio,
     string? ThumbnailUrl,
     string? CoverImageUrl,
-    string? VerifiedScopeLabel);
+    string? VerifiedScopeLabel,
+    string VerificationState = "Verified",
+    bool IsFeaturedOnLanding = false);
 
 public sealed record ContractorDirectoryResponse(
     bool PageApplied,
@@ -97,6 +107,10 @@ public sealed record TenderIssueRequest
     public IReadOnlyList<string?>? ContractorOrgIds { get; init; }
 
     public string? SubmissionDeadline { get; init; }
+
+    public int? SubmissionWindowDays { get; init; }
+
+    public int? AwardWindowDays { get; init; }
 
     public string? ProjectId { get; init; }
 
@@ -113,7 +127,11 @@ public sealed record TenderRoundReceipt(
     string Mode,
     string Status,
     bool TargetBudgetDisclosed,
-    IReadOnlyList<TenderInvitationItem> Invitations);
+    IReadOnlyList<TenderInvitationItem> Invitations,
+    int? SubmissionWindowDays = null,
+    int? AwardWindowDays = null,
+    string? SubmissionDeadlineAt = null,
+    string? AwardClosesAt = null);
 
 public sealed record TenderInvitationItem(
     string InvitationId,
@@ -123,7 +141,11 @@ public sealed record TenderInvitationItem(
     string Status,
     string SubmissionDeadline,
     string? SubmittedQuotationId,
-    string? Explanation);
+    string? Explanation,
+    string? ExpiresAt = null,
+    string? AwardClosesAt = null,
+    int? SubmissionWindowDays = null,
+    int? AwardWindowDays = null);
 
 public sealed record TenderDeclineRequest
 {

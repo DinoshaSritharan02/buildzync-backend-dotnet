@@ -84,7 +84,9 @@ public static class BuildZyncPersistenceRegistration
         services.AddScoped<EfGoogleOnboardingDirectory>();
         services.AddScoped<IOnboardingDirectory>(sp => sp.GetRequiredService<EfGoogleOnboardingDirectory>());
         services.AddScoped<EfGoogleOnboardingService>();
+        services.AddScoped<IActiveProjectActivationConsumer, EfActiveProjectActivationConsumer>();
         services.AddScoped<EfAgreementLifecycleService>();
+        services.AddHostedService<ProjectActivationOutboxDispatcher>();
         services.AddSingleton<IActivationTransactionHook, NoOpActivationTransactionHook>();
         services.AddSingleton<IAdminMfaChallengeDispatcher, RedactingAdminMfaChallengeDispatcher>();
 

@@ -305,9 +305,21 @@ public static class AdminVerificationAndAuditEndpoints
             org.VerifiedScopeLabel = string.IsNullOrWhiteSpace(input.VerifiedScope)
                 ? "Business Registration & CIDA Grade Documented (Not Workmanship Guarantee)"
                 : input.VerifiedScope.Trim();
-            org.VerificationExpiresAt = !string.IsNullOrWhiteSpace(input.ExpiresAtUtc) && DateOnly.TryParse(input.ExpiresAtUtc, out var exp)
-                ? exp
-                : DateOnly.FromDateTime(now.AddYears(1).UtcDateTime);
+            DateOnly parsedExp;
+            if (!string.IsNullOrWhiteSpace(input.ExpiresAtUtc)
+                && (DateTimeOffset.TryParse(input.ExpiresAtUtc.Trim(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var expDto)
+                    || DateOnly.TryParse(input.ExpiresAtUtc.Trim(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _)))
+            {
+                org.VerificationExpiresAt = DateTimeOffset.TryParse(input.ExpiresAtUtc.Trim(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out expDto)
+                    ? DateOnly.FromDateTime(expDto.UtcDateTime)
+                    : DateOnly.TryParse(input.ExpiresAtUtc.Trim(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out parsedExp)
+                        ? parsedExp
+                        : DateOnly.FromDateTime(now.AddYears(1).UtcDateTime);
+            }
+            else
+            {
+                org.VerificationExpiresAt = DateOnly.FromDateTime(now.AddYears(1).UtcDateTime);
+            }
 
             // Promote registering owner/applicant membership from onboarding placeholder to active ContractorPM
             // so M2 Tender/Quotation/Agreement & AI Vault gates recognise the newly verified firm's PM.
@@ -339,15 +351,26 @@ public static class AdminVerificationAndAuditEndpoints
                 }
             }
         }
+        else
+        {
+            org.FeaturedOnLanding = false;
+        }
 
-        // Resolve canonical User FK for VerificationDecisionHistory.ActorAdminUserId
+        // Resolve canonical User FK for VerificationDecisionHistory.ActorAdminUserId (never fall back to applicant contractor ID)
         var adminId = httpContext.User.FindFirst("sub")?.Value;
         if (string.IsNullOrWhiteSpace(adminId))
         {
             adminId = await db.Users.AsNoTracking()
                 .Where(u => u.AccountCategory == AccountCategories.PlatformAdmin && u.AccountState == AccountStates.Active)
                 .Select(u => u.Id)
-                .FirstOrDefaultAsync(cancellationToken) ?? entity.SubmittedByUserId;
+                .FirstOrDefaultAsync(cancellationToken);
+            if (string.IsNullOrWhiteSpace(adminId))
+            {
+                return Results.Problem(
+                    title: "unauthenticated",
+                    detail: "Authenticated Platform Admin identity is required.",
+                    statusCode: StatusCodes.Status401Unauthorized);
+            }
         }
 
         db.Set<VerificationDecisionHistory>().Add(new VerificationDecisionHistory
@@ -749,6 +772,7 @@ public static class AdminVerificationAndAuditEndpoints
             cidaGrade = org?.CidaGrade ?? string.Empty,
             accountState = applicant?.AccountState ?? "Active",
             verificationState = FormatDisplayState(org?.VerificationState ?? v.Status),
+            featuredOnLanding = org?.FeaturedOnLanding ?? false,
             currentEvidenceVersion = evidenceVersion,
             rowVersion,
             submittedAtUtc = v.CreatedAt.ToString("O"),

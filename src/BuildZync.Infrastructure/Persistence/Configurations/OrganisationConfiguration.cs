@@ -125,6 +125,11 @@ public class OrganisationConfiguration : IEntityTypeConfiguration<Organisation>
             .HasColumnName("verification_expires_at")
             .HasColumnType("date");
 
+        builder.Property(organisation => organisation.FeaturedOnLanding)
+            .HasColumnName("featured_on_landing")
+            .HasDefaultValue(false)
+            .IsRequired();
+
         builder.Property(organisation => organisation.CreatedAt)
             .HasColumnName("created_at")
             .HasColumnType("timestamptz")

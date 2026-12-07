@@ -7,11 +7,19 @@ namespace BuildZync.Infrastructure.Identity;
 
 public sealed class EfActiveSessionStateResolver(BuildZyncDbContext dbContext) : IActiveSessionStateResolver
 {
+    private readonly Dictionary<(string UserId, string FamilyId), ActiveSessionState?> _requestCache = new();
+
     public async ValueTask<ActiveSessionState?> ResolveAsync(
         string canonicalUserId,
         string sessionFamilyId,
         CancellationToken cancellationToken = default)
     {
+        var cacheKey = (canonicalUserId, sessionFamilyId);
+        if (_requestCache.TryGetValue(cacheKey, out var cachedState))
+        {
+            return cachedState;
+        }
+
         try
         {
             var user = await dbContext.Users
@@ -22,6 +30,7 @@ public sealed class EfActiveSessionStateResolver(BuildZyncDbContext dbContext) :
 
             if (user is null)
             {
+                _requestCache[cacheKey] = null;
                 return null;
             }
 
@@ -37,6 +46,7 @@ public sealed class EfActiveSessionStateResolver(BuildZyncDbContext dbContext) :
                     .MinAsync(cancellationToken);
                 if (familyStartedAt is null)
                 {
+                    _requestCache[cacheKey] = null;
                     return null;
                 }
             }
@@ -58,7 +68,9 @@ public sealed class EfActiveSessionStateResolver(BuildZyncDbContext dbContext) :
                             && session.CreatedAt - session.MfaVerifiedAt <= adminMaxLifetime)),
                     cancellationToken);
 
-            return familyIsActive ? new ActiveSessionState(user.AccountCategory) : null;
+            var resolved = familyIsActive ? new ActiveSessionState(user.AccountCategory) : null;
+            _requestCache[cacheKey] = resolved;
+            return resolved;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

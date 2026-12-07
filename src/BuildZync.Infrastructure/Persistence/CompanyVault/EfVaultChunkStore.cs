@@ -83,6 +83,75 @@ public sealed class EfVaultChunkStore(BuildZyncDbContext db) : IVaultChunkStore
         await db.SaveChangesAsync(cancellationToken);
     }
 
+    public async Task<int> IndexDocumentTextAsync(
+        string orgId,
+        string vaultId,
+        string documentId,
+        string documentVersion,
+        string rawText,
+        IVaultDocumentChunker chunker,
+        IVaultEmbeddingProvider? embeddingProvider,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(rawText))
+        {
+            return 0;
+        }
+
+        var drafts = chunker.Chunk(rawText);
+        if (drafts.Count == 0)
+        {
+            return 0;
+        }
+
+        var persisted = new List<VaultPersistedChunk>(drafts.Count);
+        foreach (var draft in drafts)
+        {
+            var hasVector = false;
+            float[]? vector = null;
+            string? embeddingModel = null;
+
+            if (embeddingProvider is { IsConfigured: true })
+            {
+                try
+                {
+                    var emb = await embeddingProvider.EmbedAsync(draft.ChunkText, cancellationToken);
+                    if (emb.Succeeded && emb.Vector is { Length: VectorDimension })
+                    {
+                        hasVector = true;
+                        vector = emb.Vector;
+                        embeddingModel = emb.ModelKey ?? embeddingProvider.ModelKey;
+                    }
+                }
+                catch (OperationCanceledException)
+                {
+                    throw;
+                }
+                catch (Exception)
+                {
+                    // Fall back to lexical chunk storage if embedding endpoint is transiently unavailable.
+                }
+            }
+
+            persisted.Add(new VaultPersistedChunk(
+                ChunkId: $"chk_{documentId}_{draft.ChunkIndex}",
+                OrgId: orgId,
+                VaultId: vaultId,
+                DocumentId: documentId,
+                DocumentVersion: documentVersion,
+                ChunkIndex: draft.ChunkIndex,
+                Text: draft.ChunkText,
+                TokenCount: draft.TokenCount,
+                ContentHashSha256: draft.ContentHashSha256,
+                HasEmbeddingVector: hasVector,
+                EmbeddingVector: vector,
+                EmbeddingModel: embeddingModel));
+        }
+
+        await SaveDocumentChunksAsync(orgId, vaultId, documentId, documentVersion, persisted, cancellationToken);
+        return persisted.Count;
+    }
+
     public async Task<IReadOnlyList<VaultPersistedChunk>> ListChunksAsync(
         string orgId,
         string vaultId,

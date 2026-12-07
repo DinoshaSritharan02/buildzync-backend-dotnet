@@ -81,7 +81,7 @@ public sealed class M2CoreContractTests
     }
 
     [Fact]
-    public void Draft_mapping_hides_the_physical_duration_and_rejects_unapproved_money()
+    public void Draft_mapping_persists_budget_duration_and_validates_bounds()
     {
         var created = TenderRequestMaps.CreateDraft(new OwnerProjectWriteRequest
         {
@@ -100,59 +100,74 @@ public sealed class M2CoreContractTests
             District = "Colombo",
             Location = "Borella",
             ProjectType = "Residential",
-            BudgetMinorUnits = "0",
+            BudgetMinorUnits = "1850000000",
             ScopeDescription = "Replace the roof",
             EstimatedAreaSqFt = 2500,
             FinishTier = "Semi-Luxury",
             CoverPhotoAsset = "assets/hero.png",
             Attachments = ["plan.pdf"],
-            RequestedHandoverMonths = OwnerDraftRules.PhysicalDurationDefault
+            RequestedHandoverMonths = 18,
+            TargetStartDate = "2027-02-01"
         });
-        Assert.Equal("field-not-persisted", budget.Failure);
-        Assert.Contains("budgetMinorUnits", budget.Detail, StringComparison.Ordinal);
-        Assert.Contains("scopeDescription", budget.Detail, StringComparison.Ordinal);
-        Assert.Contains("attachments", budget.Detail, StringComparison.Ordinal);
+        Assert.True(budget.Accepted);
+        Assert.Equal(1850000000L, budget.Value!.BaselineBudgetMinorUnits);
+        Assert.Equal(18, budget.Value.RequestedHandoverMonths);
+        Assert.Equal(new DateOnly(2027, 2, 1), budget.Value.OwnerRequiredStartDate);
         Assert.Equal("search-unsupported", TenderRequestMaps.Directory(new ContractorDirectoryQuery { Search = "villa", SavedOnly = true }).Failure);
 
-        var detail = TenderResponseMaps.Project(SampleProject());
-        Assert.Null(detail.RequestedHandoverMonths);
+        var sample = SampleProject();
+        var detail = TenderResponseMaps.Project(sample);
+        Assert.Equal(OwnerDraftRules.PhysicalDurationDefault, detail.RequestedHandoverMonths);
         Assert.Null(detail.BaselineBudgetMinorUnits);
         Assert.Equal("\"1\"", detail.ETag);
-        Assert.Equal(OwnerDraftRules.PhysicalDurationDefault, SampleProject().RequestedHandoverMonths);
+        Assert.Equal(OwnerDraftRules.PhysicalDurationDefault, sample.RequestedHandoverMonths);
     }
 
     [Fact]
-    public void Tender_and_quotation_maps_keep_unapproved_policies_unchanged()
+    public void Tender_and_quotation_maps_enforce_deadlines_disclose_budget_and_reason_code()
     {
-        Assert.False(TenderRequestMaps.RejectPastSubmissionDeadline);
-        Assert.False(TenderRequestMaps.QuotationRequiresAcceptedInvitation);
-        var issued = TenderRequestMaps.Issue("prj_1", new TenderIssueRequest
+        Assert.True(TenderRequestMaps.RejectPastSubmissionDeadline);
+        Assert.True(TenderRequestMaps.QuotationRequiresAcceptedInvitation);
+        var pastRejected = TenderRequestMaps.Issue("prj_1", new TenderIssueRequest
         {
             Mode = InvitationKinds.DirectQuotation,
             ContractorOrgIds = ["org_a"],
             SubmissionDeadline = "2020-01-01"
         });
+        Assert.False(pastRejected.Accepted);
+        Assert.Equal("invalid-metadata", pastRejected.Failure);
+
+        var futureDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(14)).ToString("yyyy-MM-dd");
+        var issued = TenderRequestMaps.Issue("prj_1", new TenderIssueRequest
+        {
+            Mode = InvitationKinds.DirectQuotation,
+            ContractorOrgIds = ["org_a"],
+            SubmissionDeadline = futureDate,
+            DiscloseBudget = true
+        });
         Assert.True(issued.Accepted);
-        Assert.Equal(new DateOnly(2020, 1, 1), issued.Value!.SubmissionDeadline);
+        Assert.True(issued.Value!.DiscloseBudget);
         Assert.Equal("invalid-metadata", TenderRequestMaps.Issue("prj_1", new TenderIssueRequest
         {
             Mode = "Direct",
             ContractorOrgIds = ["org_a"],
-            SubmissionDeadline = "2026-12-15"
+            SubmissionDeadline = futureDate
         }).Failure);
         Assert.Equal("idempotency-unsupported", TenderRequestMaps.Issue("prj_1", new TenderIssueRequest
         {
             Mode = InvitationKinds.Competitive,
             ContractorOrgIds = ["org_a", "org_b"],
-            SubmissionDeadline = "2026-12-15",
+            SubmissionDeadline = futureDate,
             IdempotencyKey = "retry-1"
         }).Failure);
 
-        Assert.Equal("reason-code-unsupported", TenderRequestMaps.Decline("tin_1", new TenderDeclineRequest
+        var declined = TenderRequestMaps.Decline("tin_1", new TenderDeclineRequest
         {
             Explanation = "Capacity is full",
             ReasonCode = "BUSY"
-        }).Failure);
+        });
+        Assert.True(declined.Accepted);
+        Assert.Equal("BUSY", declined.Value!.ReasonCode);
         var accepted = TenderRequestMaps.Accept("tin_1", null);
         Assert.Equal(InvitationDecisions.Accept, accepted.Value!.Decision);
         Assert.Null(accepted.Value.ClientSuppliedOrganisationId);

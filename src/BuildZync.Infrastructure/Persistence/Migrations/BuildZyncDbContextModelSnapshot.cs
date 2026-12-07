@@ -5030,6 +5030,12 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasDefaultValue(0)
                         .HasColumnName("experience_years");
 
+                    b.Property<bool>("FeaturedOnLanding")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("featured_on_landing");
+
                     b.Property<string>("HeadOfficeAddress")
                         .IsRequired()
                         .HasColumnType("text")

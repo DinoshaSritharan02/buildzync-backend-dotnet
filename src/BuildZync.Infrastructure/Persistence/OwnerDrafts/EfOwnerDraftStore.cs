@@ -55,6 +55,10 @@ public sealed class EfOwnerDraftStore(BuildZyncDbContext context) : IOwnerDraftS
         existing.District = project.District;
         existing.Location = project.Location;
         existing.ProjectType = project.ProjectType;
+        existing.BaselineBudgetMinorUnits = project.BaselineBudgetMinorUnits;
+        existing.RequestedHandoverMonths = project.RequestedHandoverMonths;
+        existing.OwnerRequiredStartDate = project.OwnerRequiredStartDate;
+        existing.DraftReadinessPct = project.DraftReadinessPct;
         existing.UpdatedAt = project.UpdatedAt;
         context.Entry(existing).Property(row => row.RowVersion).OriginalValue = originalRowVersion;
         existing.RowVersion = project.RowVersion;
@@ -67,5 +71,20 @@ public sealed class EfOwnerDraftStore(BuildZyncDbContext context) : IOwnerDraftS
         {
             throw new OwnerDraftConcurrencyConflictException();
         }
+    }
+
+    public async Task<bool> IsLockedByActiveTenderOrAgreementAsync(string projectId, CancellationToken cancellationToken)
+    {
+        var hasActiveRound = await context.Set<BuildZync.Domain.Modules.Tender.TenderRound>()
+            .AsNoTracking()
+            .AnyAsync(r => r.ProjectId == projectId && r.Status != "Cancelled", cancellationToken);
+        if (hasActiveRound)
+        {
+            return true;
+        }
+
+        return await context.Set<BuildZync.Domain.Modules.Tender.Agreement>()
+            .AsNoTracking()
+            .AnyAsync(a => a.ProjectId == projectId && a.Status != "Cancelled" && a.Status != "Superseded", cancellationToken);
     }
 }

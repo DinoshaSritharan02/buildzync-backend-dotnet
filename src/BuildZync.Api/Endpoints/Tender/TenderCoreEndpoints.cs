@@ -127,6 +127,7 @@ public static class TenderCoreEndpoints
 
         // M2-02 Public contractor profile detail & Owner saved contractors
         endpoints.MapGet("/v1/public/contractors/{organisationId}", ReadPublicContractor).WithTags("Shared - Tender & Public").RequireCors("BuildZyncSessionBrowser");
+        endpoints.MapGet("/v1/public/contractors/{organisationId}/media/{kind}", ReadPublicContractorMedia).WithTags("Shared - Tender & Public").WithSummary("Download public contractor thumbnail or cover image").RequireCors("BuildZyncSessionBrowser");
         endpoints.MapGet("/v1/owner/saved-contractors", ListSavedContractors).WithTags("Owner - Tender & Agreements").RequireAuthorization();
         endpoints.MapPost("/v1/owner/saved-contractors", SaveContractor).WithTags("Owner - Tender & Agreements").RequireAuthorization();
         endpoints.MapDelete("/v1/owner/saved-contractors/{organisationId}", RemoveSavedContractor).WithTags("Owner - Tender & Agreements").RequireAuthorization();
@@ -153,6 +154,7 @@ public static class TenderCoreEndpoints
         endpoints.MapGet("/v1/contractor/tenders/{tenderId}/quotes", ListContractorQuotesForInvitation).WithTags("Contractor - Tender & Agreements").RequireAuthorization().RequireCors("BuildZyncSessionBrowser");
         endpoints.MapPatch("/v1/contractor/quotations/{quotationId}", EditQuotationDraft).WithTags("Contractor - Tender & Agreements").RequireAuthorization().RequireCors("BuildZyncSessionBrowser");
         endpoints.MapPost("/v1/contractor/quotations/{quotationId}/submit", SubmitQuotation).WithTags("Contractor - Tender & Agreements").RequireAuthorization().RequireCors("BuildZyncSessionBrowser");
+        endpoints.MapPost("/v1/contractor/quotations/{quotationId}/withdraw", WithdrawQuotation).WithTags("Contractor - Tender & Agreements").RequireAuthorization().RequireCors("BuildZyncSessionBrowser");
         endpoints.MapPost("/v1/contractor/quotations/{quotationId}/revisions", ReviseQuotation).WithTags("Contractor - Tender & Agreements").RequireAuthorization().RequireCors("BuildZyncSessionBrowser");
         endpoints.MapGet("/v1/quotations/{quotationId}/boq-lines", ReadQuotationLines).WithTags("Shared - Tender & Public").RequireAuthorization().RequireCors("BuildZyncSessionBrowser");
         endpoints.MapGet("/v1/owner/projects/{projectId}/tenders/{tenderId}/quotes", ListOwnerSubmittedQuotes).WithTags("Owner - Tender & Agreements").RequireAuthorization();
@@ -198,19 +200,25 @@ public static class TenderCoreEndpoints
                 .ToListAsync(cancellationToken))
                 .GroupBy(r => r.ProjectId, StringComparer.Ordinal)
                 .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
-        var pendingAgreementProjectIds = allProjIds.Length == 0
-            ? new HashSet<string>(StringComparer.Ordinal)
-            : (await db.Set<Agreement>().AsNoTracking()
+        var activeAgreementRows = allProjIds.Length == 0
+            ? []
+            : await db.Set<Agreement>().AsNoTracking()
                 .Where(a => allProjIds.Contains(a.ProjectId)
-                         && a.ActivatedAt == null
-                         && a.Status != "Activated"
-                         && a.Status != "ActiveConfirmed"
                          && a.Status != "Cancelled"
                          && a.Status != "Superseded")
-                .Select(a => a.ProjectId)
-                .Distinct()
-                .ToListAsync(cancellationToken))
-                .ToHashSet(StringComparer.Ordinal);
+                .OrderByDescending(a => a.AgreementVersion)
+                .ThenByDescending(a => a.CreatedAt)
+                .Select(a => new { a.ProjectId, a.Id, a.ActivatedAt, a.Status })
+                .ToListAsync(cancellationToken);
+        var pendingAgreementByProject = activeAgreementRows
+            .GroupBy(a => a.ProjectId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First().Id, StringComparer.Ordinal);
+        var pendingAgreementProjectIds = activeAgreementRows
+            .Where(a => a.ActivatedAt == null
+                     && a.Status != "Activated"
+                     && a.Status != "ActiveConfirmed")
+            .Select(a => a.ProjectId)
+            .ToHashSet(StringComparer.Ordinal);
 
         var coverUrls = await ResolveProjectCoverUrlsAsync(allProjIds, http, db, storage, cancellationToken);
 
@@ -324,6 +332,7 @@ public static class TenderCoreEndpoints
             {
                 id = mapped.ProjectId,
                 projectId = mapped.ProjectId,
+                agreementId = pendingAgreementByProject.TryGetValue(p.Id, out var agrId) ? agrId : null,
                 projectCode = mapped.ProjectCode,
                 title = mapped.Title,
                 district = mapped.District,
@@ -383,10 +392,17 @@ public static class TenderCoreEndpoints
             return ProblemResult("transition-rejected", http.TraceIdentifier, "Cannot delete a project with tenders or agreements.");
         }
 
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
         await db.Set<ProjectAttachment>().Where(a => a.ProjectId == projectId).ExecuteDeleteAsync(cancellationToken);
         await db.Set<ProjectStatusHistory>().Where(h => h.ProjectId == projectId).ExecuteDeleteAsync(cancellationToken);
         db.Projects.Remove(project);
         await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
         return Results.NoContent();
     }
 
@@ -557,13 +573,98 @@ public static class TenderCoreEndpoints
             return ProblemResult("not-found", http.TraceIdentifier);
         }
 
+        var externalizedCard = card with
+        {
+            ThumbnailUrl = ExternalizeOversizedContractorImage(http.Request, org.Id, "thumbnail", card.ThumbnailUrl),
+            CoverImageUrl = ExternalizeOversizedContractorImage(http.Request, org.Id, "cover", card.CoverImageUrl)
+        };
+
         var portfolio = await db.Set<OrganisationPortfolioItem>()
             .AsNoTracking()
             .Where(item => item.OrgId == org.Id)
             .OrderBy(item => item.Id)
             .ToArrayAsync(cancellationToken);
 
-        return JsonResult(StatusCodes.Status200OK, new { contractor = card, portfolio });
+        return JsonResult(StatusCodes.Status200OK, new { contractor = externalizedCard, portfolio });
+    }
+
+    internal static string? ExternalizeOversizedContractorImage(
+        HttpRequest request,
+        string organisationId,
+        string kind,
+        string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)
+            || !url.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase)
+            || url.Length <= 16_384)
+        {
+            return url;
+        }
+
+        var path = $"/v1/public/contractors/{Uri.EscapeDataString(organisationId)}/media/{kind}";
+        return request.Host.HasValue
+            ? $"{request.Scheme}://{request.Host.Value}{path}"
+            : path;
+    }
+
+    private static async Task<IResult> ReadPublicContractorMedia(
+        string organisationId,
+        string kind,
+        HttpContext http,
+        BuildZyncDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var normalizedKind = kind.Trim().ToLowerInvariant();
+        if (normalizedKind is not ("cover" or "thumbnail"))
+        {
+            return Results.NotFound();
+        }
+
+        var row = await db.Organisations.AsNoTracking()
+            .Where(o => o.Id == organisationId)
+            .Select(o => new { o.ThumbnailUrl, o.CoverImageUrl })
+            .SingleOrDefaultAsync(cancellationToken);
+        if (row is null)
+        {
+            return Results.NotFound();
+        }
+
+        var rawUrl = normalizedKind == "thumbnail" ? row.ThumbnailUrl : row.CoverImageUrl;
+        if (string.IsNullOrWhiteSpace(rawUrl)
+            || !rawUrl.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.NotFound();
+        }
+
+        var commaIndex = rawUrl.IndexOf(',');
+        if (commaIndex <= 5)
+        {
+            return Results.NotFound();
+        }
+
+        var header = rawUrl[5..commaIndex];
+        var base64Index = header.IndexOf(";base64", StringComparison.OrdinalIgnoreCase);
+        if (base64Index < 0)
+        {
+            return Results.NotFound();
+        }
+
+        var contentType = header[..base64Index];
+        if (string.IsNullOrWhiteSpace(contentType))
+        {
+            contentType = "image/jpeg";
+        }
+
+        try
+        {
+            var bytes = Convert.FromBase64String(rawUrl[(commaIndex + 1)..].Trim());
+            http.Response.Headers.CacheControl = "public, max-age=3600";
+            return Results.Bytes(bytes, contentType);
+        }
+        catch (FormatException)
+        {
+            return Results.NotFound();
+        }
     }
 
     private static async Task<IResult> ListSavedContractors(
@@ -659,13 +760,20 @@ public static class TenderCoreEndpoints
         var mapped = TenderRequestMaps.Issue(projectId, req);
         if (!mapped.Accepted) return ProblemResult(mapped.Failure, http.TraceIdentifier);
 
+        var hasOpenRound = await db.Set<TenderRound>().AsNoTracking()
+            .AnyAsync(r => r.ProjectId == projectId && r.Status == RoundStatuses.Open, cancellationToken);
+        if (hasOpenRound)
+        {
+            return ProblemResult("duplicate-firm", http.TraceIdentifier, "An open tender round already exists for this project.");
+        }
+
         var outcome = await service.IssueAsync(resolved.Actor, mapped.Value!, cancellationToken);
         if (!outcome.Succeeded || outcome.Round is null || outcome.Invitations is null)
         {
             return ProblemResult(outcome.Failure, http.TraceIdentifier);
         }
 
-        // Share genuine scope attachments associated with the project (exclude CoverPhoto, ScopeDescription, and tender-description.txt)
+        // Share genuine scope attachments & notify invited contractor PMs
         var attachments = await db.Set<ProjectAttachment>()
             .AsNoTracking()
             .Where(a => a.ProjectId == projectId
@@ -673,23 +781,54 @@ public static class TenderCoreEndpoints
                      && a.Category != "ScopeDescription"
                      && a.FileName != "tender-description.txt")
             .ToArrayAsync(cancellationToken);
-        if (attachments.Length > 0)
+        var now = DateTimeOffset.UtcNow;
+        var invitedOrgIds = outcome.Invitations.Select(i => i.OrgId).Distinct(StringComparer.Ordinal).ToArray();
+        var pmByOrg = await db.Organisations.AsNoTracking()
+            .Where(o => invitedOrgIds.Contains(o.Id) && o.OwnerPmUserId != null)
+            .ToDictionaryAsync(o => o.Id, o => o.OwnerPmUserId!, cancellationToken);
+        var pmIds = pmByOrg.Values.Distinct(StringComparer.Ordinal).ToArray();
+        var activeUsers = pmIds.Length == 0
+            ? new HashSet<string>(StringComparer.Ordinal)
+            : (await db.Users.AsNoTracking().Where(u => pmIds.Contains(u.Id) && u.AccountState == "Active").Select(u => u.Id).ToListAsync(cancellationToken)).ToHashSet(StringComparer.Ordinal);
+        var changesPending = false;
+
+        foreach (var invitation in outcome.Invitations)
         {
-            var now = DateTimeOffset.UtcNow;
-            foreach (var invitation in outcome.Invitations)
+            foreach (var attachment in attachments)
             {
-                foreach (var attachment in attachments)
+                db.Set<TenderInvitationDocument>().Add(new TenderInvitationDocument
                 {
-                    db.Set<TenderInvitationDocument>().Add(new TenderInvitationDocument
-                    {
-                        Id = "tid_" + Guid.NewGuid().ToString("N"),
-                        TenderInvitationId = invitation.Id,
-                        ProjectAttachmentId = attachment.Id,
-                        SharedAt = now,
-                        CreatedByUserId = resolved.Actor.UserId
-                    });
-                }
+                    Id = "tid_" + Guid.NewGuid().ToString("N"),
+                    TenderInvitationId = invitation.Id,
+                    ProjectAttachmentId = attachment.Id,
+                    SharedAt = now,
+                    CreatedByUserId = resolved.Actor.UserId
+                });
+                changesPending = true;
             }
+
+            if (pmByOrg.TryGetValue(invitation.OrgId, out var pmUserId) && activeUsers.Contains(pmUserId))
+            {
+                db.Set<Notification>().Add(new Notification
+                {
+                    Id = "ntf_" + Guid.NewGuid().ToString("N"),
+                    RecipientUserId = pmUserId,
+                    Category = "TenderInvitation",
+                    Title = $"New Tender Invitation — {invitation.TenderTitle}",
+                    Body = $"You have been invited to submit a quotation by {invitation.SubmissionDeadline:yyyy-MM-dd}.",
+                    DeepLinkRoute = $"/tenders/{invitation.Id}",
+                    IsRead = false,
+                    ProjectId = projectId,
+                    SourceEntityType = nameof(TenderInvitation),
+                    SourceEntityId = invitation.Id,
+                    CreatedAt = now
+                });
+                changesPending = true;
+            }
+        }
+
+        if (changesPending)
+        {
             await db.SaveChangesAsync(cancellationToken);
         }
 
@@ -754,6 +893,13 @@ public static class TenderCoreEndpoints
             .Select(a => new { a.Id, a.FileName })
             .ToListAsync(cancellationToken);
 
+        var nowUtc = DateTimeOffset.UtcNow;
+        var primaryRound = rounds.FirstOrDefault();
+        var primaryInv = outcome.Invitations.FirstOrDefault();
+        var primaryTiming = primaryInv is not null
+            ? TenderResponseMaps.ResolveTimingWindows(primaryInv, rounds.FirstOrDefault(r => r.Id == primaryInv.TenderRoundId) ?? primaryRound)
+            : (ExpiresAt: (DateTimeOffset?)null, AwardClosesAt: (DateTimeOffset?)null, SubmissionWindowDays: 5, AwardWindowDays: 10);
+
         var enrichedInvitations = outcome.Invitations.Select(inv =>
         {
             orgs.TryGetValue(inv.OrgId, out var org);
@@ -761,11 +907,17 @@ public static class TenderCoreEndpoints
             {
                 quotesByOrg.TryGetValue(inv.OrgId, out quote);
             }
+<<<<<<< HEAD
+=======
+            var invRound = rounds.FirstOrDefault(r => r.Id == inv.TenderRoundId) ?? primaryRound;
+            var timing = TenderResponseMaps.ResolveTimingWindows(inv, invRound);
+>>>>>>> origin/develop
             var effectiveQuotationId = quote?.Id ?? inv.SubmittedQuotationId;
             var effectiveStatus = inv.Status switch
             {
                 InvitationStatuses.Awarded or InvitationStatuses.NotSelected or "Cancelled" or "Declined" or "Expired" => inv.Status,
                 _ when quote is not null => "QuoteSubmitted",
+                InvitationStatuses.Invited when nowUtc > timing.ExpiresAt => "Expired",
                 InvitationStatuses.Invited => "PendingResponse",
                 _ => inv.Status
             };
@@ -787,6 +939,11 @@ public static class TenderCoreEndpoints
                 contractorLogo = org?.CoverImageUrl ?? "assets/images/phase1/contractor_logo.png",
                 status = effectiveStatus,
                 submissionDeadline = inv.SubmissionDeadline.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                submissionDeadlineAt = timing.ExpiresAt.ToString("O"),
+                expiresAt = timing.ExpiresAt.ToString("O"),
+                awardClosesAt = timing.AwardClosesAt.ToString("O"),
+                submissionWindowDays = timing.SubmissionWindowDays,
+                awardWindowDays = timing.AwardWindowDays,
                 submittedQuotationId = effectiveQuotationId,
                 quotationId = effectiveQuotationId,
                 quotedAmountMinorUnits = quote?.TotalBidMinorUnits,
@@ -801,6 +958,11 @@ public static class TenderCoreEndpoints
             projectId,
             projectTitle = project?.Title ?? "Project Tender",
             projectDistrict = project?.District ?? "Colombo",
+            submissionWindowDays = primaryTiming.SubmissionWindowDays,
+            awardWindowDays = primaryTiming.AwardWindowDays,
+            submissionDeadlineAt = primaryTiming.ExpiresAt?.ToString("O"),
+            awardClosesAt = primaryTiming.AwardClosesAt?.ToString("O"),
+            createdAt = primaryRound?.CreatedAt.ToString("O"),
             sharedAttachmentIds = sharedAttachments.Select(a => a.Id).ToArray(),
             sharedAttachmentNames = sharedAttachments.Select(a => a.FileName).ToArray(),
             rounds,
@@ -825,10 +987,10 @@ public static class TenderCoreEndpoints
         }
 
         var activeAgreement = await db.Set<Agreement>().AsNoTracking()
-            .AnyAsync(a => a.ProjectId == round.ProjectId && a.OwnerSigned && a.ContractorSigned, cancellationToken);
+            .AnyAsync(a => a.ProjectId == round.ProjectId && a.Status != "Cancelled" && a.Status != "Superseded", cancellationToken);
         if (activeAgreement)
         {
-            return ProblemResult("transition-rejected", http.TraceIdentifier, "Cannot cancel a tender after mutual agreement confirmation.");
+            return ProblemResult("transition-rejected", http.TraceIdentifier, "Cancel the pending agreement before cancelling this tender round.");
         }
 
         var now = DateTimeOffset.UtcNow;
@@ -850,6 +1012,14 @@ public static class TenderCoreEndpoints
             foreach (var doc in docsToRevoke)
             {
                 doc.RevokedAt = now;
+            }
+            var draftQuotes = await db.Set<Quotation>()
+                .Where(q => invIds.Contains(q.TenderInvitationId) && q.Status == QuotationStatuses.Draft)
+                .ToListAsync(cancellationToken);
+            foreach (var dq in draftQuotes)
+            {
+                dq.Status = "Withdrawn";
+                dq.UpdatedAt = now;
             }
         }
         await db.SaveChangesAsync(cancellationToken);
@@ -1061,11 +1231,16 @@ public static class TenderCoreEndpoints
             .Where(d => d.category != "CoverPhoto" && d.category != "ScopeDescription" && d.name != "tender-description.txt")
             .ToListAsync(cancellationToken);
 
+        var nowUtc = DateTimeOffset.UtcNow;
         var enriched = invitations.Select(inv =>
         {
             projects.TryGetValue(inv.ProjectId, out var proj);
             rounds.TryGetValue(inv.TenderRoundId, out var rnd);
             orgs.TryGetValue(inv.OrgId, out var org);
+            var timing = TenderResponseMaps.ResolveTimingWindows(inv, rnd);
+            var effectiveInboxStatus = inv.Status == "Invited"
+                ? (nowUtc > timing.ExpiresAt ? "Expired" : "PendingResponse")
+                : inv.Status;
             User? owner = proj?.OwnerUserId != null && owners.TryGetValue(proj.OwnerUserId, out var ow) ? ow : null;
             var scopeVer = rnd?.ScopeVersion ?? 1;
             var roundAddenda = addenda.Where(a => a.TenderRoundId == inv.TenderRoundId).ToList();
@@ -1091,12 +1266,14 @@ public static class TenderCoreEndpoints
                 isDirectRequest = string.Equals(rnd?.Kind, "Direct", StringComparison.OrdinalIgnoreCase) || string.Equals(rnd?.Kind, "DirectQuotation", StringComparison.OrdinalIgnoreCase),
                 scopeVersion = scopeVer,
                 acknowledgedScopeVersion = Math.Min(scopeVer, ackedVer),
-                submissionWindowDays = 7,
-                acceptanceValidityDays = 14,
+                submissionWindowDays = timing.SubmissionWindowDays,
+                awardWindowDays = timing.AwardWindowDays,
+                acceptanceValidityDays = timing.AwardWindowDays,
                 sentAt = inv.CreatedAt.ToString("O"),
-                expiresAt = inv.SubmissionDeadline.ToDateTime(new TimeOnly(23, 59, 59), DateTimeKind.Utc).ToString("O"),
-                awardClosesAt = inv.SubmissionDeadline.ToString("yyyy-MM-dd"),
-                status = inv.Status == "Invited" ? "PendingResponse" : inv.Status,
+                expiresAt = timing.ExpiresAt.ToString("O"),
+                submissionDeadlineAt = timing.ExpiresAt.ToString("O"),
+                awardClosesAt = timing.AwardClosesAt.ToString("O"),
+                status = effectiveInboxStatus,
                 ownerBudgetDisclosedLkr = ownerBudget,
                 declineExplanation = inv.DeclinedReason,
                 ownerName = owner?.FullName ?? "Project Owner",
@@ -1199,9 +1376,16 @@ public static class TenderCoreEndpoints
             && string.Equals(project.Status, "Active", StringComparison.OrdinalIgnoreCase)
             && string.Equals(project.AwardedContractorOrgId, invitation.OrgId, StringComparison.Ordinal);
 
+        var timing = TenderResponseMaps.ResolveTimingWindows(invitation, round);
         return JsonResult(StatusCodes.Status200OK, new
         {
-            invitation = TenderResponseMaps.Invitation(invitation),
+            invitation = TenderResponseMaps.Invitation(invitation, round),
+            submissionWindowDays = timing.SubmissionWindowDays,
+            awardWindowDays = timing.AwardWindowDays,
+            acceptanceValidityDays = timing.AwardWindowDays,
+            sentAt = invitation.CreatedAt.ToString("O"),
+            expiresAt = timing.ExpiresAt.ToString("O"),
+            awardClosesAt = timing.AwardClosesAt.ToString("O"),
             project = project is null ? null : new
             {
                 project.Id,
@@ -1294,10 +1478,80 @@ public static class TenderCoreEndpoints
         });
     }
 
+    private static async Task<IResult?> ValidateQuotationWindowAsync(
+        BuildZyncDbContext db,
+        string invitationId,
+        bool isRevision,
+        bool requireAddendumAck,
+        string traceId,
+        CancellationToken cancellationToken)
+    {
+        var invitation = await db.Set<TenderInvitation>().AsNoTracking()
+            .FirstOrDefaultAsync(i => i.Id == invitationId, cancellationToken);
+        if (invitation is null) return ProblemResult("not-found", traceId);
+
+        if (invitation.Status is "Cancelled" or "Declined" or "Expired" or "Awarded" or "NotSelected")
+        {
+            return ProblemResult("invalid-transition", traceId, $"Cannot prepare or submit a quotation when invitation status is {invitation.Status}.");
+        }
+
+        if (isRevision && invitation.Status is not ("Accepted" or "QuoteSubmitted" or "Invited"))
+        {
+            return ProblemResult("invalid-transition", traceId);
+        }
+
+        var round = await db.Set<TenderRound>().AsNoTracking()
+            .FirstOrDefaultAsync(r => r.Id == invitation.TenderRoundId, cancellationToken);
+        if (round is null || !string.Equals(round.Status, RoundStatuses.Open, StringComparison.OrdinalIgnoreCase))
+        {
+            return ProblemResult("invalid-transition", traceId, "This tender round is no longer open for quotations.");
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var today = DateOnly.FromDateTime(now.UtcDateTime);
+        var timing = TenderResponseMaps.ResolveTimingWindows(invitation, round);
+        if (invitation.SubmissionDeadline < today || now > timing.ExpiresAt)
+        {
+            return ProblemResult("invalid-transition", traceId, "The tender submission deadline has passed.");
+        }
+
+        var hasAgreement = await db.Set<Agreement>().AsNoTracking()
+            .AnyAsync(a => a.ProjectId == invitation.ProjectId && a.Status != "Cancelled" && a.Status != "Superseded", cancellationToken);
+        if (hasAgreement)
+        {
+            return ProblemResult("invalid-transition", traceId, "A quotation selection/agreement is already active for this project.");
+        }
+
+        var org = await db.Organisations.AsNoTracking()
+            .FirstOrDefaultAsync(o => o.Id == invitation.OrgId, cancellationToken);
+        if (org is null || !PrivateInvitationRules.IsEligible(org, today))
+        {
+            return ProblemResult("firm-ineligible", traceId, "Contractor firm verification is missing, revoked, or expired.");
+        }
+
+        if (requireAddendumAck && round.ScopeVersion > 1)
+        {
+            var ackSummaries = await db.Set<AuditLogEvent>().AsNoTracking()
+                .Where(a => a.EntityType == nameof(TenderInvitation)
+                         && a.EntityId == invitation.Id
+                         && a.ActionType == "AddendumAcknowledged")
+                .Select(a => a.Summary)
+                .ToListAsync(cancellationToken);
+            var maxAck = ackSummaries.Count == 0 ? 1 : ackSummaries.Max(ParseAcknowledgedVersion);
+            if (maxAck < round.ScopeVersion)
+            {
+                return ProblemResult("invalid-transition", traceId, $"Acknowledge tender addendum v{round.ScopeVersion} before submitting your quotation.");
+            }
+        }
+
+        return null;
+    }
+
     private static async Task<IResult> CreateQuotation(
         string tenderId,
         HttpContext http,
         QuotationApplicationService service,
+        BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
@@ -1309,6 +1563,9 @@ public static class TenderCoreEndpoints
 
         var mapped = TenderRequestMaps.Quotation(tenderId, req);
         if (!mapped.Accepted) return ProblemResult(mapped.Failure, http.TraceIdentifier);
+
+        var windowError = await ValidateQuotationWindowAsync(db, tenderId, isRevision: false, requireAddendumAck: false, http.TraceIdentifier, cancellationToken);
+        if (windowError is not null) return windowError;
 
         var outcome = await service.CreateAsync(resolved.Actor, mapped.Value!, cancellationToken);
         if (!outcome.Succeeded || outcome.Quotation is null || outcome.Lines is null)
@@ -1349,6 +1606,7 @@ public static class TenderCoreEndpoints
         HttpContext http,
         QuotationApplicationService service,
         IQuotationStore quoteStore,
+        BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
@@ -1367,6 +1625,9 @@ public static class TenderCoreEndpoints
         var mapped = TenderRequestMaps.Quotation(existing.TenderInvitationId, req);
         if (!mapped.Accepted) return ProblemResult(mapped.Failure, http.TraceIdentifier);
 
+        var windowError = await ValidateQuotationWindowAsync(db, existing.TenderInvitationId, isRevision: existing.VersionNo > 1, requireAddendumAck: false, http.TraceIdentifier, cancellationToken);
+        if (windowError is not null) return windowError;
+
         var outcome = await service.ReplaceDraftAsync(resolved.Actor, quotationId, mapped.Value!, precondition.RowVersion, cancellationToken);
         if (!outcome.Succeeded || outcome.Quotation is null || outcome.Lines is null)
         {
@@ -1381,6 +1642,7 @@ public static class TenderCoreEndpoints
         string quotationId,
         HttpContext http,
         QuotationApplicationService service,
+        IQuotationStore quoteStore,
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
@@ -1394,18 +1656,44 @@ public static class TenderCoreEndpoints
         var (ok, req) = await ReadJsonAsync<TenderAcceptRequest>(http.Request, cancellationToken);
         if (!ok) return ProblemResult("invalid-metadata", http.TraceIdentifier);
 
+        var existingQuote = await quoteStore.FindQuotationAsync(quotationId, cancellationToken);
+        if (existingQuote is null) return ProblemResult("not-found", http.TraceIdentifier);
+        var windowError = await ValidateQuotationWindowAsync(db, existingQuote.TenderInvitationId, isRevision: existingQuote.VersionNo > 1, requireAddendumAck: true, http.TraceIdentifier, cancellationToken);
+        if (windowError is not null) return windowError;
+
         var outcome = await service.SubmitAsync(resolved.Actor, quotationId, precondition.RowVersion, req?.OrganisationId, cancellationToken);
         if (!outcome.Succeeded || outcome.Quotation is null || outcome.Lines is null)
         {
             return ProblemResult(outcome.Failure, http.TraceIdentifier);
         }
 
+        var now = DateTimeOffset.UtcNow;
         var invitation = await db.Set<TenderInvitation>().FirstOrDefaultAsync(i => i.Id == outcome.Quotation.TenderInvitationId, cancellationToken);
         if (invitation is not null)
         {
             invitation.SubmittedQuotationId = outcome.Quotation.Id;
             invitation.Status = "QuoteSubmitted";
-            invitation.UpdatedAt = DateTimeOffset.UtcNow;
+            invitation.AcceptedAt ??= now;
+            invitation.UpdatedAt = now;
+
+            var ownerExists = await db.Users.AsNoTracking().AnyAsync(u => u.Id == invitation.InvitedByUserId && u.AccountState == "Active", cancellationToken);
+            if (ownerExists)
+            {
+                db.Set<Notification>().Add(new Notification
+                {
+                    Id = "ntf_" + Guid.NewGuid().ToString("N"),
+                    RecipientUserId = invitation.InvitedByUserId,
+                    Category = "QuotationSubmitted",
+                    Title = $"Quotation v{outcome.Quotation.VersionNo} Submitted",
+                    Body = $"A contractor submitted quotation {outcome.Quotation.QuotationRefNo} for {invitation.TenderTitle}.",
+                    DeepLinkRoute = $"/projects/{outcome.Quotation.ProjectId}/tenders",
+                    IsRead = false,
+                    ProjectId = outcome.Quotation.ProjectId,
+                    SourceEntityType = nameof(Quotation),
+                    SourceEntityId = outcome.Quotation.Id,
+                    CreatedAt = now
+                });
+            }
         }
 
         db.Set<AuditLogEvent>().Add(new AuditLogEvent
@@ -1419,7 +1707,7 @@ public static class TenderCoreEndpoints
             ActorOrgId = outcome.Quotation.OrgId,
             ProjectId = outcome.Quotation.ProjectId,
             Summary = $"Submitted quotation version {outcome.Quotation.VersionNo}.",
-            OccurredAt = DateTimeOffset.UtcNow,
+            OccurredAt = now,
             RequestId = http.TraceIdentifier
         });
         await db.SaveChangesAsync(cancellationToken);
@@ -1428,10 +1716,88 @@ public static class TenderCoreEndpoints
         return JsonResult(StatusCodes.Status200OK, dto, dto.ETag);
     }
 
+    private static async Task<IResult> WithdrawQuotation(
+        string quotationId,
+        HttpContext http,
+        IQuotationStore quoteStore,
+        BuildZyncDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
+        if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
+        if (resolved.Actor.Role != ActorRole.ContractorPm) return ProblemResult("wrong-role", http.TraceIdentifier);
+
+        var quote = await db.Set<Quotation>().FirstOrDefaultAsync(q => q.Id == quotationId, cancellationToken);
+        if (quote is null) return ProblemResult("not-found", http.TraceIdentifier);
+
+        var memberships = await db.Set<OrganisationMembership>().AsNoTracking()
+            .Where(m => m.UserId == resolved.Actor.UserId)
+            .ToListAsync(cancellationToken);
+        if (!PrivateInvitationRules.ActivePmOrgIds(resolved.Actor.UserId, memberships).Contains(quote.OrgId, StringComparer.Ordinal))
+        {
+            return ProblemResult("not-found", http.TraceIdentifier);
+        }
+
+        var hasAgreement = await db.Set<Agreement>().AsNoTracking()
+            .AnyAsync(a => a.QuotationId == quote.Id && a.Status != "Cancelled" && a.Status != "Superseded", cancellationToken);
+        if (hasAgreement)
+        {
+            return ProblemResult("invalid-transition", http.TraceIdentifier, "Cannot withdraw a quotation linked to an active or pending agreement.");
+        }
+
+        if (string.Equals(quote.Status, "Withdrawn", StringComparison.Ordinal))
+        {
+            var lines = await quoteStore.ListLinesAsync(quote.Id, cancellationToken);
+            return JsonResult(StatusCodes.Status200OK, TenderResponseMaps.Quotation(quote, lines));
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        quote.Status = "Withdrawn";
+        quote.UpdatedAt = now;
+        quote.RowVersion += 1;
+
+        var invitation = await db.Set<TenderInvitation>().FirstOrDefaultAsync(i => i.Id == quote.TenderInvitationId, cancellationToken);
+        if (invitation is not null && string.Equals(invitation.SubmittedQuotationId, quote.Id, StringComparison.Ordinal))
+        {
+            var priorSubmitted = await db.Set<Quotation>().AsNoTracking()
+                .Where(q => q.TenderInvitationId == invitation.Id && q.Id != quote.Id && q.Status == QuotationStatuses.Submitted)
+                .OrderByDescending(q => q.VersionNo)
+                .FirstOrDefaultAsync(cancellationToken);
+            invitation.SubmittedQuotationId = priorSubmitted?.Id;
+            if (priorSubmitted is null && string.Equals(invitation.Status, "QuoteSubmitted", StringComparison.Ordinal))
+            {
+                invitation.Status = "Accepted";
+            }
+            invitation.UpdatedAt = now;
+        }
+
+        db.Set<AuditLogEvent>().Add(new AuditLogEvent
+        {
+            Id = "aud_" + Guid.NewGuid().ToString("N"),
+            EntityType = nameof(Quotation),
+            EntityId = quote.Id,
+            ActionType = "QuotationWithdrawn",
+            ActorUserId = resolved.Actor.UserId,
+            ActorRole = resolved.Actor.Role.ToString(),
+            ActorOrgId = quote.OrgId,
+            ProjectId = quote.ProjectId,
+            Summary = $"Contractor withdrew quotation v{quote.VersionNo}.",
+            OccurredAt = now,
+            RequestId = http.TraceIdentifier
+        });
+        await db.SaveChangesAsync(cancellationToken);
+
+        var remainingLines = await quoteStore.ListLinesAsync(quote.Id, cancellationToken);
+        var dto = TenderResponseMaps.Quotation(quote, remainingLines);
+        return JsonResult(StatusCodes.Status200OK, dto, dto.ETag);
+    }
+
     private static async Task<IResult> ReviseQuotation(
         string quotationId,
         HttpContext http,
         QuotationApplicationService service,
+        IQuotationStore quoteStore,
+        BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
@@ -1440,6 +1806,11 @@ public static class TenderCoreEndpoints
 
         var (ok, req) = await ReadJsonAsync<TenderAcceptRequest>(http.Request, cancellationToken);
         if (!ok) return ProblemResult("invalid-metadata", http.TraceIdentifier);
+
+        var existingQuote = await quoteStore.FindQuotationAsync(quotationId, cancellationToken);
+        if (existingQuote is null) return ProblemResult("not-found", http.TraceIdentifier);
+        var windowError = await ValidateQuotationWindowAsync(db, existingQuote.TenderInvitationId, isRevision: true, requireAddendumAck: false, http.TraceIdentifier, cancellationToken);
+        if (windowError is not null) return windowError;
 
         var outcome = await service.ReviseAsync(resolved.Actor, quotationId, req?.OrganisationId, cancellationToken);
         if (!outcome.Succeeded || outcome.Quotation is null || outcome.Lines is null)
@@ -1889,6 +2260,9 @@ public static class TenderCoreEndpoints
         ICompanyVaultStore vaultStore,
         IInvitationClock clock,
         BuildZyncDbContext db,
+        BuildZync.Application.Features.CompanyVault.IVaultDocumentChunker chunker,
+        BuildZync.Application.Features.CompanyVault.IVaultEmbeddingProvider embeddingProvider,
+        BuildZync.Infrastructure.Persistence.CompanyVault.EfVaultChunkStore chunkStore,
         CancellationToken cancellationToken)
     {
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
@@ -1963,7 +2337,7 @@ public static class TenderCoreEndpoints
             DocType = result.Plan.DocType,
             MimeType = result.Plan.MimeType,
             Status = VaultDocumentStates.Indexed,
-            ChunkCount = Math.Max(1, result.Plan.ChunkCount),
+            ChunkCount = 0,
             UploadedByUserId = resolved.Actor.UserId,
             FileAssetId = string.IsNullOrWhiteSpace(result.Plan.FileAssetId) ? null : result.Plan.FileAssetId,
             CreatedAt = now
@@ -1971,7 +2345,23 @@ public static class TenderCoreEndpoints
         db.Set<CompanyAiKnowledgeDoc>().Add(doc);
         await db.SaveChangesAsync(cancellationToken);
 
-        return JsonResult(StatusCodes.Status201Created, new { plan = result.Plan with { Persisted = true, VaultId = vault.Id }, document = doc });
+        var docVersion = BuildZync.Domain.Modules.Advisory.CompanyVaultRules.VersionOf(doc);
+        var chunkCount = await chunkStore.IndexDocumentTextAsync(
+            result.Plan.OrgId,
+            vault.Id,
+            doc.Id,
+            docVersion,
+            $"{result.Plan.DocumentTitle} ({result.Plan.DocType})",
+            chunker,
+            embeddingProvider,
+            cancellationToken);
+        if (chunkCount > 0)
+        {
+            doc.ChunkCount = chunkCount;
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        return JsonResult(StatusCodes.Status201Created, new { plan = result.Plan with { Persisted = true, VaultId = vault.Id, ChunkCount = doc.ChunkCount }, document = doc });
     }
 
     private static async Task<IResult> VaultQuery(
@@ -2108,6 +2498,12 @@ public static class TenderCoreEndpoints
         }
 
         var now = DateTimeOffset.UtcNow;
+        var trackedProject = await db.Projects.FirstOrDefaultAsync(p => p.Id == read.Project.Id, cancellationToken);
+        if (trackedProject is not null)
+        {
+            trackedProject.DraftReadinessPct = 100;
+            trackedProject.UpdatedAt = now;
+        }
         db.Set<ProjectStatusHistory>().Add(new ProjectStatusHistory
         {
             Id = "psh_" + Guid.NewGuid().ToString("N"),
@@ -2328,8 +2724,34 @@ public static class TenderCoreEndpoints
             return ProblemResult("invalid-metadata", http.TraceIdentifier, "Rejection reason is required.");
         }
 
-        // Preserve immutable submitted quotation; append owner feedback as pre-award clarification & audit event
+        var hasAgreement = await db.Set<Agreement>().AsNoTracking()
+            .AnyAsync(a => a.QuotationId == quote.Id && a.Status != "Cancelled" && a.Status != "Superseded", cancellationToken);
+        if (hasAgreement)
+        {
+            return ProblemResult("invalid-transition", http.TraceIdentifier, "Cannot reject a quotation that already has a pending or active agreement.");
+        }
+
+        // Persist Rejected status on the submitted quotation, revert invitation if no other active bid remains, and notify Contractor
         var now = DateTimeOffset.UtcNow;
+        quote.Status = "Rejected";
+        quote.UpdatedAt = now;
+        quote.RowVersion += 1;
+
+        var invitation = await db.Set<TenderInvitation>().FirstOrDefaultAsync(i => i.Id == quote.TenderInvitationId, cancellationToken);
+        if (invitation is not null && string.Equals(invitation.SubmittedQuotationId, quote.Id, StringComparison.Ordinal))
+        {
+            var priorSubmitted = await db.Set<Quotation>().AsNoTracking()
+                .Where(q => q.TenderInvitationId == invitation.Id && q.Id != quote.Id && q.Status == QuotationStatuses.Submitted)
+                .OrderByDescending(q => q.VersionNo)
+                .FirstOrDefaultAsync(cancellationToken);
+            invitation.SubmittedQuotationId = priorSubmitted?.Id;
+            if (priorSubmitted is null && string.Equals(invitation.Status, "QuoteSubmitted", StringComparison.Ordinal))
+            {
+                invitation.Status = "Accepted";
+            }
+            invitation.UpdatedAt = now;
+        }
+
         var note = new QuotationClarification
         {
             Id = "clr_" + Guid.NewGuid().ToString("N"),
@@ -2340,6 +2762,25 @@ public static class TenderCoreEndpoints
             SentAt = now
         };
         db.Set<QuotationClarification>().Add(note);
+
+        if (!string.IsNullOrWhiteSpace(quote.SubmittedByUserId)
+            && await db.Users.AsNoTracking().AnyAsync(u => u.Id == quote.SubmittedByUserId && u.AccountState == "Active", cancellationToken))
+        {
+            db.Set<Notification>().Add(new Notification
+            {
+                Id = "ntf_" + Guid.NewGuid().ToString("N"),
+                RecipientUserId = quote.SubmittedByUserId,
+                Category = "QuotationDeclined",
+                Title = "Quotation Declined by Project Owner",
+                Body = $"Your quotation {quote.QuotationRefNo} was declined: {req.Reason.Trim()}",
+                DeepLinkRoute = $"/tenders/{quote.TenderInvitationId}",
+                IsRead = false,
+                ProjectId = quote.ProjectId,
+                SourceEntityType = nameof(Quotation),
+                SourceEntityId = quote.Id,
+                CreatedAt = now
+            });
+        }
 
         db.Set<AuditLogEvent>().Add(new AuditLogEvent
         {
@@ -2358,7 +2799,7 @@ public static class TenderCoreEndpoints
         });
         await db.SaveChangesAsync(cancellationToken);
 
-        return JsonResult(StatusCodes.Status200OK, new { status = "Declined", quotationId = quote.Id, recordedAt = now });
+        return JsonResult(StatusCodes.Status200OK, new { status = "Rejected", quotationId = quote.Id, recordedAt = now });
     }
 
     private static Task<IResult> ListClarificationsByQuery(

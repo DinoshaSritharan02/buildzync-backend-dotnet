@@ -26,7 +26,8 @@ public sealed record SelectQuotationRequest(
 
 public sealed record ReviseAgreementRequest(
     long AgreedContractSumMinorUnits,
-    long? ExpectedRowVersion = null);
+    long? ExpectedRowVersion = null,
+    string? AmendmentReason = null);
 
 public sealed record AgreementConfirmRequest(
     int ExpectedVersion,
@@ -96,6 +97,13 @@ public static class AgreementLifecycleEndpoints
             .WithTags("Owner - Tender & Agreements")
             .RequireAuthorization();
         endpoints.MapPost("/v1/contractor/agreements/{agreementId}/sign", ConfirmContractorAgreement)
+            .WithTags("Contractor - Tender & Agreements")
+            .RequireAuthorization()
+            .RequireCors("BuildZyncSessionBrowser");
+        endpoints.MapPost("/v1/owner/agreements/{agreementId}/cancel", CancelOwnerAgreement)
+            .WithTags("Owner - Tender & Agreements")
+            .RequireAuthorization();
+        endpoints.MapPost("/v1/contractor/agreements/{agreementId}/decline", DeclineContractorAgreement)
             .WithTags("Contractor - Tender & Agreements")
             .RequireAuthorization()
             .RequireCors("BuildZyncSessionBrowser");
@@ -285,7 +293,7 @@ public static class AgreementLifecycleEndpoints
         }
 
         var outcome = await service.ReviseAgreementAsync(
-            resolved.Actor, agreementId, req.AgreedContractSumMinorUnits, expectedRowVersion, http.TraceIdentifier, cancellationToken);
+            resolved.Actor, agreementId, req.AgreedContractSumMinorUnits, expectedRowVersion, http.TraceIdentifier, cancellationToken, req.AmendmentReason);
         return await MapOutcomeAsync(outcome, db, http.TraceIdentifier, cancellationToken);
     }
 
@@ -342,6 +350,41 @@ public static class AgreementLifecycleEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken) =>
         ConfirmPartyAsync(agreementId, ActorRole.ContractorPm, http, service, db, cancellationToken);
+
+    private static Task<IResult> CancelOwnerAgreement(
+        string agreementId,
+        HttpContext http,
+        EfAgreementLifecycleService service,
+        BuildZyncDbContext db,
+        CancellationToken cancellationToken) =>
+        DeclineOrCancelPartyAsync(agreementId, ActorRole.Owner, http, service, db, cancellationToken);
+
+    private static Task<IResult> DeclineContractorAgreement(
+        string agreementId,
+        HttpContext http,
+        EfAgreementLifecycleService service,
+        BuildZyncDbContext db,
+        CancellationToken cancellationToken) =>
+        DeclineOrCancelPartyAsync(agreementId, ActorRole.ContractorPm, http, service, db, cancellationToken);
+
+    private static async Task<IResult> DeclineOrCancelPartyAsync(
+        string agreementId,
+        ActorRole requiredRole,
+        HttpContext http,
+        EfAgreementLifecycleService service,
+        BuildZyncDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
+        if (resolved.Actor is null) return Problem(401, "unauthenticated", "Authentication required.", http.TraceIdentifier);
+        if (resolved.Actor.Role != requiredRole) return Problem(403, "wrong-role", "Forbidden for this role.", http.TraceIdentifier);
+
+        var req = await ReadJsonAsync<OwnerAmendmentRequest>(http.Request, cancellationToken);
+        var reason = !string.IsNullOrWhiteSpace(req?.Reason) ? req.Reason! : (req?.AmendmentReason ?? string.Empty);
+        var outcome = await service.DeclineOrCancelAgreementAsync(
+            resolved.Actor, agreementId, reason, http.TraceIdentifier, cancellationToken);
+        return await MapOutcomeAsync(outcome, db, http.TraceIdentifier, cancellationToken);
+    }
 
     private static async Task<IResult> ActivateAgreement(
         string agreementId,
@@ -429,8 +472,21 @@ public static class AgreementLifecycleEndpoints
         }
 
         var req = await ReadJsonAsync<CompareQuotationsAiRequest>(http.Request, cancellationToken);
+        var activeInvitationIds = await (
+            from inv in db.Set<TenderInvitation>().AsNoTracking()
+            join rnd in db.Set<TenderRound>().AsNoTracking() on inv.TenderRoundId equals rnd.Id
+            where inv.ProjectId == projectId
+                && inv.Status != "Cancelled"
+                && inv.Status != "Declined"
+                && inv.Status != "Expired"
+                && rnd.Status != "Cancelled"
+            select inv.Id
+        ).ToListAsync(cancellationToken);
+
         var allSubmitted = await db.Set<Quotation>().AsNoTracking()
-            .Where(q => q.ProjectId == projectId && q.Status == Domain.Modules.Tender.Quotations.QuotationStatuses.Submitted)
+            .Where(q => q.ProjectId == projectId
+                && q.Status == Domain.Modules.Tender.Quotations.QuotationStatuses.Submitted
+                && activeInvitationIds.Contains(q.TenderInvitationId))
             .ToListAsync(cancellationToken);
         var quotes = allSubmitted
             .GroupBy(q => q.TenderInvitationId)
@@ -458,18 +514,33 @@ public static class AgreementLifecycleEndpoints
             return Problem(400, advisory.Failure ?? "unavailable", advisory.Message, http.TraceIdentifier);
         }
 
-        var (providerState, providerError) = await ProbeProviderAsync(provider, TenderAdvisoryFeatures.QuotationComparison, http.TraceIdentifier, cancellationToken);
+        var orgLookup = await db.Organisations.AsNoTracking()
+            .Where(o => quotes.Select(q => q.OrgId).Distinct().Contains(o.Id))
+            .ToDictionaryAsync(o => o.Id, cancellationToken);
+        var budgetInfo = project.BaselineBudgetMinorUnits > 0
+            ? $"LKR {project.BaselineBudgetMinorUnits / 100.0m:N2}"
+            : "Undisclosed";
+        var compareContextLines = quotes.Select(q =>
+        {
+            var fact = advisory.Value.Facts.FirstOrDefault(f => f.QuotationId == q.Id);
+            var orgName = orgLookup.TryGetValue(q.OrgId, out var o) ? o.TradingName : "Bidder";
+            var amt = fact?.AmountMinorUnits is { } m ? $"LKR {m / 100.0m:N2}" : "Has unpriced BOQ items";
+            return $"- {orgName} (Quote {q.Id} v{q.VersionNo}): {amt}, duration={q.ProposedDurationMonths} months, validity={q.ValidityDays} days";
+        });
+        var promptContext = $"Project: {project.Title} ({project.ProjectType}, {project.District}), TargetBudget={budgetInfo}, HandoverMonths={project.RequestedHandoverMonths}.\nSubmitted quotes:\n{string.Join("\n", compareContextLines)}";
+
+        var (providerState, aiNarrative, providerError) = await ProbeProviderAsync(provider, TenderAdvisoryFeatures.QuotationComparison, promptContext, http.TraceIdentifier, cancellationToken);
         if (providerError is not null) return providerError;
 
         var pricedFacts = advisory.Value.Facts.Where(f => f.AmountMinorUnits is > 0).OrderBy(f => f.AmountMinorUnits!.Value).ToArray();
         var lowest = pricedFacts.FirstOrDefault();
         var highest = pricedFacts.LastOrDefault();
-        var orgLookup = await db.Organisations.AsNoTracking()
-            .Where(o => quotes.Select(q => q.OrgId).Distinct().Contains(o.Id))
-            .ToDictionaryAsync(o => o.Id, cancellationToken);
         var lowestQuote = lowest is null ? null : quotes.FirstOrDefault(q => q.Id == lowest.QuotationId);
         var lowestOrgName = lowestQuote is not null && orgLookup.TryGetValue(lowestQuote.OrgId, out var lo) ? lo.TradingName : "Submitted Bidder";
         var medianMinor = pricedFacts.Length == 0 ? 0L : pricedFacts[pricedFacts.Length / 2].AmountMinorUnits!.Value;
+        var summaryText = !string.IsNullOrWhiteSpace(aiNarrative)
+            ? aiNarrative
+            : $"Compared {quotes.Count} submitted quotation(s). Advisory only — selection remains solely with Owner.";
 
         return Results.Ok(new
         {
@@ -480,8 +551,9 @@ public static class AgreementLifecycleEndpoints
             advisory.Value.Facts,
             recommendedInspectFirstId = lowest?.QuotationId ?? string.Empty,
             recommendedInspectFirstName = lowest is null ? string.Empty : lowestOrgName,
-            summaryText = $"Compared {quotes.Count} submitted quotation(s). Advisory only — selection remains solely with Owner.",
-            comparisonHighlights = advisory.Value.Facts.Select(f => $"Quote {f.QuotationId} v{f.VersionNo}: {(f.AmountMinorUnits is null ? "Contains unpriced items" : $"LKR {f.AmountMinorUnits.Value / 100.0:N2}")}").ToArray(),
+            summaryText,
+            aiNarrative,
+            comparisonHighlights = advisory.Value.Facts.Select(f => $"Quote {f.QuotationId} v{f.VersionNo}: {(f.AmountMinorUnits is null ? "Contains unpriced items" : $"LKR {f.AmountMinorUnits.Value / 100.0m:N2}")}").ToArray(),
             lowestBidQuoteId = lowest?.QuotationId,
             highestBidQuoteId = highest?.QuotationId,
             medianAmountMinorUnits = medianMinor
@@ -529,7 +601,11 @@ public static class AgreementLifecycleEndpoints
             return Problem(400, advisory.Failure ?? "unavailable", advisory.Message, http.TraceIdentifier);
         }
 
-        var (providerState, providerError) = await ProbeProviderAsync(provider, TenderAdvisoryFeatures.BoqRisk, http.TraceIdentifier, cancellationToken);
+        var boqLineSummary = lines.OrderBy(l => l.SortOrder).Take(30).Select(l =>
+            $"- {l.ItemCode} | {l.Description} | qty={l.Quantity} {l.Unit} | amt={(l.AmountMinorUnits is { } a ? $"LKR {a / 100.0m:N2}" : "UNPRICED")}");
+        var boqContext = $"Quotation {quote.Id} v{quote.VersionNo}, Duration={quote.ProposedDurationMonths} months, Total=LKR {quote.TotalBidMinorUnits / 100.0m:N2}.\nBOQ Lines:\n{string.Join("\n", boqLineSummary)}\nFindings: {string.Join(", ", advisory.Value.Findings.Select(f => $"{f.Kind}:{f.LineId}"))}";
+
+        var (providerState, aiNarrative, providerError) = await ProbeProviderAsync(provider, TenderAdvisoryFeatures.BoqRisk, boqContext, http.TraceIdentifier, cancellationToken);
         if (providerError is not null) return providerError;
 
         var unpricedCount = lines.Count(l => l.AmountMinorUnits is null);
@@ -548,7 +624,10 @@ public static class AgreementLifecycleEndpoints
             quotationId,
             riskLevel,
             completenessScore = completeness,
-            summaryText = $"Inspected {lines.Count} BOQ line(s). Unpriced items: {unpricedCount}. Advisory only.",
+            summaryText = !string.IsNullOrWhiteSpace(aiNarrative)
+                ? aiNarrative
+                : $"Inspected {lines.Count} BOQ line(s). Unpriced items: {unpricedCount}. Advisory only.",
+            aiNarrative,
             riskAlerts = advisory.Value.Findings.Select(f => $"{f.Kind} (line {f.LineId})").ToArray(),
             positivePoints = unpricedCount == 0 ? new[] { "All BOQ line items have priced amounts." } : Array.Empty<string>(),
             suggestedQuestions = unpricedCount > 0 ? new[] { "Please price missing BOQ line items or confirm provisional allowances." } : new[] { "Confirm material specifications before award." },
@@ -579,7 +658,8 @@ public static class AgreementLifecycleEndpoints
             return Problem(412, explained.Failure ?? "stale-version", explained.Message, http.TraceIdentifier);
         }
 
-        var (providerState, providerError) = await ProbeProviderAsync(provider, TenderAdvisoryFeatures.AgreementExplanation, http.TraceIdentifier, cancellationToken);
+        var agrContext = $"Agreement {read.Agreement.ContractRefNo} v{read.Agreement.AgreementVersion}, Sum=LKR {read.Agreement.AgreedContractSumMinorUnits / 100.0m:N2}, Retention={read.Agreement.RetentionPct:N2}%, DLP={read.Agreement.DefectLiabilityMonths} months, Locale={req?.Locale ?? "en"}.";
+        var (providerState, aiNarrative, providerError) = await ProbeProviderAsync(provider, TenderAdvisoryFeatures.AgreementExplanation, agrContext, http.TraceIdentifier, cancellationToken);
         if (providerError is not null) return providerError;
 
         return Results.Ok(new
@@ -588,17 +668,18 @@ public static class AgreementLifecycleEndpoints
             ProviderState = providerState,
             explained.Value.AgreementId,
             explained.Value.Version,
-            explained.Value.Summary,
+            Summary = !string.IsNullOrWhiteSpace(aiNarrative) ? aiNarrative : explained.Value.Summary,
             explained.Value.LegalAdvice,
             explained.Value.ConfirmedByModel,
-            overview = explained.Value.Summary,
+            overview = !string.IsNullOrWhiteSpace(aiNarrative) ? aiNarrative : explained.Value.Summary,
+            aiNarrative,
             clauses = new[]
             {
                 new
                 {
                     clauseId = "CL-01",
                     title = "Contract Sum & Quoted Version",
-                    plainSummary = $"Locks selected quotation {read.Agreement.QuotationId} (v{read.Agreement.QuotationVersion}) at LKR {read.Agreement.AgreedContractSumMinorUnits / 100.0:N2}.",
+                    plainSummary = $"Locks selected quotation {read.Agreement.QuotationId} (v{read.Agreement.QuotationVersion}) at LKR {read.Agreement.AgreedContractSumMinorUnits / 100.0m:N2}.",
                     ownerProtectionNote = "Only the exact selected quotation version is bound; changes require a formal variation.",
                     requiresAttention = false
                 },
@@ -621,23 +702,32 @@ public static class AgreementLifecycleEndpoints
         });
     }
 
-    private static async Task<(string State, IResult? Error)> ProbeProviderAsync(
+    private static async Task<(string State, string? Narrative, IResult? Error)> ProbeProviderAsync(
         IAdvisoryModelProvider? provider,
         string featureCode,
+        string? promptContext,
         string traceId,
         CancellationToken cancellationToken)
     {
-        if (provider is null) return (TenderAdvisoryRules.ProviderUnconfigured, null);
+        if (provider is null) return (TenderAdvisoryRules.ProviderUnconfigured, null, null);
         try
         {
-            var result = await provider.CompleteAsync(featureCode, cancellationToken);
+            var result = await provider.CompleteAsync(featureCode, promptContext, cancellationToken);
+            if (result.Status == AdvisoryProviderStatus.Unavailable)
+            {
+                return (TenderAdvisoryRules.ProviderUnconfigured, null, null);
+            }
+
+            if (result.Status == AdvisoryProviderStatus.Completed && AdvisoryNarrative.TryRead(result.StructuredJson, out var narrative))
+            {
+                return ("completed", narrative, null);
+            }
+
             return result.Status switch
             {
-                AdvisoryProviderStatus.Unavailable => (TenderAdvisoryRules.ProviderUnconfigured, null),
-                AdvisoryProviderStatus.Completed when AdvisoryNarrative.TryRead(result.StructuredJson, out _) => ("completed", null),
-                AdvisoryProviderStatus.TimedOut => (TenderAdvisoryRules.ProviderUnconfigured, Problem(503, "provider-timeout", "The advisory provider timed out.", traceId)),
-                AdvisoryProviderStatus.Failed => (TenderAdvisoryRules.ProviderUnconfigured, Problem(503, "provider-failed", "The advisory provider could not be used.", traceId)),
-                _ => (TenderAdvisoryRules.ProviderUnconfigured, Problem(400, "malformed-output", "The advisory provider returned malformed output.", traceId))
+                AdvisoryProviderStatus.TimedOut => (TenderAdvisoryRules.ProviderUnconfigured, null, Problem(503, "provider-timeout", "The advisory provider timed out.", traceId)),
+                AdvisoryProviderStatus.Failed => (TenderAdvisoryRules.ProviderUnconfigured, null, Problem(503, "provider-failed", "The advisory provider could not be used.", traceId)),
+                _ => (TenderAdvisoryRules.ProviderUnconfigured, null, Problem(400, "malformed-output", "The advisory provider returned malformed output.", traceId))
             };
         }
         catch (OperationCanceledException)
@@ -646,7 +736,7 @@ public static class AgreementLifecycleEndpoints
         }
         catch (Exception)
         {
-            return (TenderAdvisoryRules.ProviderUnconfigured, Problem(503, "provider-failed", "The advisory provider could not be used.", traceId));
+            return (TenderAdvisoryRules.ProviderUnconfigured, null, Problem(503, "provider-failed", "The advisory provider could not be used.", traceId));
         }
     }
 
@@ -777,6 +867,7 @@ public static class AgreementLifecycleEndpoints
                 versionConfirmed = agreement.ContractorSigned ? agreement.AgreementVersion : (int?)null,
                 confirmedRevision = agreement.ContractorSigned ? agreement.AgreementVersion : (int?)null
             },
+            amendmentReason = amendmentAudits.FirstOrDefault()?.Rationale,
             amendmentHistory = amendmentAudits.Select(a => new
             {
                 amendmentId = a.Id,
@@ -818,7 +909,7 @@ public static class AgreementLifecycleEndpoints
             var status = outcome.Failure switch
             {
                 AgreementLifecycleFailures.Unauthenticated => 401,
-                AgreementLifecycleFailures.WrongRole => 403,
+                AgreementLifecycleFailures.WrongRole or InvitationFailures.FirmIneligible => 403,
                 AgreementLifecycleFailures.NotFound or AgreementLifecycleFailures.NotOwner => 404,
                 AgreementLifecycleFailures.StaleVersion => 412,
                 AgreementLifecycleFailures.DuplicateSelection
