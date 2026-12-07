@@ -1155,6 +1155,7 @@ public sealed class EfAgreementLifecycleService(
             {
                 contractorMemberIds.Add(orgPmUserId);
             }
+            }
             foreach (var pmUserId in contractorMemberIds)
             {
                 await EnsureProjectMembershipAsync(project.Id, pmUserId, agreement.OrgId, AccountCategories.ContractorPm, now, cancellationToken);

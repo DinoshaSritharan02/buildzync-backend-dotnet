@@ -181,6 +181,7 @@ public static class TenderCoreEndpoints
         HttpContext http,
         OwnerDraftApplicationService drafts,
         BuildZyncDbContext db,
+        IObjectStorageService storage,
         CancellationToken cancellationToken)
     {
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
@@ -218,6 +219,7 @@ public static class TenderCoreEndpoints
                      && a.Status != "ActiveConfirmed")
             .Select(a => a.ProjectId)
             .ToHashSet(StringComparer.Ordinal);
+        var coverUrls = await ResolveProjectCoverUrlsAsync(allProjIds, http, db, storage, cancellationToken);
 
         var statusFilter = http.Request.Query["status"].FirstOrDefault()?.Trim();
         if (string.Equals(statusFilter, "DRAFT", StringComparison.OrdinalIgnoreCase))
@@ -226,7 +228,29 @@ public static class TenderCoreEndpoints
                 .Where(p => string.Equals(p.Status, OwnerDraftRules.StoredDraftStatus, StringComparison.Ordinal)
                     && !activeRoundsByProject.ContainsKey(p.Id)
                     && !pendingAgreementProjectIds.Contains(p.Id))
-                .Select(TenderResponseMaps.Project)
+                .Select(p =>
+                {
+                    var mapped = TenderResponseMaps.Project(p);
+                    coverUrls.TryGetValue(p.Id, out var coverUrl);
+                    return new
+                    {
+                        id = mapped.ProjectId,
+                        projectId = mapped.ProjectId,
+                        projectCode = mapped.ProjectCode,
+                        title = mapped.Title,
+                        district = mapped.District,
+                        location = mapped.Location,
+                        projectType = mapped.ProjectType,
+                        status = mapped.Status,
+                        requestedHandoverMonths = mapped.RequestedHandoverMonths,
+                        baselineBudgetMinorUnits = mapped.BaselineBudgetMinorUnits,
+                        rowVersion = mapped.RowVersion,
+                        eTag = mapped.ETag,
+                        coverPhotoUrl = coverUrl,
+                        coverImageUrl = coverUrl,
+                        coverPhotoAsset = coverUrl
+                    };
+                })
                 .ToArray();
             return JsonResult(StatusCodes.Status200OK, new { items = draftItems });
         }
@@ -321,6 +345,8 @@ public static class TenderCoreEndpoints
                 baselineBudgetMinorUnits = mapped.BaselineBudgetMinorUnits,
                 rowVersion = mapped.RowVersion,
                 etag = mapped.ETag,
+                coverPhotoUrl = coverUrls.TryGetValue(p.Id, out var projCoverUrl) ? projCoverUrl : null,
+                coverImageUrl = projCoverUrl,
                 contractorName = org?.TradingName ?? "Awaiting Award",
                 contractorGrade = org?.CidaGrade ?? "Pending",
                 contractAmountMinorUnits = p.ApprovedContractMinorUnits,
@@ -1194,6 +1220,7 @@ public static class TenderCoreEndpoints
             }
         }
         var scopeDescriptions = await ReadScopeDescriptionsAsync(db, storage, projectIds, cancellationToken);
+        var coverUrls = await ResolveProjectCoverUrlsAsync(projectIds, http, db, storage, cancellationToken);
         var sharedDocs = await db.Set<TenderInvitationDocument>().AsNoTracking()
             .Where(d => invIds.Contains(d.TenderInvitationId) && d.RevokedAt == null)
             .Join(db.Set<ProjectAttachment>().AsNoTracking(), d => d.ProjectAttachmentId, a => a.Id, (d, a) => new
@@ -1238,6 +1265,7 @@ public static class TenderCoreEndpoints
                 projectTitle = proj?.Title ?? $"Project {inv.ProjectId}",
                 projectDistrict = proj?.District ?? "Sri Lanka",
                 projectCategory = proj?.ProjectType ?? "Residential",
+                coverImageUrl = coverUrls.TryGetValue(inv.ProjectId, out var tenderCoverUrl) ? tenderCoverUrl : null,
                 contractorOrgId = inv.OrgId,
                 contractorName = org?.TradingName ?? string.Empty,
                 isDirectRequest = string.Equals(rnd?.Kind, "Direct", StringComparison.OrdinalIgnoreCase) || string.Equals(rnd?.Kind, "DirectQuotation", StringComparison.OrdinalIgnoreCase),
@@ -1322,6 +1350,8 @@ public static class TenderCoreEndpoints
         var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == invitation.ProjectId, cancellationToken);
         var round = await db.Set<TenderRound>().AsNoTracking().FirstOrDefaultAsync(r => r.Id == invitation.TenderRoundId, cancellationToken);
         var scopeDescriptions = await ReadScopeDescriptionsAsync(db, storage, [invitation.ProjectId], cancellationToken);
+        var coverUrls = await ResolveProjectCoverUrlsAsync([invitation.ProjectId], http, db, storage, cancellationToken);
+        coverUrls.TryGetValue(invitation.ProjectId, out var singleCoverUrl);
         var documents = await db.Set<TenderInvitationDocument>()
             .AsNoTracking()
             .Where(d => d.TenderInvitationId == invitation.Id && d.RevokedAt == null)
@@ -1368,6 +1398,7 @@ public static class TenderCoreEndpoints
                 project.District,
                 location = isActivatedForOrg ? project.Location : "Disclosed upon dual agreement",
                 project.ProjectType,
+                coverImageUrl = singleCoverUrl,
                 scopeSummary = scopeDescriptions.TryGetValue(project.Id, out var scopeDesc) && !string.IsNullOrWhiteSpace(scopeDesc)
                     ? scopeDesc
                     : $"{project.ProjectType} — {project.Title} ({project.District})",
@@ -2855,6 +2886,83 @@ public static class TenderCoreEndpoints
         return string.IsNullOrWhiteSpace(quotationId)
             ? Task.FromResult(ProblemResult("invalid-metadata", http.TraceIdentifier, "quotationId query parameter is required."))
             : ListClarifications(quotationId, http, db, cancellationToken);
+    }
+
+    internal static async Task<Dictionary<string, string>> ResolveProjectCoverUrlsAsync(
+        IReadOnlyCollection<string> projectIds,
+        HttpContext http,
+        BuildZyncDbContext db,
+        IObjectStorageService storage,
+        CancellationToken cancellationToken)
+    {
+        var result = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (projectIds.Count == 0)
+        {
+            return result;
+        }
+
+        var coverRows = await db.Set<ProjectAttachment>().AsNoTracking()
+            .Where(a => projectIds.Contains(a.ProjectId) && a.Category == "CoverPhoto")
+            .OrderByDescending(a => a.CreatedAt)
+            .ToListAsync(cancellationToken);
+
+        var latestByProject = coverRows
+            .GroupBy(a => a.ProjectId, StringComparer.Ordinal)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.Ordinal);
+
+        if (latestByProject.Count == 0)
+        {
+            return result;
+        }
+
+        var assetIds = latestByProject.Values
+            .Where(a => !string.IsNullOrWhiteSpace(a.FileAssetId))
+            .Select(a => a.FileAssetId!)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        var assets = assetIds.Length == 0
+            ? new Dictionary<string, FileAsset>(StringComparer.Ordinal)
+            : await db.Set<FileAsset>().AsNoTracking()
+                .Where(f => assetIds.Contains(f.Id) && (f.StorageState == "Active" || f.StorageState == "Stored"))
+                .ToDictionaryAsync(f => f.Id, cancellationToken);
+
+        var origin = $"{http.Request.Scheme}://{http.Request.Host}";
+        var expiry = TimeSpan.FromMinutes(30);
+
+        foreach (var (projectId, att) in latestByProject)
+        {
+            if (!string.IsNullOrWhiteSpace(att.FileAssetId) && assets.TryGetValue(att.FileAssetId, out var asset))
+            {
+                try
+                {
+                    var fileName = asset.ObjectKey.Split('/').LastOrDefault() ?? att.FileName;
+                    var presigned = await storage.CreatePresignedDownloadAsync(
+                        new PresignedDownloadRequest(asset.Id, asset.ObjectKey, fileName, asset.MimeType, Inline: true, expiry),
+                        cancellationToken);
+                    var url = presigned.DownloadUrl;
+                    if (!string.IsNullOrWhiteSpace(url))
+                    {
+                        result[projectId] = url.StartsWith('/') ? $"{origin}{url}" : url;
+                        continue;
+                    }
+                }
+                catch
+                {
+                    // Non-blocking fallback
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(att.FileUrl)
+                && (att.FileUrl.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+                    || att.FileUrl.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+                    || att.FileUrl.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase)))
+            {
+                result[projectId] = att.FileUrl;
+            }
+        }
+
+        return result;
     }
 
     private static IResult ProblemResult(string? failure, string traceId, string? detail = null)

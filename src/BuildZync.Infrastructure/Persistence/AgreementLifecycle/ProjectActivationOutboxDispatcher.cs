@@ -51,7 +51,6 @@ public sealed class ProjectActivationOutboxDispatcher(
     private static readonly TimeSpan SweepInterval = TimeSpan.FromSeconds(60);
 
     private readonly IActivationOutboxSignal _signal = signal ?? new ActivationOutboxSignal();
-
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
         try
