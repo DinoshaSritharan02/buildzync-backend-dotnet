@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using BuildZync.Application.Abstractions;
 using BuildZync.Application.Identity;
 using BuildZync.Api.Endpoints.Tender;
 using BuildZync.Domain.Modules.Administration;
@@ -140,7 +141,7 @@ public static class ContractorOperationsEndpoints
         return true;
     }
 
-    private static async Task<IResult> GetDashboard(HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    private static async Task<IResult> GetDashboard(HttpContext http, BuildZyncDbContext db, IObjectStorageService storage, CancellationToken ct)
     {
         var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
@@ -269,6 +270,8 @@ public static class ContractorOperationsEndpoints
             });
         }
 
+        var coverUrls = await TenderCoreEndpoints.ResolveProjectCoverUrlsAsync(projIds, http, db, storage, ct);
+
         var projectDtos = projects.Select(p =>
         {
             var pTasks = tasks.Where(t => t.ProjectId == p.Id).ToList();
@@ -286,7 +289,7 @@ public static class ContractorOperationsEndpoints
                 acceptedProgress = accepted,
                 contractAmount = $"LKR {p.ApprovedContractMinorUnits / 100_000_000.0:0.00}M",
                 targetDate = (p.ExpectedCompletionDate ?? DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(6))).ToString("dd MMM yyyy"),
-                coverImage = "/assets/images/Project 4tos/2058710d-574f-48eb-b61c-d06277e5a9fe.webp"
+                coverImage = coverUrls.TryGetValue(p.Id, out var dashCover) ? dashCover : null
             };
         }).ToArray();
 
@@ -304,7 +307,7 @@ public static class ContractorOperationsEndpoints
         });
     }
 
-    private static async Task<IResult> ListProjects(HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    private static async Task<IResult> ListProjects(HttpContext http, BuildZyncDbContext db, IObjectStorageService storage, CancellationToken ct)
     {
         var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
@@ -328,6 +331,8 @@ public static class ContractorOperationsEndpoints
         var owners = await db.Users.AsNoTracking().Where(u => ownerIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, ct);
         var projIds = projects.Select(p => p.Id).ToArray();
         var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => projIds.Contains(t.ProjectId)).ToListAsync(ct);
+
+        var coverUrls = await TenderCoreEndpoints.ResolveProjectCoverUrlsAsync(projIds, http, db, storage, ct);
 
         var items = projects.Select(p =>
         {
@@ -353,14 +358,14 @@ public static class ContractorOperationsEndpoints
                 targetCompletionDate = (p.ExpectedCompletionDate ?? DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(8))).ToString("yyyy-MM-dd"),
                 progressPercentage = progress,
                 organisationId = orgId,
-                coverImageUrl = "/assets/images/Project 4tos/2058710d-574f-48eb-b61c-d06277e5a9fe.webp"
+                coverImageUrl = coverUrls.TryGetValue(p.Id, out var projCover) ? projCover : null
             };
         }).ToArray();
 
         return Results.Ok(new { items });
     }
 
-    private static async Task<IResult> GetProjectWorkspace(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    private static async Task<IResult> GetProjectWorkspace(string projectId, HttpContext http, BuildZyncDbContext db, IObjectStorageService storage, CancellationToken ct)
     {
         var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
@@ -395,6 +400,9 @@ public static class ContractorOperationsEndpoints
             };
         }).ToArray();
 
+        var wsCoverUrls = await TenderCoreEndpoints.ResolveProjectCoverUrlsAsync([project.Id], http, db, storage, ct);
+        wsCoverUrls.TryGetValue(project.Id, out var wsCoverUrl);
+
         return Results.Ok(new
         {
             project = new
@@ -414,14 +422,14 @@ public static class ContractorOperationsEndpoints
                 targetCompletionDate = (project.ExpectedCompletionDate ?? DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(6))).ToString("yyyy-MM-dd"),
                 progressPercentage = tasks.Count > 0 ? (int)Math.Round(tasks.Average(t => t.CompletionPct)) : 0,
                 organisationId = orgId ?? string.Empty,
-                coverImageUrl = "/assets/images/Project 4tos/2058710d-574f-48eb-b61c-d06277e5a9fe.webp"
+                coverImageUrl = wsCoverUrl
             },
             milestones = milestoneDtos,
             tasks = tasks.Select(t => MapProjectTask(t, users)).ToArray()
         });
     }
 
-    private static async Task<IResult> ListClients(HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    private static async Task<IResult> ListClients(HttpContext http, BuildZyncDbContext db, IObjectStorageService storage, CancellationToken ct)
     {
         var (_, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null) return error!;
@@ -430,7 +438,7 @@ public static class ContractorOperationsEndpoints
         var filter = http.Request.Query["filter"].FirstOrDefault()?.Trim();
         var search = http.Request.Query["search"].FirstOrDefault()?.Trim();
 
-        var summaries = await BuildClientSummariesAsync(db, orgId, ct);
+        var summaries = await BuildClientSummariesAsync(http, db, storage, orgId, ct);
         IEnumerable<InternalClientSummary> filtered = summaries;
         if (string.Equals(filter, "ACTIVE", StringComparison.OrdinalIgnoreCase))
         {
@@ -453,18 +461,18 @@ public static class ContractorOperationsEndpoints
         return Results.Ok(new { items = filtered.ToArray() });
     }
 
-    private static async Task<IResult> GetClientDetail(string clientKey, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    private static async Task<IResult> GetClientDetail(string clientKey, HttpContext http, BuildZyncDbContext db, IObjectStorageService storage, CancellationToken ct)
     {
         var (_, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null) return error!;
         if (string.IsNullOrWhiteSpace(orgId)) return Results.NotFound();
 
-        var summaries = await BuildClientSummariesAsync(db, orgId, ct);
+        var summaries = await BuildClientSummariesAsync(http, db, storage, orgId, ct);
         var match = summaries.FirstOrDefault(s => string.Equals(s.Key, clientKey, StringComparison.OrdinalIgnoreCase));
         return match is null ? Results.NotFound() : Results.Ok(match);
     }
 
-    private static async Task<IResult> GetClientKpis(HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    private static async Task<IResult> GetClientKpis(HttpContext http, BuildZyncDbContext db, IObjectStorageService storage, CancellationToken ct)
     {
         var (_, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null) return error!;
@@ -473,7 +481,7 @@ public static class ContractorOperationsEndpoints
             return Results.Ok(new { verifiedClientsCount = 0, activeSitesCount = 0, completedHandoverCount = 0 });
         }
 
-        var summaries = await BuildClientSummariesAsync(db, orgId, ct);
+        var summaries = await BuildClientSummariesAsync(http, db, storage, orgId, ct);
         return Results.Ok(new
         {
             verifiedClientsCount = summaries.Count,
@@ -482,13 +490,13 @@ public static class ContractorOperationsEndpoints
         });
     }
 
-    private static async Task<IResult> GetClientFinance(string clientKey, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    private static async Task<IResult> GetClientFinance(string clientKey, HttpContext http, BuildZyncDbContext db, IObjectStorageService storage, CancellationToken ct)
     {
         var (_, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null) return error!;
         if (string.IsNullOrWhiteSpace(orgId)) return Results.NotFound();
 
-        var summaries = await BuildClientSummariesAsync(db, orgId, ct);
+        var summaries = await BuildClientSummariesAsync(http, db, storage, orgId, ct);
         var match = summaries.FirstOrDefault(s => string.Equals(s.Key, clientKey, StringComparison.OrdinalIgnoreCase));
         if (match is null) return Results.NotFound();
 
@@ -1729,7 +1737,9 @@ public static class ContractorOperationsEndpoints
         int PendingDecisionsCount);
 
     private static async Task<List<InternalClientSummary>> BuildClientSummariesAsync(
+        HttpContext http,
         BuildZyncDbContext db,
+        IObjectStorageService storage,
         string orgId,
         CancellationToken ct)
     {
@@ -1739,6 +1749,7 @@ public static class ContractorOperationsEndpoints
         var ownerIds = projects.Select(p => p.OwnerUserId!).Distinct().ToArray();
         var owners = await db.Users.AsNoTracking().Where(u => ownerIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, ct);
         var projIds = projects.Select(p => p.Id).ToArray();
+        var coverUrls = await TenderCoreEndpoints.ResolveProjectCoverUrlsAsync(projIds, http, db, storage, ct);
         var claims = await db.Set<MilestoneClaim>().AsNoTracking().Where(c => projIds.Contains(c.ProjectId)).ToListAsync(ct);
         var payments = await db.Set<ExternalPaymentRecord>().AsNoTracking().Where(p => projIds.Contains(p.ProjectId)).ToListAsync(ct);
         var decisions = await db.Set<OwnerDecisionItem>().AsNoTracking().Where(d => projIds.Contains(d.ProjectId) && d.Status == "Pending").ToListAsync(ct);
@@ -1785,7 +1796,7 @@ public static class ContractorOperationsEndpoints
                         originalContractLkr = (pr.BaselineBudgetMinorUnits ?? pr.ApprovedContractMinorUnits) / 100,
                         approvedContractLkr = pr.ApprovedContractMinorUnits / 100,
                         targetCompletionDate = (pr.ExpectedCompletionDate ?? DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(6))).ToString("yyyy-MM-dd"),
-                        coverImageUrl = "/assets/images/Project 4tos/2058710d-574f-48eb-b61c-d06277e5a9fe.webp"
+                        coverImageUrl = coverUrls.TryGetValue(pr.Id, out var clientProjCover) ? clientProjCover : null
                     };
                 }).ToArray(),
                 ActiveCount: ownerProjects.Count(p =>

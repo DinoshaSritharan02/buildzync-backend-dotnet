@@ -2810,7 +2810,7 @@ public static class TenderCoreEndpoints
             : ListClarifications(quotationId, http, db, cancellationToken);
     }
 
-    private static async Task<Dictionary<string, string>> ResolveProjectCoverUrlsAsync(
+    internal static async Task<Dictionary<string, string>> ResolveProjectCoverUrlsAsync(
         IReadOnlyCollection<string> projectIds,
         HttpContext http,
         BuildZyncDbContext db,
