@@ -246,7 +246,7 @@ public static class TenderCoreEndpoints
                         requestedHandoverMonths = mapped.RequestedHandoverMonths,
                         baselineBudgetMinorUnits = mapped.BaselineBudgetMinorUnits,
                         rowVersion = mapped.RowVersion,
-                        etag = mapped.ETag,
+                        eTag = mapped.ETag,
                         coverPhotoUrl = coverUrl,
                         coverImageUrl = coverUrl,
                         coverPhotoAsset = coverUrl
@@ -907,11 +907,8 @@ public static class TenderCoreEndpoints
             {
                 quotesByOrg.TryGetValue(inv.OrgId, out quote);
             }
-<<<<<<< HEAD
-=======
             var invRound = rounds.FirstOrDefault(r => r.Id == inv.TenderRoundId) ?? primaryRound;
             var timing = TenderResponseMaps.ResolveTimingWindows(inv, invRound);
->>>>>>> origin/develop
             var effectiveQuotationId = quote?.Id ?? inv.SubmittedQuotationId;
             var effectiveStatus = inv.Status switch
             {
