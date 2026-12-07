@@ -72,7 +72,7 @@ public static class TenderResponseMaps
         return (expiresAt, awardClosesAt, submissionWindowDays, awardWindowDays);
     }
 
-    public static TenderRoundReceipt Round(TenderRound round, IReadOnlyList<TenderInvitation> invitations)
+    public static TenderRoundReceipt Round(TenderRound round, IReadOnlyList<TenderInvitation> invitations, bool hasAgreement = false)
     {
         var firstInv = invitations.FirstOrDefault();
         var timing = firstInv is not null ? ResolveTimingWindows(firstInv, round) : default;
@@ -86,7 +86,8 @@ public static class TenderResponseMaps
             firstInv is not null ? timing.SubmissionWindowDays : null,
             firstInv is not null ? timing.AwardWindowDays : null,
             firstInv is not null ? timing.ExpiresAt.ToString("O") : round.SubmissionDeadlineAt?.ToString("O"),
-            firstInv is not null ? timing.AwardClosesAt.ToString("O") : null);
+            firstInv is not null ? timing.AwardClosesAt.ToString("O") : null,
+            hasAgreement);
     }
 
     public static TenderInvitationItem Invitation(TenderInvitation invitation) =>

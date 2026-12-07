@@ -48,6 +48,11 @@ public sealed record OwnerAmendmentRequest(
     string? AmendmentReason = null,
     string? Reason = null);
 
+public sealed record UploadAgreementDocumentRequest(
+    string FileAssetId,
+    string? FileName = null,
+    long? ExpectedRowVersion = null);
+
 public sealed record AnalyseBoqRiskRequest(string? UntrustedText = null);
 
 public sealed record CompareQuotationsAiRequest(IReadOnlyList<string>? QuotationVersionIds = null);
@@ -90,6 +95,10 @@ public static class AgreementLifecycleEndpoints
             .WithTags("Owner - Tender & Agreements")
             .RequireAuthorization();
         endpoints.MapPost("/v1/contractor/agreements/{agreementId}/return", ReturnAgreement)
+            .WithTags("Contractor - Tender & Agreements")
+            .RequireAuthorization()
+            .RequireCors("BuildZyncSessionBrowser");
+        endpoints.MapPost("/v1/contractor/agreements/{agreementId}/document", UploadAgreementDocument)
             .WithTags("Contractor - Tender & Agreements")
             .RequireAuthorization()
             .RequireCors("BuildZyncSessionBrowser");
@@ -332,6 +341,36 @@ public static class AgreementLifecycleEndpoints
 
         var outcome = await service.ReturnAgreementAsync(
             resolved.Actor, agreementId, req.ExpectedVersion, req.ExpectedRowVersion, req.Reason, http.TraceIdentifier, cancellationToken);
+        return await MapOutcomeAsync(outcome, db, http.TraceIdentifier, cancellationToken);
+    }
+
+    private static async Task<IResult> UploadAgreementDocument(
+        string agreementId,
+        HttpContext http,
+        EfAgreementLifecycleService service,
+        BuildZyncDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
+        if (resolved.Actor is null) return Problem(401, "unauthenticated", "Authentication required.", http.TraceIdentifier);
+
+        var req = await ReadJsonAsync<UploadAgreementDocumentRequest>(http.Request, cancellationToken);
+        if (req is null || string.IsNullOrWhiteSpace(req.FileAssetId))
+        {
+            return Problem(400, "invalid-metadata", "fileAssetId is required.", http.TraceIdentifier);
+        }
+
+        long? expectedRowVersion = req.ExpectedRowVersion;
+        var ifMatch = http.Request.Headers.IfMatch.ToString();
+        if (!string.IsNullOrWhiteSpace(ifMatch))
+        {
+            var pre = TenderPreconditions.ParseIfMatch(ifMatch);
+            if (!pre.Succeeded) return Problem(400, pre.Failure ?? "precondition-malformed", "Invalid If-Match ETag.", http.TraceIdentifier);
+            expectedRowVersion = pre.RowVersion;
+        }
+
+        var outcome = await service.AttachAgreementDocumentAsync(
+            resolved.Actor, agreementId, req.FileAssetId, req.FileName, expectedRowVersion, http.TraceIdentifier, cancellationToken);
         return await MapOutcomeAsync(outcome, db, http.TraceIdentifier, cancellationToken);
     }
 
@@ -784,10 +823,37 @@ public static class AgreementLifecycleEndpoints
         };
 
         var isActive = outcome.ProjectActivated || agreement.ActivatedAt is not null || string.Equals(agreement.Status, "Activated", StringComparison.OrdinalIgnoreCase) || string.Equals(agreement.Status, "ActiveConfirmed", StringComparison.OrdinalIgnoreCase) || string.Equals(project?.Status, AgreementLifecyclePolicy.ActiveStatusLabel, StringComparison.OrdinalIgnoreCase);
+
+        string? uploadedAssetId = ParseFileAssetIdFromDocumentUrl(agreement.ContractDocumentUrl);
+        BuildZync.Domain.Modules.Administration.FileAsset? docAsset = null;
+        if (!string.IsNullOrWhiteSpace(uploadedAssetId))
+        {
+            docAsset = await db.Set<BuildZync.Domain.Modules.Administration.FileAsset>().AsNoTracking()
+                .FirstOrDefaultAsync(f => f.Id == uploadedAssetId && (f.StorageState == "Active" || f.StorageState == "Stored"), ct);
+        }
+
+        var hasRealFileUrl = !string.IsNullOrWhiteSpace(agreement.ContractDocumentUrl)
+            && !agreement.ContractDocumentUrl.StartsWith("buildzync://", StringComparison.OrdinalIgnoreCase);
+
+        var hasUploadedDocument = docAsset is not null || (hasRealFileUrl && uploadedAssetId is null);
+        string? resolvedDocumentName = docAsset is not null
+            ? (await db.Set<BuildZync.Domain.Modules.Administration.AuditLogEvent>().AsNoTracking()
+                .Where(a => a.EntityId == agreement.Id && a.ActionType == "AgreementDocumentUploaded" && a.Rationale != null)
+                .OrderByDescending(a => a.OccurredAt)
+                .Select(a => a.Rationale)
+                .FirstOrDefaultAsync(ct)
+                ?? docAsset.ObjectKey.Split('/').LastOrDefault()
+                ?? $"Agreement-{agreement.ContractRefNo}.pdf")
+            : (hasUploadedDocument ? Path.GetFileName(agreement.ContractDocumentUrl) : null);
+        string? resolvedDocumentUrl = docAsset is not null
+            ? $"/v1/files/{docAsset.Id}/download-url"
+            : (hasUploadedDocument ? agreement.ContractDocumentUrl : null);
+
         var flutterStatus = isActive
             ? "active"
             : agreement.Status switch
             {
+                "Cancelled" or "Declined" => "cancelled",
                 "ReturnedForAmendment" or "AmendmentRequested" => "amendmentRequested",
                 "OwnerConfirmed" or "OwnerSigned" or "PendingContractor" => "pendingContractor",
                 "ContractorConfirmed" or "ContractorSigned" or "PendingOwner" => "pendingOwner",
@@ -827,7 +893,12 @@ public static class AgreementLifecycleEndpoints
             retentionPercentage = agreement.RetentionPct,
             agreedContractSumMinorUnits = agreement.AgreedContractSumMinorUnits.ToString(CultureInfo.InvariantCulture),
             agreedAmountMinorUnits = agreement.AgreedContractSumMinorUnits,
-            agreementDocumentName = $"BuildZync-Agreement-{agreement.ContractRefNo}.pdf",
+            hasUploadedDocument,
+            agreementDocumentName = resolvedDocumentName,
+            agreementDocumentUrl = resolvedDocumentUrl,
+            agreementDocumentFileAssetId = docAsset?.Id,
+            agreementDocumentSizeBytes = docAsset?.SizeBytes,
+            agreementDocumentUploadedAt = docAsset?.CreatedAt,
             retentionPct = agreement.RetentionPct,
             defectLiabilityMonths = agreement.DefectLiabilityMonths,
             paymentScheduleSummary,
@@ -988,6 +1059,20 @@ public static class AgreementLifecycleEndpoints
         {
             return default;
         }
+    }
+
+    private static string? ParseFileAssetIdFromDocumentUrl(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        const string prefix = "/v1/files/";
+        if (!url.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) return null;
+        var rest = url[prefix.Length..];
+        var slashIdx = rest.IndexOf('/');
+        if (slashIdx <= 0) return null;
+        var suffix = rest[(slashIdx + 1)..];
+        if (!suffix.StartsWith("download-url", StringComparison.OrdinalIgnoreCase)) return null;
+        var candidate = rest[..slashIdx].Trim();
+        return string.IsNullOrWhiteSpace(candidate) ? null : candidate;
     }
 
     private sealed class AgreementEtagResult(int statusCode, object body, string? etag, string contentType = "application/json") : IResult

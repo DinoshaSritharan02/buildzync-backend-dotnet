@@ -67,6 +67,15 @@ public sealed class EfPrivateInvitationStore(BuildZyncDbContext db) : IPrivateIn
         string expectedStatus,
         CancellationToken cancellationToken)
     {
+        var roundOpen = await db.Set<TenderRound>().AsNoTracking()
+            .AnyAsync(r => r.Id == updated.TenderRoundId && r.Status == RoundStatuses.Open, cancellationToken);
+        var hasAgreement = await db.Set<Agreement>().AsNoTracking()
+            .AnyAsync(a => a.ProjectId == updated.ProjectId && a.Status != "Cancelled" && a.Status != "Superseded", cancellationToken);
+        if (!roundOpen || hasAgreement)
+        {
+            return false;
+        }
+
         if (!db.Database.IsRelational())
         {
             var current = await db.Set<TenderInvitation>()

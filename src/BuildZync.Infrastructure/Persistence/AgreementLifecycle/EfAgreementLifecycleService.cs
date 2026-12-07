@@ -218,6 +218,77 @@ public sealed class EfAgreementLifecycleService(
         };
 
         db.Set<Agreement>().Add(agreement);
+
+        // Immediately close the tender round, mark the winning invitation Awarded,
+        // and automatically close/cancel competing invitations & draft quotations for other contractors.
+        var trackedRound = await db.Set<TenderRound>()
+            .FirstOrDefaultAsync(r => r.Id == tenderId, cancellationToken);
+        if (trackedRound is not null && !string.Equals(trackedRound.Status, "Cancelled", StringComparison.OrdinalIgnoreCase))
+        {
+            trackedRound.Status = "Awarded";
+        }
+
+        var closedRivalsCount = 0;
+        if (invitation is not null)
+        {
+            var winningInv = await db.Set<TenderInvitation>()
+                .FirstOrDefaultAsync(i => i.Id == invitation.Id, cancellationToken);
+            if (winningInv is not null)
+            {
+                winningInv.Status = InvitationStatuses.Awarded;
+                winningInv.SubmittedQuotationId = quotation.Id;
+                winningInv.UpdatedAt = now;
+            }
+
+            var rivalInvitations = await db.Set<TenderInvitation>()
+                .Where(i => i.TenderRoundId == invitation.TenderRoundId
+                         && i.Id != invitation.Id
+                         && (i.Status == InvitationStatuses.Invited || i.Status == "Accepted" || i.Status == "QuoteSubmitted"))
+                .ToListAsync(cancellationToken);
+
+            if (rivalInvitations.Count > 0)
+            {
+                closedRivalsCount = rivalInvitations.Count;
+                var rivalInvIds = rivalInvitations.Select(r => r.Id).ToArray();
+                var rivalOrgIds = rivalInvitations.Select(r => r.OrgId).Distinct(StringComparer.Ordinal).ToArray();
+                var rivalPmMap = rivalOrgIds.Length == 0
+                    ? new Dictionary<string, string>(StringComparer.Ordinal)
+                    : await db.Organisations.AsNoTracking()
+                        .Where(o => rivalOrgIds.Contains(o.Id) && o.OwnerPmUserId != null)
+                        .ToDictionaryAsync(o => o.Id, o => o.OwnerPmUserId!, cancellationToken);
+
+                foreach (var rival in rivalInvitations)
+                {
+                    rival.Status = InvitationStatuses.NotSelected;
+                    rival.UpdatedAt = now;
+                    if (rivalPmMap.TryGetValue(rival.OrgId, out var rivalPmId))
+                    {
+                        await EnqueueNotificationIfActiveUserAsync(
+                            rivalPmId,
+                            "TenderClosed",
+                            $"Tender Closed — {project.Title}",
+                            "The Project Owner selected another contractor and moved to the Agreement stage. Your invitation and any pending draft are now closed.",
+                            $"/tenders/{rival.Id}",
+                            project.Id,
+                            nameof(TenderInvitation),
+                            rival.Id,
+                            now,
+                            cancellationToken);
+                    }
+                }
+
+                var rivalDrafts = await db.Set<Quotation>()
+                    .Where(q => rivalInvIds.Contains(q.TenderInvitationId) && q.Status == QuotationStatuses.Draft)
+                    .ToListAsync(cancellationToken);
+                foreach (var draft in rivalDrafts)
+                {
+                    draft.Status = "Cancelled";
+                    draft.UpdatedAt = now;
+                    draft.RowVersion += 1;
+                }
+            }
+        }
+
         db.Set<AuditLogEvent>().Add(new AuditLogEvent
         {
             Id = "aud_" + Guid.NewGuid().ToString("N"),
@@ -227,7 +298,7 @@ public sealed class EfAgreementLifecycleService(
             ActorUserId = actor!.UserId,
             ActorRole = actor.Role.ToString(),
             ProjectId = project.Id,
-            Summary = $"Selected submitted quotation {quotation.Id} v{quotation.VersionNo}. Project remains non-active until dual confirmation.",
+            Summary = $"Selected submitted quotation {quotation.Id} v{quotation.VersionNo}; closed {closedRivalsCount} rival invitation(s). Project remains non-active until confirmation.",
             OccurredAt = now,
             RequestId = requestId
         });
@@ -237,7 +308,7 @@ public sealed class EfAgreementLifecycleService(
             winningPmId,
             "AgreementReady",
             $"Quotation Selected — {project.Title}",
-            $"Your quotation (v{quotation.VersionNo}) was selected. Review and confirm agreement {agreement.ContractRefNo}.",
+            $"Your quotation (v{quotation.VersionNo}) was selected. Upload the formal Agreement PDF for {agreement.ContractRefNo} so the Owner can review and accept.",
             $"/tenders/{invitation?.Id ?? agreement.ProjectId}",
             project.Id,
             nameof(Agreement),
@@ -360,7 +431,11 @@ public sealed class EfAgreementLifecycleService(
         agreement.AgreedContractSumMinorUnits = agreedSumMinorUnits;
         agreement.AgreementVersion = revised.Value.Version;
         agreement.DocumentSha256 = revised.Value.Fingerprint;
-        agreement.ContractDocumentUrl = $"buildzync://agreements/{agreement.Id}/v{revised.Value.Version}";
+        if (string.IsNullOrWhiteSpace(agreement.ContractDocumentUrl)
+            || agreement.ContractDocumentUrl.StartsWith("buildzync://", StringComparison.OrdinalIgnoreCase))
+        {
+            agreement.ContractDocumentUrl = $"buildzync://agreements/{agreement.Id}/v{revised.Value.Version}";
+        }
         agreement.OwnerSigned = false;
         agreement.OwnerSignedAt = null;
         agreement.OwnerConfirmedByUserId = null;
@@ -502,6 +577,175 @@ public sealed class EfAgreementLifecycleService(
         if (transaction is not null) await transaction.CommitAsync(cancellationToken);
 
         return new AgreementOperationOutcome(true, null, "Agreement returned for amendment.", agreement, ToSnapshot(agreement), null, false, []);
+    }
+
+    public async Task<AgreementOperationOutcome> AttachAgreementDocumentAsync(
+        ActorContext? actor,
+        string agreementId,
+        string fileAssetId,
+        string? fileName,
+        long? expectedRowVersion,
+        string requestId,
+        CancellationToken cancellationToken = default)
+    {
+        if (actor is null || string.IsNullOrWhiteSpace(actor.UserId))
+        {
+            return Fail(AgreementLifecycleFailures.Unauthenticated, "Authentication is required.");
+        }
+
+        if (actor.Role != ActorRole.ContractorPm)
+        {
+            return Fail(AgreementLifecycleFailures.WrongRole, "Only Contractor PM can upload the agreement PDF.");
+        }
+
+        if (string.IsNullOrWhiteSpace(fileAssetId))
+        {
+            return Fail("invalid-metadata", "fileAssetId is required.");
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        await using var transaction = db.Database.IsRelational()
+            ? await db.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        if (db.Database.IsRelational())
+        {
+            await LockRowAsync("agreements", agreementId, cancellationToken);
+        }
+
+        var agreement = await db.Set<Agreement>().FirstOrDefaultAsync(a => a.Id == agreementId, cancellationToken);
+        if (agreement is null || !await IsPartyAuthorizedAsync(actor, agreement, cancellationToken))
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return Fail(AgreementLifecycleFailures.NotFound, "Agreement not found.");
+        }
+
+        if (expectedRowVersion is not null && agreement.RowVersion != expectedRowVersion.Value)
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return Fail(AgreementLifecycleFailures.StaleVersion, "The agreement changed before the PDF upload was attached.");
+        }
+
+        var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == agreement.ProjectId, cancellationToken);
+        if (agreement.ActivatedAt is not null
+            || string.Equals(agreement.Status, "ActiveConfirmed", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(agreement.Status, "Activated", StringComparison.OrdinalIgnoreCase)
+            || (project is not null && string.Equals(project.Status, AgreementLifecyclePolicy.ActiveStatusLabel, StringComparison.OrdinalIgnoreCase)))
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return Fail(AgreementLifecycleFailures.AlreadyActive, "Cannot replace the agreement PDF after the project is already active.");
+        }
+
+        if (string.Equals(agreement.Status, "Cancelled", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(agreement.Status, "Superseded", StringComparison.OrdinalIgnoreCase))
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return Fail("invalid-transition", "Cannot attach a document to a cancelled or superseded agreement.");
+        }
+
+        var asset = await db.Set<FileAsset>().AsNoTracking()
+            .FirstOrDefaultAsync(a => a.Id == fileAssetId.Trim(), cancellationToken);
+        if (asset is null || asset.StorageState is not ("Active" or "Stored"))
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return Fail("invalid-metadata", "Uploaded agreement PDF asset was not found or has not been finalized.");
+        }
+
+        if (!string.Equals(asset.MimeType, "application/pdf", StringComparison.OrdinalIgnoreCase))
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return Fail("invalid-metadata", "Agreement document must be a valid PDF file (application/pdf).");
+        }
+
+        var sameOrg = !string.IsNullOrWhiteSpace(asset.OrgId) && string.Equals(asset.OrgId, agreement.OrgId, StringComparison.Ordinal);
+        var sameUploader = string.Equals(asset.UploadedByUserId, actor.UserId, StringComparison.Ordinal);
+        var sameProject = string.IsNullOrWhiteSpace(asset.ProjectId) || string.Equals(asset.ProjectId, agreement.ProjectId, StringComparison.Ordinal);
+        if ((!sameOrg && !sameUploader) || !sameProject)
+        {
+            if (transaction is not null) await transaction.RollbackAsync(cancellationToken);
+            return Fail(AgreementLifecycleFailures.NotFound, "Uploaded file asset does not match this agreement.");
+        }
+
+        var hadOwnerConfirmation = agreement.OwnerSigned;
+        if (hadOwnerConfirmation)
+        {
+            agreement.AgreementVersion += 1;
+            agreement.OwnerSigned = false;
+            agreement.OwnerSignedAt = null;
+            agreement.OwnerConfirmedByUserId = null;
+        }
+
+        agreement.ContractDocumentUrl = $"/v1/files/{asset.Id}/download-url";
+        agreement.ContractorSigned = true;
+        agreement.ContractorSignedAt = now;
+        agreement.ContractorConfirmedByUserId = actor.UserId;
+        agreement.Status = "ContractorConfirmed";
+        agreement.UpdatedAt = now;
+        agreement.RowVersion += 1;
+
+        var existingSig = await db.Set<AgreementSignature>().AsNoTracking()
+            .AnyAsync(
+                s => s.AgreementId == agreement.Id
+                    && s.AgreementVersion == agreement.AgreementVersion
+                    && s.SignerUserId == actor.UserId,
+                cancellationToken);
+        if (!existingSig)
+        {
+            db.Set<AgreementSignature>().Add(new AgreementSignature
+            {
+                Id = "sig_" + Guid.NewGuid().ToString("N"),
+                AgreementId = agreement.Id,
+                SignerUserId = actor.UserId,
+                SignerRole = actor.Role.ToString(),
+                Action = AgreementLifecyclePolicy.ConfirmationAction,
+                AgreementVersion = agreement.AgreementVersion,
+                DocumentSha256 = agreement.DocumentSha256 ?? asset.Sha256,
+                SignedAt = now
+            });
+        }
+
+        var resolvedFileName = !string.IsNullOrWhiteSpace(fileName)
+            ? Path.GetFileName(fileName.Trim())
+            : (asset.ObjectKey.Split('/').LastOrDefault() ?? $"Agreement-{agreement.ContractRefNo}.pdf");
+
+        db.Set<AuditLogEvent>().Add(new AuditLogEvent
+        {
+            Id = "aud_" + Guid.NewGuid().ToString("N"),
+            EntityType = nameof(Agreement),
+            EntityId = agreement.Id,
+            ActionType = "AgreementDocumentUploaded",
+            ActorUserId = actor.UserId,
+            ActorRole = actor.Role.ToString(),
+            ActorOrgId = agreement.OrgId,
+            ProjectId = agreement.ProjectId,
+            Summary = $"Contractor uploaded agreement PDF {resolvedFileName} ({asset.SizeBytes} bytes) for v{agreement.AgreementVersion}.",
+            Rationale = resolvedFileName,
+            OccurredAt = now,
+            RequestId = requestId
+        });
+
+        var org = await db.Organisations.AsNoTracking().FirstOrDefaultAsync(o => o.Id == agreement.OrgId, cancellationToken);
+        await EnqueueNotificationIfActiveUserAsync(
+            agreement.OwnerUserId,
+            "AgreementDocumentUploaded",
+            $"Agreement PDF Ready — {project?.Title ?? agreement.ContractRefNo}",
+            $"{org?.TradingName ?? "Contractor"} uploaded {resolvedFileName}. Download and review it, then accept to proceed.",
+            $"/project/{agreement.ProjectId}/agreement/review",
+            agreement.ProjectId,
+            nameof(Agreement),
+            agreement.Id,
+            now,
+            cancellationToken);
+
+        await db.SaveChangesAsync(cancellationToken);
+        if (transaction is not null) await transaction.CommitAsync(cancellationToken);
+
+        var signatures = await db.Set<AgreementSignature>().AsNoTracking()
+            .Where(s => s.AgreementId == agreement.Id)
+            .OrderBy(s => s.SignedAt)
+            .ToListAsync(cancellationToken);
+
+        return new AgreementOperationOutcome(true, null, "Agreement PDF attached and sent to Project Owner.", agreement, ToSnapshot(agreement), null, false, signatures);
     }
 
     public async Task<AgreementOperationOutcome> ReadAgreementByProjectAsync(
@@ -1368,7 +1612,13 @@ public sealed class EfAgreementLifecycleService(
             var memberships = await db.Set<OrganisationMembership>().AsNoTracking()
                 .Where(m => m.UserId == actor.UserId)
                 .ToListAsync(cancellationToken);
-            return PrivateInvitationRules.ActivePmOrgIds(actor.UserId, memberships).Contains(agreement.OrgId, StringComparer.Ordinal);
+            if (PrivateInvitationRules.ActivePmOrgIds(actor.UserId, memberships).Contains(agreement.OrgId, StringComparer.Ordinal))
+            {
+                return true;
+            }
+
+            return await db.Organisations.AsNoTracking()
+                .AnyAsync(o => o.Id == agreement.OrgId && o.OwnerPmUserId == actor.UserId, cancellationToken);
         }
 
         return false;

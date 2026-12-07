@@ -131,7 +131,8 @@ public sealed record TenderRoundReceipt(
     int? SubmissionWindowDays = null,
     int? AwardWindowDays = null,
     string? SubmissionDeadlineAt = null,
-    string? AwardClosesAt = null);
+    string? AwardClosesAt = null,
+    bool HasAgreement = false);
 
 public sealed record TenderInvitationItem(
     string InvitationId,
@@ -251,4 +252,6 @@ public sealed record ComparedBidDetail(
 public sealed record BidsComparisonResponse(
     string ProjectId,
     string TenderRoundId,
-    IReadOnlyList<ComparedBidDetail> Bids);
+    IReadOnlyList<ComparedBidDetail> Bids,
+    bool HasAgreement = false,
+    string? SelectedQuotationId = null);

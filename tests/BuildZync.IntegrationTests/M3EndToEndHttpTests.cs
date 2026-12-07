@@ -69,6 +69,8 @@ public sealed class M3EndToEndHttpTests
         var agr1 = await selectResp.Content.ReadFromJsonAsync<JsonElement>();
         var agreementId = agr1.GetProperty("agreementId").GetString()!;
         Assert.Equal(1, agr1.GetProperty("version").GetInt32());
+        Assert.False(agr1.GetProperty("hasUploadedDocument").GetBoolean());
+        Assert.Equal(JsonValueKind.Null, agr1.GetProperty("agreementDocumentName").ValueKind);
         Assert.False(agr1.GetProperty("isProjectActivated").GetBoolean());
         Assert.False(agr1.GetProperty("legalSignatureApproved").GetBoolean());
         Assert.Equal("platform-confirmation", agr1.GetProperty("confirmationAction").GetString());
@@ -207,6 +209,180 @@ public sealed class M3EndToEndHttpTests
         var agr = await db.Set<Agreement>().AsNoTracking().SingleAsync(a => a.Id == agreementId);
         Assert.False(agr.OwnerSigned);
         Assert.False(agr.ContractorSigned);
+    }
+
+    [Fact]
+    public async Task Contractor_agreement_pdf_upload_and_owner_download_work_end_to_end()
+    {
+        var dbName = "m3_doc_upload_" + Guid.NewGuid().ToString("N");
+        await using var factory = CreateFactory(dbName, new StubAdvisoryProvider(AdvisoryProviderResult.Unavailable()));
+        using var client = factory.CreateClient();
+
+        var ownerToken = await SeedUserAndSessionAsync(factory.Services, "usr_m3_owner", AccountCategories.ProjectOwner);
+        var pmAToken = await SeedUserAndSessionAsync(factory.Services, "usr_m3_pm_a", AccountCategories.ContractorPm, "org_m3_a");
+        SeedScenario(factory.Services);
+
+        var selectResp = await SendJsonAsync(
+            client,
+            HttpMethod.Post,
+            "/v1/owner/projects/prj_m3_1/tenders/rnd_m3_1/quotes/qte_a_v2/select",
+            ownerToken,
+            new { quotationVersion = 2 });
+        Assert.Equal(HttpStatusCode.Created, selectResp.StatusCode);
+        var created = await selectResp.Content.ReadFromJsonAsync<JsonElement>();
+        var agreementId = created.GetProperty("agreementId").GetString()!;
+        Assert.False(created.GetProperty("hasUploadedDocument").GetBoolean());
+
+        var pdfBytes = "%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\n%%EOF"u8.ToArray();
+        var presignResp = await SendJsonAsync(
+            client,
+            HttpMethod.Post,
+            "/v1/files/presign-upload",
+            pmAToken,
+            new
+            {
+                fileName = "Villa_Signed_Contract.pdf",
+                mimeType = "application/pdf",
+                sizeBytes = (long)pdfBytes.Length,
+                category = "ProjectDocument",
+                projectId = "prj_m3_1",
+                accessClass = "OwnerShared"
+            });
+        Assert.Equal(HttpStatusCode.Created, presignResp.StatusCode);
+        var presignJson = await presignResp.Content.ReadFromJsonAsync<JsonElement>();
+        var fileAssetId = presignJson.GetProperty("fileAssetId").GetString()!;
+        var uploadUrl = presignJson.GetProperty("uploadUrl").GetString()!;
+
+        using var putReq = new HttpRequestMessage(HttpMethod.Put, uploadUrl)
+        {
+            Content = new ByteArrayContent(pdfBytes)
+        };
+        putReq.Content.Headers.ContentType = new MediaTypeHeaderValue("application/pdf");
+        var putResp = await client.SendAsync(putReq);
+        Assert.True(putResp.IsSuccessStatusCode);
+
+        var completeResp = await SendJsonAsync(client, HttpMethod.Post, $"/v1/files/uploads/{fileAssetId}/complete", pmAToken, new { });
+        Assert.Equal(HttpStatusCode.OK, completeResp.StatusCode);
+
+        var attachResp = await SendJsonAsync(
+            client,
+            HttpMethod.Post,
+            $"/v1/contractor/agreements/{agreementId}/document",
+            pmAToken,
+            new { fileAssetId, fileName = "Villa_Signed_Contract.pdf" });
+        Assert.Equal(HttpStatusCode.OK, attachResp.StatusCode);
+        var attachedJson = await attachResp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(attachedJson.GetProperty("hasUploadedDocument").GetBoolean());
+        Assert.True(attachedJson.GetProperty("contractorConfirmed").GetBoolean());
+        Assert.False(attachedJson.GetProperty("isProjectActivated").GetBoolean());
+        Assert.Equal("Villa_Signed_Contract.pdf", attachedJson.GetProperty("agreementDocumentName").GetString());
+        Assert.Equal(fileAssetId, attachedJson.GetProperty("agreementDocumentFileAssetId").GetString());
+
+        var ownerRead = await SendAsync(client, HttpMethod.Get, $"/v1/owner/projects/prj_m3_1/agreement", ownerToken);
+        Assert.Equal(HttpStatusCode.OK, ownerRead.StatusCode);
+        var ownerJson = await ownerRead.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(ownerJson.GetProperty("hasUploadedDocument").GetBoolean());
+        Assert.Equal("Villa_Signed_Contract.pdf", ownerJson.GetProperty("agreementDocumentName").GetString());
+
+        var downloadGrantResp = await SendAsync(client, HttpMethod.Get, $"/v1/files/{fileAssetId}/download-url?inline=false", ownerToken);
+        Assert.Equal(HttpStatusCode.OK, downloadGrantResp.StatusCode);
+        var downloadUrl = (await downloadGrantResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("downloadUrl").GetString()!;
+        var downloadFileResp = await client.GetAsync(downloadUrl);
+        Assert.Equal(HttpStatusCode.OK, downloadFileResp.StatusCode);
+        Assert.Equal(pdfBytes, await downloadFileResp.Content.ReadAsByteArrayAsync());
+
+        // Owner reviews uploaded PDF and confirms -> project activates immediately
+        var ownerConfirm = await SendJsonAsync(
+            client,
+            HttpMethod.Post,
+            $"/v1/owner/agreements/{agreementId}/sign",
+            ownerToken,
+            new
+            {
+                expectedVersion = ownerJson.GetProperty("version").GetInt32(),
+                expectedFingerprint = ownerJson.GetProperty("fingerprint").GetString()
+            });
+        Assert.Equal(HttpStatusCode.OK, ownerConfirm.StatusCode);
+        var activatedJson = await ownerConfirm.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(activatedJson.GetProperty("isProjectActivated").GetBoolean());
+    }
+
+    [Fact]
+    public async Task Selecting_quotation_auto_closes_rival_invitations_and_blocks_rival_contractor_actions()
+    {
+        var dbName = "m3_auto_close_" + Guid.NewGuid().ToString("N");
+        await using var factory = CreateFactory(dbName, new StubAdvisoryProvider(AdvisoryProviderResult.Unavailable()));
+        using var client = factory.CreateClient();
+
+        var ownerToken = await SeedUserAndSessionAsync(factory.Services, "usr_m3_owner", AccountCategories.ProjectOwner);
+        var pmBToken = await SeedUserAndSessionAsync(factory.Services, "usr_m3_pm_b", AccountCategories.ContractorPm, "org_m3_b");
+        var pmCToken = await SeedUserAndSessionAsync(factory.Services, "usr_m3_pm_c", AccountCategories.ContractorPm, "org_m3_c");
+        SeedScenario(factory.Services);
+
+        using (var seedScope = factory.Services.CreateScope())
+        {
+            var db = seedScope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+            db.Organisations.Add(new Organisation
+            {
+                Id = "org_m3_c", OwnerPmUserId = "usr_m3_pm_c", LegalName = "Org C Ltd", TradingName = "Org C",
+                BusinessRegNo = "BRN-M3-C", CidaGrade = "C2", LocationSummary = "Kandy", HeadOfficeAddress = "Kandy",
+                ServiceCategories = ["Residential"], ServiceDistricts = ["Colombo"], VerificationState = "Verified", CreatedAt = Now
+            });
+            db.Set<OrganisationMembership>().Add(new OrganisationMembership
+            {
+                Id = "mem_m3_c", OrgId = "org_m3_c", UserId = "usr_m3_pm_c", MembershipRole = AccountCategories.ContractorPm,
+                Status = "Active", JoinedAt = Now, CreatedAt = Now
+            });
+            db.Set<TenderInvitation>().Add(new TenderInvitation
+            {
+                Id = "inv_m3_c", TenderRoundId = "rnd_m3_1", ProjectId = "prj_m3_1", OrgId = "org_m3_c",
+                InvitedByUserId = "usr_m3_owner", TenderTitle = "M3", TenderRefNo = "TND-M3-C",
+                Status = "Invited", SubmissionDeadline = new DateOnly(2026, 12, 20), CreatedAt = Now, UpdatedAt = Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        // Owner selects Firm A's quotation -> enters Agreement stage immediately
+        var selectResp = await SendJsonAsync(
+            client,
+            HttpMethod.Post,
+            "/v1/owner/projects/prj_m3_1/tenders/rnd_m3_1/quotes/qte_a_v2/select",
+            ownerToken,
+            new { quotationVersion = 2 });
+        Assert.Equal(HttpStatusCode.Created, selectResp.StatusCode);
+
+        using (var verifyScope = factory.Services.CreateScope())
+        {
+            var db = verifyScope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+            var round = await db.Set<TenderRound>().AsNoTracking().SingleAsync(r => r.Id == "rnd_m3_1");
+            var invA = await db.Set<TenderInvitation>().AsNoTracking().SingleAsync(i => i.Id == "inv_m3_a");
+            var invB = await db.Set<TenderInvitation>().AsNoTracking().SingleAsync(i => i.Id == "inv_m3_b");
+            var invC = await db.Set<TenderInvitation>().AsNoTracking().SingleAsync(i => i.Id == "inv_m3_c");
+            var draftB = await db.Set<Quotation>().AsNoTracking().SingleAsync(q => q.Id == "qte_draft_b");
+
+            Assert.Equal("Awarded", round.Status);
+            Assert.Equal("Awarded", invA.Status);
+            Assert.Equal("NotSelected", invB.Status);
+            Assert.Equal("NotSelected", invC.Status);
+            Assert.Equal("Cancelled", draftB.Status);
+        }
+
+        // Competing Contractor C cannot accept closed invitation
+        var acceptC = await SendAsync(client, HttpMethod.Post, "/v1/contractor/tenders/inv_m3_c/accept", pmCToken);
+        Assert.Equal(HttpStatusCode.Conflict, acceptC.StatusCode);
+
+        // Competing Contractor B cannot create revision, withdraw, acknowledge addendum, or clarify
+        var reviseB = await SendJsonAsync(client, HttpMethod.Post, "/v1/contractor/quotations/qte_b_sub/revisions", pmBToken, new { });
+        Assert.Equal(HttpStatusCode.Conflict, reviseB.StatusCode);
+
+        var withdrawB = await SendJsonAsync(client, HttpMethod.Post, "/v1/contractor/quotations/qte_b_sub/withdraw", pmBToken, new { });
+        Assert.Equal(HttpStatusCode.Conflict, withdrawB.StatusCode);
+
+        var ackB = await SendJsonAsync(client, HttpMethod.Post, "/v1/contractor/tenders/inv_m3_b/acknowledge-addendum", pmBToken, new { });
+        Assert.Equal(HttpStatusCode.Conflict, ackB.StatusCode);
+
+        var clrB = await SendJsonAsync(client, HttpMethod.Post, "/v1/tender-clarifications", pmBToken, new { quotationId = "qte_b_sub", messageText = "Can we lower price?" });
+        Assert.Equal(HttpStatusCode.Conflict, clrB.StatusCode);
     }
 
     [Fact]

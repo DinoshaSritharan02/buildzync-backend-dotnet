@@ -158,7 +158,13 @@ public static partial class FileStorageEndpoints
             {
                 ActorRole.PlatformAdmin => actor.MfaVerified,
                 ActorRole.Owner => string.Equals(project.OwnerUserId, actor.UserId, StringComparison.Ordinal),
-                ActorRole.ContractorPm or ActorRole.SiteSupervisor => !string.IsNullOrWhiteSpace(orgId)
+                ActorRole.ContractorPm => !string.IsNullOrWhiteSpace(orgId)
+                    && (string.Equals(project.AwardedContractorOrgId, orgId, StringComparison.Ordinal)
+                        || await db.Set<BuildZync.Domain.Modules.Tender.Agreement>().AsNoTracking()
+                            .AnyAsync(a => a.ProjectId == projectId && a.OrgId == orgId && a.Status != "Cancelled" && a.Status != "Superseded", ct)
+                        || await db.Set<BuildZync.Domain.Modules.Tender.TenderInvitation>().AsNoTracking()
+                            .AnyAsync(i => i.ProjectId == projectId && i.OrgId == orgId && i.Status != "Cancelled" && i.Status != "Declined", ct)),
+                ActorRole.SiteSupervisor => !string.IsNullOrWhiteSpace(orgId)
                     && string.Equals(project.AwardedContractorOrgId, orgId, StringComparison.Ordinal),
                 _ => false
             };
