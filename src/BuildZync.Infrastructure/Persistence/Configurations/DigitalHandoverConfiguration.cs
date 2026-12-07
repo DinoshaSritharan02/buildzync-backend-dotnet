@@ -35,5 +35,11 @@ public class DigitalHandoverConfiguration : IEntityTypeConfiguration<DigitalHand
         builder.HasOne<FileAsset>().WithMany().HasForeignKey(row => row.CompletionFileAssetId).IsRequired(false).OnDelete(DeleteBehavior.NoAction);
         builder.Property(row => row.WarrantyFileAssetId).HasColumnName("warranty_file_asset_id").HasMaxLength(64);
         builder.HasOne<FileAsset>().WithMany().HasForeignKey(row => row.WarrantyFileAssetId).IsRequired(false).OnDelete(DeleteBehavior.NoAction);
+        builder.Property(row => row.PackageVersion).HasColumnName("package_version").HasDefaultValue(1).IsRequired();
+        builder.Property(row => row.IsFinalLocked).HasColumnName("is_final_locked").HasDefaultValue(false).IsRequired();
+        builder.Property(row => row.RowVersion).HasColumnName("row_version").HasColumnType("bigint").HasDefaultValue(1L).IsConcurrencyToken();
+        builder.Property(row => row.ChecklistJson).HasColumnName("checklist_json").HasColumnType("jsonb").HasDefaultValue("[]").IsRequired();
+        builder.Property(row => row.PrivateDocumentsJson).HasColumnName("private_documents_json").HasColumnType("jsonb").HasDefaultValue("[]").IsRequired();
+        builder.HasIndex(row => row.ProjectId).IsUnique();
     }
 }

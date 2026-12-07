@@ -1,15 +1,21 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 using BuildZync.Api.Endpoints.ActiveProject;
+using BuildZync.Application.Abstractions;
 using BuildZync.Application.TestSupport;
 using BuildZync.Contracts.Modules.AdminGovernance;
 using BuildZync.Contracts.Modules.Communications;
 using BuildZync.Contracts.Modules.HandoverReviews;
 using BuildZync.Contracts.Modules.PlanningQuality;
+using BuildZync.Domain.Common;
+using BuildZync.Domain.Modules.Finance;
+using BuildZync.Domain.Modules.PlanningQuality.Execution;
+using BuildZync.Domain.Modules.PlanningQuality.Quality;
 using BuildZync.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Mvc.Testing;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace BuildZync.IntegrationTests;
 
@@ -36,6 +42,37 @@ public class ActiveProjectBatch13EndpointTests
         await using var factory = CreateFixtureHost();
         using var client = CreateClient(factory);
         AddActor(client, SyntheticFixtureIds.ContractorPmUserId);
+
+        // Premature completion blocked when milestones/issues/claims are still open
+        var blockedResp = await client.PostAsJsonAsync(
+            $"/v1/projects/{SyntheticFixtureIds.ProjectId}/complete",
+            new ProjectCompleteRequest(SyntheticHandoverFixture.AcceptedHandoverId));
+        Assert.Equal(HttpStatusCode.Conflict, blockedResp.StatusCode);
+
+        // Satisfy real milestone, quality issue, and finance gates in synthetic workspaces
+        using (var scope = factory.Services.CreateScope())
+        {
+            var msWs = scope.ServiceProvider.GetRequiredService<IMilestoneExecutionWorkspace>();
+            foreach (var msId in new[] { SyntheticFixtureIds.FoundationMilestoneId, SyntheticFixtureIds.SuperstructureMilestoneId })
+            {
+                var st = await msWs.GetAsync(SyntheticFixtureIds.ProjectId, msId);
+                if (st is not null)
+                    msWs.Save(st with { Status = MilestoneStatus.CompletedAccepted });
+            }
+
+            var issueWs = scope.ServiceProvider.GetRequiredService<ITaskQualityIssueWorkspace>();
+            foreach (var issue in issueWs.ListForProject(SyntheticFixtureIds.ProjectId))
+            {
+                issueWs.Save(issue with { IssueStatus = OwnerIssueStatus.Resolved });
+            }
+
+            var claimWs = scope.ServiceProvider.GetRequiredService<IClaimWorkspace>();
+            var actor = new ActorContext(SyntheticFixtureIds.ContractorPmUserId, ActorRole.ContractorPm, SyntheticFixtureIds.OrganisationId, [SyntheticFixtureIds.ProjectId], false);
+            foreach (var claim in await claimWs.ListAsync(SyntheticFixtureIds.ProjectId, actor))
+            {
+                claimWs.Save(claim with { Status = ClaimStatus.Reconciled });
+            }
+        }
 
         var response = await client.PostAsJsonAsync(
             $"/v1/projects/{SyntheticFixtureIds.ProjectId}/complete",

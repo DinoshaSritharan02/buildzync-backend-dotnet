@@ -559,24 +559,33 @@ public static class AdminVerificationAndAuditEndpoints
                 : toUtc;
             query = query.Where(e => e.OccurredAt <= endOfDay);
         }
+        if (!string.IsNullOrWhiteSpace(entityFilter) && !string.Equals(entityFilter, "all", StringComparison.OrdinalIgnoreCase))
+        {
+            query = query.Where(e => e.EntityType == entityFilter);
+        }
+        if (!string.IsNullOrWhiteSpace(search))
+        {
+            var searchLower = search.ToLowerInvariant();
+            query = query.Where(e =>
+                e.Summary.ToLower().Contains(searchLower)
+                || e.EntityId.ToLower().Contains(searchLower)
+                || e.ActionType.ToLower().Contains(searchLower)
+                || e.EntityType.ToLower().Contains(searchLower)
+                || e.ActorRole.ToLower().Contains(searchLower));
+        }
 
         var candidates = await query
             .OrderByDescending(e => e.OccurredAt)
-            .Take(1000)
+            .Take(2000)
             .ToListAsync(cancellationToken);
 
         var projected = candidates.Select(e => (Row: e, Category: MapAuditCategory(e), Outcome: MapAuditOutcome(e)));
-
-        if (!string.IsNullOrWhiteSpace(entityFilter) && !string.Equals(entityFilter, "all", StringComparison.OrdinalIgnoreCase))
-        {
-            projected = projected.Where(x => string.Equals(x.Row.EntityType, entityFilter, StringComparison.OrdinalIgnoreCase));
-        }
 
         if (!string.IsNullOrWhiteSpace(categoryFilter) && !string.Equals(categoryFilter, "all", StringComparison.OrdinalIgnoreCase))
         {
             if (categoryFilter.Equals("activity", StringComparison.OrdinalIgnoreCase))
             {
-                // Keep all general activity records except when narrowed by another tab; show governance & system activity.
+                projected = projected.Where(x => x.Category is not ("signin" or "access"));
             }
             else if (categoryFilter is "signin" or "verification" or "access")
             {
@@ -595,24 +604,28 @@ public static class AdminVerificationAndAuditEndpoints
             projected = projected.Where(x => string.Equals(x.Outcome, outcomeFilter, StringComparison.OrdinalIgnoreCase));
         }
 
-        if (!string.IsNullOrWhiteSpace(search))
-        {
-            projected = projected.Where(x =>
-                x.Row.Summary.Contains(search, StringComparison.OrdinalIgnoreCase)
-                || x.Row.EntityId.Contains(search, StringComparison.OrdinalIgnoreCase)
-                || x.Row.ActionType.Contains(search, StringComparison.OrdinalIgnoreCase)
-                || x.Row.EntityType.Contains(search, StringComparison.OrdinalIgnoreCase)
-                || x.Row.ActorRole.Contains(search, StringComparison.OrdinalIgnoreCase));
-        }
-
         var filtered = projected.ToList();
         var totalCount = filtered.Count;
         var totalPages = Math.Max(1, (int)Math.Ceiling(totalCount / (double)pageSize));
         var safePage = Math.Clamp(page, 1, totalPages);
-        var items = filtered
+        var pageRows = filtered
             .Skip((safePage - 1) * pageSize)
             .Take(pageSize)
-            .Select(x => MapAuditEvent(x.Row))
+            .ToList();
+
+        var actorUserIds = pageRows
+            .Select(x => x.Row.ActorUserId)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct()
+            .ToArray();
+        var actorNameLookup = actorUserIds.Length == 0
+            ? new Dictionary<string, string>()
+            : await db.Users.AsNoTracking()
+                .Where(u => actorUserIds.Contains(u.Id))
+                .ToDictionaryAsync(u => u.Id, u => u.FullName, cancellationToken);
+
+        var items = pageRows
+            .Select(x => MapAuditEvent(x.Row, actorNameLookup))
             .ToArray();
 
         return Results.Ok(new
@@ -650,12 +663,21 @@ public static class AdminVerificationAndAuditEndpoints
         var row = await db.Set<AuditLogEvent>().AsNoTracking().SingleOrDefaultAsync(e => e.Id == auditEventId, cancellationToken);
         if (row is null) return Results.NotFound();
 
+        string? resolvedActorName = null;
+        if (!string.IsNullOrWhiteSpace(row.ActorUserId))
+        {
+            resolvedActorName = await db.Users.AsNoTracking()
+                .Where(u => u.Id == row.ActorUserId)
+                .Select(u => u.FullName)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
         return Results.Ok(new
         {
             id = row.Id,
             category = MapAuditCategory(row),
             actionType = row.ActionType,
-            actorName = row.ActorRole,
+            actorName = resolvedActorName ?? row.ActorRole,
             actorRole = row.ActorRole,
             targetEntity = row.EntityType,
             targetRecordId = row.EntityId,
@@ -663,18 +685,20 @@ public static class AdminVerificationAndAuditEndpoints
             correlationId = row.RequestId ?? row.Id,
             summary = row.Summary,
             timestampUtc = row.OccurredAt.ToString("O"),
-            sourceIpMasked = row.IpAddress ?? "127.0.0.*",
+            sourceIpMasked = MaskIpAddress(row.IpAddress),
             reason = row.Rationale,
             metadata = new Dictionary<string, object?> { ["projectId"] = row.ProjectId, ["actorOrgId"] = row.ActorOrgId, ["entityType"] = row.EntityType }
         });
     }
 
-    private static object MapAuditEvent(AuditLogEvent e) => new
+    private static object MapAuditEvent(AuditLogEvent e, IReadOnlyDictionary<string, string>? actorNames = null) => new
     {
         id = e.Id,
         category = MapAuditCategory(e),
         actionType = e.ActionType,
-        actorName = e.ActorRole,
+        actorName = !string.IsNullOrWhiteSpace(e.ActorUserId) && actorNames is not null && actorNames.TryGetValue(e.ActorUserId, out var fullName)
+            ? fullName
+            : e.ActorRole,
         actorRole = e.ActorRole,
         targetEntity = e.EntityType,
         targetRecordId = e.EntityId,
@@ -682,8 +706,25 @@ public static class AdminVerificationAndAuditEndpoints
         correlationId = e.RequestId ?? e.Id,
         summary = e.Summary,
         timestampUtc = e.OccurredAt.ToString("O"),
-        sourceIpMasked = e.IpAddress ?? "127.0.0.*"
+        sourceIpMasked = MaskIpAddress(e.IpAddress)
     };
+
+    private static string MaskIpAddress(string? ip)
+    {
+        if (string.IsNullOrWhiteSpace(ip)) return "127.0.0.*";
+        var trimmed = ip.Trim();
+        var lastDot = trimmed.LastIndexOf('.');
+        if (lastDot > 0)
+        {
+            return trimmed[..(lastDot + 1)] + "*";
+        }
+        var lastColon = trimmed.LastIndexOf(':');
+        if (lastColon > 0)
+        {
+            return trimmed[..(lastColon + 1)] + "*";
+        }
+        return "***";
+    }
 
     private static string MapAuditCategory(AuditLogEvent e)
     {

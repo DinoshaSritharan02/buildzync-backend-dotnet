@@ -129,7 +129,7 @@ public sealed class EfDailyReportWorkspace(BuildZyncDbContext db) : IDailyReport
                 existing.SafetyIncidents = report.SafetyIncidents ?? "None";
                 existing.Status = report.Status.ToString();
                 existing.VersionNo = report.VersionNo;
-                existing.Photos = $$$"""{"rowVersion":{{{report.RowVersion}}}}""";
+                existing.RowVersion = report.RowVersion;
                 existing.ReviewedByPmUserId = reviewedBy;
                 existing.ReviewedAt = report.ReviewedAt;
                 existing.PublishedByPmUserId = publishedBy;
@@ -155,11 +155,12 @@ public sealed class EfDailyReportWorkspace(BuildZyncDbContext db) : IDailyReport
                 DeliveriesReceived = report.DeliveriesReceived,
                 DelaysOrStoppages = report.DelaysOrStoppages,
                 SafetyIncidents = report.SafetyIncidents ?? "None",
-                Photos = $$$"""{"rowVersion":{{{report.RowVersion}}}}""",
+                Photos = "[]",
                 Status = report.Status.ToString(),
                 PmApprovedAt = report.SubmittedAt,
                 CreatedAt = report.CreatedAt,
                 VersionNo = report.VersionNo,
+                RowVersion = report.RowVersion,
                 ReviewedByPmUserId = reviewedBy,
                 ReviewedAt = report.ReviewedAt,
                 PublishedAt = report.PublishedAt,
@@ -194,7 +195,7 @@ public sealed class EfDailyReportWorkspace(BuildZyncDbContext db) : IDailyReport
             DelaysOrStoppages: row.DelaysOrStoppages,
             SafetyIncidents: row.SafetyIncidents,
             SubmittedAt: row.Status == "Draft" ? null : (row.PmApprovedAt ?? row.CreatedAt),
-            RowVersion: ExtractRowVersion(row.Photos, row.VersionNo),
+            RowVersion: row.RowVersion > 0 ? row.RowVersion : ExtractRowVersion(row.Photos, row.VersionNo),
             ReviewedByPmUserId: string.IsNullOrWhiteSpace(row.ReviewedByPmUserId)
                 ? null
                 : DbIdCodec.ToGuid(row.ReviewedByPmUserId),

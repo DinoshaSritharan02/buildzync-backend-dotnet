@@ -55,7 +55,8 @@ public sealed record ActivationConsumptionResult(
 public sealed class EfAgreementLifecycleService(
     BuildZyncDbContext db,
     IActivationTransactionHook? transactionHook = null,
-    IActiveProjectActivationConsumer? defaultConsumer = null)
+    IActiveProjectActivationConsumer? defaultConsumer = null,
+    IActivationOutboxSignal? activationOutboxSignal = null)
 {
     private readonly IActivationTransactionHook _hook = transactionHook ?? new NoOpActivationTransactionHook();
 
@@ -676,6 +677,10 @@ public sealed class EfAgreementLifecycleService(
         }
 
         agreement.ContractDocumentUrl = $"/v1/files/{asset.Id}/download-url";
+        if (!string.IsNullOrWhiteSpace(asset.Sha256))
+        {
+            agreement.DocumentSha256 = asset.Sha256.Trim();
+        }
         agreement.ContractorSigned = true;
         agreement.ContractorSignedAt = now;
         agreement.ContractorConfirmedByUserId = actor.UserId;
@@ -1155,6 +1160,14 @@ public sealed class EfAgreementLifecycleService(
                 await EnsureProjectMembershipAsync(project.Id, pmUserId, agreement.OrgId, AccountCategories.ContractorPm, now, cancellationToken);
             }
 
+            await ActiveProjectBaselineInitializer.EnsureInitializedAsync(
+                db,
+                project,
+                agreement,
+                quotation,
+                now,
+                cancellationToken);
+
             // Write strictly allowed ConsumerFields in outbox payload (no private BOQ lines, legal names, phones, emails)
             var payloadJson = JsonSerializer.Serialize(new
             {
@@ -1250,7 +1263,7 @@ public sealed class EfAgreementLifecycleService(
 
         if (activatedNow)
         {
-            ProjectActivationOutboxDispatcher.SignalActivationQueued();
+            activationOutboxSignal?.SignalActivationQueued();
         }
 
         var signatures = await db.Set<AgreementSignature>().AsNoTracking()
@@ -1354,6 +1367,29 @@ public sealed class EfAgreementLifecycleService(
             outbox.QuotationId,
             outbox.QuotationVersion,
             already ? "Duplicate delivery ignored idempotently." : "Activation event consumed.");
+    }
+
+    /// <summary>
+    /// Records a failed dispatcher sweep outside the rolled-back consumer transaction so
+    /// poison outbox events halt cleanly at <see cref="ProjectActivationOutboxDispatcher.MaxDeliveryAttempts"/>.
+    /// </summary>
+    public async Task RecordDispatcherFailureAsync(string eventId, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(eventId))
+        {
+            return;
+        }
+
+        db.ChangeTracker.Clear();
+        var outbox = await db.Set<ProjectActivationOutboxEvent>()
+            .FirstOrDefaultAsync(e => e.EventId == eventId, cancellationToken);
+        if (outbox is null || outbox.PublishedAt is not null)
+        {
+            return;
+        }
+
+        outbox.DeliveryAttempts += 1;
+        await db.SaveChangesAsync(cancellationToken);
     }
 
     public async Task<AgreementOperationOutcome> DeclineOrCancelAgreementAsync(

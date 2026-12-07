@@ -227,6 +227,53 @@ public sealed class DevLoggingOtpNotificationSink(
             cancellationToken);
     }
 
+    /// <summary>
+    /// Synchronously attempts durable notification email dispatch (no fire-and-forget channel)
+    /// so <c>NotificationOutboxDispatcher</c> can commit exact delivery/retry state in PostgreSQL.
+    /// </summary>
+    internal async Task<(bool Dispatched, string? ProviderMessageId, string? ErrorCode)> TryDeliverNotificationEmailAsync(
+        string email,
+        string fullName,
+        string subject,
+        string plainText,
+        CancellationToken cancellationToken = default)
+    {
+        var transport = ResolveEmailTransport("BuildZync Notifications");
+        if (!transport.HasAny)
+        {
+            logger.LogInformation("Notification email recorded for {Email} (email transport unconfigured on host): {Subject}", email, subject);
+            return (true, "local-dev-log", null);
+        }
+
+        var safeBody = System.Net.WebUtility.HtmlEncode(plainText).Replace("\n", "<br/>");
+        var html = $"<html><body style=\"font-family:Inter,Arial,sans-serif;color:#111827;\"><h3>{System.Net.WebUtility.HtmlEncode(subject)}</h3><p>{safeBody}</p></body></html>";
+
+        try
+        {
+            if (transport.HasBrevo)
+            {
+                await SendBrevoMessageAsync(
+                    email, fullName, subject, plainText, html,
+                    transport.BrevoApiKey!, transport.FromAddress!, transport.FromName,
+                    "OutboxNotification", rethrowOnFailure: true, cancellationToken);
+            }
+            else
+            {
+                await SendSmtpMessageAsync(
+                    email, fullName, subject, plainText, html,
+                    transport.SmtpHost!, transport.FromAddress!, transport.FromName,
+                    "OutboxNotification", rethrowOnFailure: true, cancellationToken);
+            }
+
+            return (true, transport.HasBrevo ? "brevo-sent" : "smtp-sent", null);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Durable email delivery failed for {Email}.", email);
+            return (false, null, ex.GetType().Name);
+        }
+    }
+
     private EmailTransportConfig ResolveEmailTransport(string defaultFromName)
     {
         var brevoApiKey = configuration?["BuildZync:Email:BrevoApiKey"]?.Trim();

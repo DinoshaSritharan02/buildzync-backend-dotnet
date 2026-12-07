@@ -9,6 +9,7 @@ using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Domain.Modules.PlanningQuality.Execution;
 using BuildZync.Domain.Modules.PlanningQuality.Quality;
 using BuildZync.Domain.Modules.Projects;
+using BuildZync.Domain.Modules.Shared;
 using Microsoft.EntityFrameworkCore;
 
 namespace BuildZync.Infrastructure.Persistence.ActiveProject;
@@ -309,9 +310,7 @@ public sealed class EfTaskExecutionWorkspace(BuildZyncDbContext db) : ITaskExecu
             return null;
         }
 
-        var status = Enum.TryParse<ProjectTaskStatus>(entity.Status, ignoreCase: true, out var parsed)
-            ? parsed
-            : ProjectTaskStatus.NotStarted;
+        var status = ExecutionStatusNormalizer.ParseProjectTaskStatus(entity.Status);
 
         return new TaskExecutionState(
             TaskId: DbIdCodec.ToGuid(entity.Id),
@@ -422,9 +421,7 @@ public sealed class EfMilestoneExecutionWorkspace(BuildZyncDbContext db) : IMile
             return null;
         }
 
-        var status = Enum.TryParse<MilestoneStatus>(entity.Status, ignoreCase: true, out var parsed)
-            ? parsed
-            : MilestoneStatus.NotStarted;
+        var status = ExecutionStatusNormalizer.ParseMilestoneStatus(entity.Status);
 
         return new MilestoneExecutionState(
             MilestoneId: DbIdCodec.ToGuid(entity.Id),
@@ -605,9 +602,7 @@ public sealed class EfTaskQualityIssueWorkspace(BuildZyncDbContext db) : ITaskQu
         ProjectTask task,
         IReadOnlyList<Domain.Modules.Execution.TaskDefectEvent> defects)
     {
-        var issueStatus = Enum.TryParse<OwnerIssueStatus>(task.OwnerIssueStatus, ignoreCase: true, out var parsed)
-            ? parsed
-            : OwnerIssueStatus.None;
+        var issueStatus = ExecutionStatusNormalizer.ParseOwnerIssueStatus(task.OwnerIssueStatus);
 
         var latestDefect = defects.FirstOrDefault();
         var roundNo = latestDefect?.RoundNo ?? (issueStatus == OwnerIssueStatus.None ? 0 : 1);

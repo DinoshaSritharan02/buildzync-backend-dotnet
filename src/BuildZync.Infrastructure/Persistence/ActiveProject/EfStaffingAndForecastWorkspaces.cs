@@ -77,21 +77,65 @@ public sealed class EfStaffingWorkspace(BuildZyncDbContext db) : IStaffingWorksp
                 existing.IsActive = assignment.IsActive;
                 existing.RevokedAt = assignment.RevokedAt;
                 existing.AssignedRole = assignment.AssignedRole.ToString();
-                return;
+            }
+            else
+            {
+                db.Set<DbStaffAssignment>().Add(new DbStaffAssignment
+                {
+                    Id = DbIdCodec.ToDbId(assignment.Id),
+                    OrgId = orgId,
+                    UserId = userId,
+                    ProjectId = projectId,
+                    AssignedRole = assignment.AssignedRole.ToString(),
+                    AssignedByUserId = assignedById,
+                    IsActive = assignment.IsActive,
+                    AssignedAt = assignment.AssignedAt,
+                    RevokedAt = assignment.RevokedAt
+                });
             }
 
-            db.Set<DbStaffAssignment>().Add(new DbStaffAssignment
+            var isRevoked = !assignment.IsActive || assignment.RevokedAt is not null;
+            var memberships = db.Set<Domain.Modules.Projects.ProjectMembership>()
+                .Where(m => m.ProjectId == projectId && m.UserId == userId)
+                .ToList();
+            if (isRevoked)
             {
-                Id = DbIdCodec.ToDbId(assignment.Id),
-                OrgId = orgId,
-                UserId = userId,
-                ProjectId = projectId,
-                AssignedRole = assignment.AssignedRole.ToString(),
-                AssignedByUserId = assignedById,
-                IsActive = assignment.IsActive,
-                AssignedAt = assignment.AssignedAt,
-                RevokedAt = assignment.RevokedAt
-            });
+                foreach (var mem in memberships.Where(m => m.Status == "Active"))
+                {
+                    mem.Status = "Revoked";
+                }
+
+                var openTasks = db.Set<Domain.Modules.Execution.ProjectTask>()
+                    .Where(t => t.ProjectId == projectId
+                                && t.AssignedToUserId == userId
+                                && t.Status != "Completed"
+                                && t.Status != "Accepted")
+                    .ToList();
+                foreach (var task in openTasks)
+                {
+                    task.AssignedToUserId = null;
+                }
+            }
+            else if (memberships.Count == 0)
+            {
+                db.Set<Domain.Modules.Projects.ProjectMembership>().Add(new Domain.Modules.Projects.ProjectMembership
+                {
+                    Id = "pm_" + Guid.NewGuid().ToString("N")[..14],
+                    ProjectId = projectId,
+                    UserId = userId,
+                    OrgId = orgId,
+                    Role = assignment.AssignedRole.ToString(),
+                    Status = "Active",
+                    CreatedAt = assignment.AssignedAt
+                });
+            }
+            else
+            {
+                foreach (var mem in memberships)
+                {
+                    mem.Status = "Active";
+                }
+            }
         });
     }
 

@@ -30,7 +30,11 @@ public class VariationRequest
 
     public DateTimeOffset? ApprovedAt { get; set; }
 
+    public string? DecidedByOwnerUserId { get; set; }
+
     public string? RejectionReason { get; set; }
+
+    public int ProposalVersion { get; set; } = 1;
 
     public DateTimeOffset CreatedAt { get; set; }
 

@@ -1268,6 +1268,8 @@ public static class OwnerWorkspaceExtendedEndpoints
     {
         var (actor, project, error) = await ResolveOwnedProjectAsync(projectId, http, db, ct);
         if (error is not null || actor is null || project is null) return error!;
+        if (await BuildZync.Api.Endpoints.Shared.ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, project.Id, ct, allowDuringHandover: true) is { } blocked)
+            return blocked;
 
         var reason = (input?.Reason ?? input?.ReturnReason ?? string.Empty).Trim();
         if (string.IsNullOrWhiteSpace(reason))
@@ -1537,7 +1539,7 @@ public static class OwnerWorkspaceExtendedEndpoints
         {
             id = handover.Id,
             projectId = project.Id,
-            version = Math.Max(1, events.Count),
+            version = handover.PackageVersion > 0 ? handover.PackageVersion : Math.Max(1, events.Count),
             status = MapHandoverStatus(handover.Status),
             rawStatus = handover.Status,
             submissionDate = handover.SubmittedAt ?? handover.CreatedAt,

@@ -7,6 +7,7 @@ using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.AdminGovernance;
 using BuildZync.Infrastructure.Persistence;
 using BuildZync.Domain.Modules.Documents;
+using Microsoft.EntityFrameworkCore;
 
 namespace BuildZync.Api.Endpoints.AdminGovernance;
 
@@ -494,7 +495,7 @@ public static class AdminGovernanceOperationalEndpoints
     }
 
     private static async Task<IResult> SuspendOrganisation(
-        Guid organisationId,
+        string organisationId,
         AdminAccountRestrictionRequest? request,
         HttpContext httpContext,
         ISyntheticActorContextFactory actorFactory,
@@ -510,7 +511,14 @@ public static class AdminGovernanceOperationalEndpoints
         if (request is null || string.IsNullOrWhiteSpace(request.Reason))
             return AdminGovernanceHttp.BadRequest("reason and expectedRowVersion are required.");
 
-        var target = await gate.Workspace!.GetOrganisationAsync(organisationId, cancellationToken);
+        var resolvedOrgGuid = await ResolveOrganisationGuidAsync(
+            organisationId,
+            services.GetService<BuildZyncDbContext>(),
+            cancellationToken);
+        if (resolvedOrgGuid is null)
+            return Results.NotFound();
+
+        var target = await gate.Workspace!.GetOrganisationAsync(resolvedOrgGuid.Value, cancellationToken);
         if (target is null)
             return Results.NotFound();
 
@@ -530,7 +538,7 @@ public static class AdminGovernanceOperationalEndpoints
     }
 
     private static async Task<IResult> ReactivateOrganisation(
-        Guid organisationId,
+        string organisationId,
         AdminAccountRestrictionRequest? request,
         HttpContext httpContext,
         ISyntheticActorContextFactory actorFactory,
@@ -546,7 +554,14 @@ public static class AdminGovernanceOperationalEndpoints
         if (request is null || string.IsNullOrWhiteSpace(request.Reason))
             return AdminGovernanceHttp.BadRequest("reason and expectedRowVersion are required.");
 
-        var target = await gate.Workspace!.GetOrganisationAsync(organisationId, cancellationToken);
+        var resolvedOrgGuid = await ResolveOrganisationGuidAsync(
+            organisationId,
+            services.GetService<BuildZyncDbContext>(),
+            cancellationToken);
+        if (resolvedOrgGuid is null)
+            return Results.NotFound();
+
+        var target = await gate.Workspace!.GetOrganisationAsync(resolvedOrgGuid.Value, cancellationToken);
         if (target is null)
             return Results.NotFound();
 
@@ -1245,5 +1260,27 @@ public static class AdminGovernanceOperationalEndpoints
 
         var projected = announcementPolicy.ProjectAuditHistory(gate.Actor!, viewed.Value!);
         return projected.Count == 0 ? Results.NotFound() : Results.Ok(projected[0]);
+    }
+
+    private static async Task<Guid?> ResolveOrganisationGuidAsync(
+        string rawOrganisationId,
+        BuildZyncDbContext? db,
+        CancellationToken ct)
+    {
+        var trimmed = rawOrganisationId.Trim();
+        if (Guid.TryParse(trimmed, out var parsedGuid))
+        {
+            return parsedGuid;
+        }
+        if (db is not null)
+        {
+            var matchedOrg = await db.Organisations
+                .FirstOrDefaultAsync(o => o.Id == trimmed, ct);
+            if (matchedOrg is not null)
+            {
+                return DbIdCodec.ToGuid(matchedOrg.Id);
+            }
+        }
+        return null;
     }
 }

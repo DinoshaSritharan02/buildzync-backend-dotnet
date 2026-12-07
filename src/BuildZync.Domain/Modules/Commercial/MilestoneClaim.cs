@@ -22,7 +22,7 @@ public class MilestoneClaim
 
     public required string Status { get; set; }
 
-    public DateTimeOffset SubmittedAt { get; set; }
+    public DateTimeOffset? SubmittedAt { get; set; }
 
     public DateTimeOffset? ApprovedAt { get; set; }
 

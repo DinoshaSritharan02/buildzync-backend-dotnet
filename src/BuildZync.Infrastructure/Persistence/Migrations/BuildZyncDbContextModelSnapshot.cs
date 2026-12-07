@@ -2489,6 +2489,13 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("acknowledged_by_owner_user_id");
 
+                    b.Property<string>("ChecklistJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValue("[]")
+                        .HasColumnName("checklist_json");
+
                     b.Property<string>("CompletionCertificateUrl")
                         .HasColumnType("text")
                         .HasColumnName("completion_certificate_url");
@@ -2514,9 +2521,28 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("handed_over_by_pm_user_id");
 
+                    b.Property<bool>("IsFinalLocked")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_final_locked");
+
                     b.Property<DateOnly?>("KeysHandedOverDate")
                         .HasColumnType("date")
                         .HasColumnName("keys_handed_over_date");
+
+                    b.Property<int>("PackageVersion")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("package_version");
+
+                    b.Property<string>("PrivateDocumentsJson")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("jsonb")
+                        .HasDefaultValue("[]")
+                        .HasColumnName("private_documents_json");
 
                     b.Property<string>("ProjectId")
                         .IsRequired()
@@ -2527,6 +2553,13 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                     b.Property<string>("ReturnReason")
                         .HasColumnType("text")
                         .HasColumnName("return_reason");
+
+                    b.Property<long>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L)
+                        .HasColumnName("row_version");
 
                     b.Property<string>("Status")
                         .IsRequired()
@@ -2555,7 +2588,8 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("HandedOverByPmUserId");
 
-                    b.HasIndex("ProjectId");
+                    b.HasIndex("ProjectId")
+                        .IsUnique();
 
                     b.HasIndex("WarrantyFileAssetId");
 
@@ -2835,6 +2869,13 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamptz")
                         .HasColumnName("reconciled_at");
 
+                    b.Property<long>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L)
+                        .HasColumnName("row_version");
+
                     b.Property<string>("SlipFileAssetId")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)")
@@ -2867,6 +2908,8 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                     b.ToTable("external_payment_records", null, t =>
                         {
                             t.HasCheckConstraint("ck_external_payment_records_amount_paid_minor_units", "amount_paid_minor_units > 0");
+
+                            t.HasCheckConstraint("ck_external_payment_records_received_amount_minor_units", "received_amount_minor_units IS NULL OR received_amount_minor_units >= 0");
                         });
                 });
 
@@ -3076,7 +3119,7 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(32)")
                         .HasColumnName("status");
 
-                    b.Property<DateTimeOffset>("SubmittedAt")
+                    b.Property<DateTimeOffset?>("SubmittedAt")
                         .HasColumnType("timestamptz")
                         .HasColumnName("submitted_at");
 
@@ -3100,15 +3143,15 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
 
                     b.HasIndex("ApprovedByOwnerUserId");
 
-                    b.HasIndex("ClaimNumber")
-                        .IsUnique();
-
                     b.HasIndex("MilestoneId");
 
-                    b.HasIndex("ProjectId");
+                    b.HasIndex("ProjectId", "ClaimNumber")
+                        .IsUnique();
 
                     b.ToTable("milestone_claims", null, t =>
                         {
+                            t.HasCheckConstraint("ck_milestone_claims_component_amounts", "base_amount_minor_units >= 0 AND variation_amount_minor_units >= 0 AND unforeseen_amount_minor_units >= 0");
+
                             t.HasCheckConstraint("ck_milestone_claims_total_claimed_minor_units", "total_claimed_minor_units >= 0");
                         });
                 });
@@ -3276,6 +3319,10 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .IsRequired()
                         .HasColumnType("text")
                         .HasColumnName("body_text");
+
+                    b.Property<string>("ClientMetaJson")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("client_meta_json");
 
                     b.Property<string>("ProjectId")
                         .IsRequired()
@@ -3607,6 +3654,11 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamptz")
                         .HasColumnName("created_at");
 
+                    b.Property<string>("DecidedByOwnerUserId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("decided_by_owner_user_id");
+
                     b.Property<string>("Description")
                         .IsRequired()
                         .HasColumnType("text")
@@ -3637,6 +3689,12 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)")
                         .HasColumnName("project_id");
+
+                    b.Property<int>("ProposalVersion")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("integer")
+                        .HasDefaultValue(1)
+                        .HasColumnName("proposal_version");
 
                     b.Property<string>("RejectionReason")
                         .HasColumnType("text")
@@ -3673,11 +3731,11 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
 
                     b.HasKey("Id");
 
+                    b.HasIndex("DecidedByOwnerUserId");
+
                     b.HasIndex("InitiatorUserId");
 
-                    b.HasIndex("ProjectId");
-
-                    b.HasIndex("RequestCode")
+                    b.HasIndex("ProjectId", "RequestCode")
                         .IsUnique();
 
                     b.ToTable("variation_requests", (string)null);
@@ -4993,6 +5051,14 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)")
                         .HasColumnName("id");
+
+                    b.Property<string>("AccountStatus")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(24)
+                        .HasColumnType("character varying(24)")
+                        .HasDefaultValue("Active")
+                        .HasColumnName("account_status");
 
                     b.Property<string>("Bio")
                         .HasColumnType("text")
@@ -7823,6 +7889,13 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("reviewed_by_pm_user_id");
 
+                    b.Property<long>("RowVersion")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("bigint")
+                        .HasDefaultValue(1L)
+                        .HasColumnName("row_version");
+
                     b.Property<string>("SafetyIncidents")
                         .IsRequired()
                         .ValueGeneratedOnAdd()
@@ -7877,7 +7950,10 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                     b.HasIndex("ProjectId", "ReportDate", "SiteSupervisorUserId", "VersionNo")
                         .IsUnique();
 
-                    b.ToTable("daily_site_reports", (string)null);
+                    b.ToTable("daily_site_reports", null, t =>
+                        {
+                            t.HasCheckConstraint("ck_daily_site_reports_labour_headcount", "labour_headcount >= 0");
+                        });
                 });
 
             modelBuilder.Entity("BuildZync.Domain.Modules.Workforce.SafetyIncident", b =>
@@ -8983,6 +9059,11 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
 
             modelBuilder.Entity("BuildZync.Domain.Modules.Commercial.VariationRequest", b =>
                 {
+                    b.HasOne("BuildZync.Domain.Modules.Identity.User", null)
+                        .WithMany()
+                        .HasForeignKey("DecidedByOwnerUserId")
+                        .OnDelete(DeleteBehavior.NoAction);
+
                     b.HasOne("BuildZync.Domain.Modules.Identity.User", null)
                         .WithMany()
                         .HasForeignKey("InitiatorUserId")

@@ -68,12 +68,17 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
             return AiOperationResult<VoiceDailyLogDraftResponse>.Failure("not-found", "Project not found.");
         }
 
-        // Supervisor, Contractor PM, or Admin
+        // Supervisor, Contractor PM, or Admin — and strictly scoped to the target project
         if (actor.Role != ActorRole.SiteSupervisor &&
             actor.Role != ActorRole.ContractorPm &&
             actor.Role != ActorRole.PlatformAdmin)
         {
             return AiOperationResult<VoiceDailyLogDraftResponse>.Failure("forbidden", "Only assigned supervisors or project managers can draft daily site logs.");
+        }
+
+        if (!await _store.CanActorAccessProjectAsync(actor, proj, cancellationToken))
+        {
+            return AiOperationResult<VoiceDailyLogDraftResponse>.Failure("forbidden", "You are not assigned to this project.");
         }
 
         // 2. Resolve transcript
@@ -168,16 +173,43 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
         TranslateChatMessageRequest request,
         CancellationToken cancellationToken)
     {
-        // 1. Resolve source text
+        if (actor.Role == ActorRole.PlatformAdmin)
+        {
+            return AiOperationResult<TranslateChatMessageResponse>.Failure("forbidden", "Platform Admin cannot access tenant project chat.");
+        }
+
+        var proj = await _store.FindProjectAsync(projectId, cancellationToken);
+        if (proj is null)
+        {
+            return AiOperationResult<TranslateChatMessageResponse>.Failure("not-found", "Project not found.");
+        }
+
+        if (!await _store.CanActorAccessProjectAsync(actor, proj, cancellationToken))
+        {
+            return AiOperationResult<TranslateChatMessageResponse>.Failure("forbidden", "You do not have access to this project.");
+        }
+
+        if (actor.Role == ActorRole.SiteSupervisor && !string.IsNullOrWhiteSpace(threadId)
+            && threadId.Contains("owner", StringComparison.OrdinalIgnoreCase))
+        {
+            return AiOperationResult<TranslateChatMessageResponse>.Failure("forbidden", "Site Supervisors cannot access Owner-Contractor threads.");
+        }
+
+        // 1. Resolve source text with strict project + thread isolation
         var textToTranslate = request.DraftText ?? request.Text;
         if (string.IsNullOrWhiteSpace(textToTranslate) && !string.IsNullOrWhiteSpace(request.MessageId))
         {
-            textToTranslate = await _store.FindChatMessageBodyByIdAsync(request.MessageId, cancellationToken);
+            var scoped = await _store.FindScopedChatMessageAsync(proj.Id, actor, threadId, request.MessageId, cancellationToken);
+            if (scoped.Forbidden)
+            {
+                return AiOperationResult<TranslateChatMessageResponse>.Failure("forbidden", "Message is outside your project or thread authorization scope.");
+            }
+            textToTranslate = scoped.BodyText;
         }
 
         if (string.IsNullOrWhiteSpace(textToTranslate))
         {
-            return AiOperationResult<TranslateChatMessageResponse>.Failure("invalid-request", "Text to translate or message ID is required.");
+            return AiOperationResult<TranslateChatMessageResponse>.Failure("invalid-request", "Text to translate or accessible message ID is required.");
         }
 
         textToTranslate = textToTranslate.Trim();
@@ -262,6 +294,28 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
         FormalizeChatDraftRequest request,
         CancellationToken cancellationToken)
     {
+        if (actor.Role == ActorRole.PlatformAdmin)
+        {
+            return AiOperationResult<FormalizeChatDraftResponse>.Failure("forbidden", "Platform Admin cannot access tenant project chat.");
+        }
+
+        var proj = await _store.FindProjectAsync(projectId, cancellationToken);
+        if (proj is null)
+        {
+            return AiOperationResult<FormalizeChatDraftResponse>.Failure("not-found", "Project not found.");
+        }
+
+        if (!await _store.CanActorAccessProjectAsync(actor, proj, cancellationToken))
+        {
+            return AiOperationResult<FormalizeChatDraftResponse>.Failure("forbidden", "You do not have access to this project.");
+        }
+
+        if (actor.Role == ActorRole.SiteSupervisor && !string.IsNullOrWhiteSpace(threadId)
+            && threadId.Contains("owner", StringComparison.OrdinalIgnoreCase))
+        {
+            return AiOperationResult<FormalizeChatDraftResponse>.Failure("forbidden", "Site Supervisors cannot formalize drafts in Owner-Contractor threads.");
+        }
+
         if (string.IsNullOrWhiteSpace(request.DraftText))
         {
             return AiOperationResult<FormalizeChatDraftResponse>.Failure("invalid-request", "Draft text is required for formalization.");
@@ -346,13 +400,18 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
             return AiOperationResult<VisualMilestonePrecheckResponse>.NotFound("Project not found.");
         }
 
-        // 2. Validate role authorization (Owner, Contractor PM, Site Supervisor)
+        // 2. Validate role and project authorization (Owner, Contractor PM, Site Supervisor)
         if (actor.Role != ActorRole.ProjectOwner &&
             actor.Role != ActorRole.ContractorPm &&
             actor.Role != ActorRole.SiteSupervisor &&
             actor.Role != ActorRole.PlatformAdmin)
         {
             return AiOperationResult<VisualMilestonePrecheckResponse>.Forbidden("Not authorized to run visual milestone precheck.");
+        }
+
+        if (!await _store.CanActorAccessProjectAsync(actor, proj, cancellationToken))
+        {
+            return AiOperationResult<VisualMilestonePrecheckResponse>.Forbidden("You do not have access to inspect this project's milestones.");
         }
 
         // 3. For Owner, evidence must be published only

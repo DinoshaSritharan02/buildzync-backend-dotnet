@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using BuildZync.Api.Endpoints.Shared;
 using BuildZync.Application.Identity;
 using BuildZync.Domain.Modules.Administration;
 using BuildZync.Domain.Modules.Commercial;
@@ -98,6 +99,7 @@ public static class ContractorActiveExecutionEndpoints
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null) return error!;
         if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct, allowDuringHandover: false) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<CreateWbsMilestoneInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.Title)) return Results.BadRequest(new { error = "Milestone title is required." });
@@ -140,6 +142,7 @@ public static class ContractorActiveExecutionEndpoints
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null) return error!;
         if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<CreateWbsTaskInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.Title)) return Results.BadRequest(new { error = "Task title is required." });
@@ -231,6 +234,7 @@ public static class ContractorActiveExecutionEndpoints
         if (error is not null || actor is null) return error!;
         var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct);
         if (project is null) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var task = await db.Set<ProjectTask>().FirstOrDefaultAsync(t => t.Id == taskId && t.ProjectId == projectId, ct);
         if (task is null) return Results.NotFound();
@@ -342,6 +346,7 @@ public static class ContractorActiveExecutionEndpoints
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null) return error!;
         if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var task = await db.Set<ProjectTask>().FirstOrDefaultAsync(t => t.Id == taskId && t.ProjectId == projectId, ct);
         if (task is null) return Results.NotFound();
@@ -464,6 +469,7 @@ public static class ContractorActiveExecutionEndpoints
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null || string.IsNullOrWhiteSpace(orgId)) return error ?? Results.Forbid();
         if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<UploadProjectDocumentInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.Revision)) return Results.BadRequest(new { error = "Revision is required." });
@@ -576,6 +582,7 @@ public static class ContractorActiveExecutionEndpoints
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null) return error!;
         if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var rev = await db.Set<DocumentRevision>().FirstOrDefaultAsync(r => r.Id == revId && r.DocumentId == docId && r.ProjectId == projectId, ct);
         if (rev is null) return Results.NotFound();
@@ -592,6 +599,7 @@ public static class ContractorActiveExecutionEndpoints
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null) return error!;
         if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var doc = await db.Set<ProjectDocument>().FirstOrDefaultAsync(d => d.Id == docId && d.ProjectId == projectId, ct);
         var rev = await db.Set<DocumentRevision>().FirstOrDefaultAsync(r => r.Id == revId && r.DocumentId == docId && r.ProjectId == projectId, ct);
@@ -641,6 +649,7 @@ public static class ContractorActiveExecutionEndpoints
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
         if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<PostDocumentNoteInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.Text)) return Results.BadRequest();
@@ -672,6 +681,7 @@ public static class ContractorActiveExecutionEndpoints
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
         if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<CreateProcurementRequestInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.MaterialName) || input.RequestedQty <= 0)
@@ -725,6 +735,7 @@ public static class ContractorActiveExecutionEndpoints
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null || string.IsNullOrWhiteSpace(orgId)) return error ?? Results.Forbid();
         if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<IssueProcurementPoInput>(ct);
         if (input is null || input.OrderedQty <= 0 || input.UnitPriceLkr <= 0 || string.IsNullOrWhiteSpace(input.MaterialName))
@@ -830,6 +841,7 @@ public static class ContractorActiveExecutionEndpoints
             return Results.Json(new { error = "PM cannot self-attest physical site gate receipts. Assigned Site Supervisor attestation is required." }, statusCode: 403);
         }
         if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<AttestProcurementReceiptInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.PoId) || string.IsNullOrWhiteSpace(input.DeliveryNoteNo))
@@ -920,6 +932,7 @@ public static class ContractorActiveExecutionEndpoints
         var pay = await db.Set<ExternalPaymentRecord>().FirstOrDefaultAsync(p => p.Id == paymentId, ct);
         if (pay is null) return Results.NotFound();
         if (!await db.Projects.AnyAsync(p => p.Id == pay.ProjectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, pay.ProjectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<DisputePaymentInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.DisputeNotes)) return Results.BadRequest(new { error = "Dispute notes are required." });
@@ -937,6 +950,7 @@ public static class ContractorActiveExecutionEndpoints
         var (_, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null) return error!;
         if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct, allowDuringHandover: false) is { } blocked) return blocked;
 
         var row = await db.Set<VariationRequest>().FirstOrDefaultAsync(v => v.Id == variationId && v.ProjectId == projectId, ct);
         if (row is null) return Results.NotFound();
@@ -958,6 +972,7 @@ public static class ContractorActiveExecutionEndpoints
         var (_, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null) return error!;
         if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct, allowDuringHandover: false) is { } blocked) return blocked;
 
         var row = await db.Set<VariationRequest>().FirstOrDefaultAsync(v => v.Id == variationId && v.ProjectId == projectId, ct);
         if (row is null) return Results.NotFound();
@@ -995,11 +1010,23 @@ public static class ContractorActiveExecutionEndpoints
         if (error is not null || actor is null) return error!;
         var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct);
         if (project is null) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct, allowDuringHandover: false) is { } blocked) return blocked;
 
         var row = await db.Set<VariationRequest>().FirstOrDefaultAsync(v => v.Id == variationId && v.ProjectId == projectId, ct);
         if (row is null) return Results.NotFound();
         if (row.Status != "Approved") return Results.BadRequest(new { error = "Only Approved variations can apply to baseline." });
-        if (row.AppliedToContract) return Results.Conflict(new { error = "Variation already applied to baseline once." });
+        if (row.AppliedToContract && string.Equals(row.ContractorApprovalStatus, "BaselineConfirmed", StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.Conflict(new { error = "Variation already applied to baseline once." });
+        }
+
+        if (row.AppliedToContract)
+        {
+            row.ContractorApprovalStatus = "BaselineConfirmed";
+            row.RowVersion += 1;
+            await db.SaveChangesAsync(ct);
+            return Results.Ok(ContractorOperationsEndpoints.MapVariationOrderDto(row, []));
+        }
 
         var agreementId = await db.Set<BuildZync.Domain.Modules.Tender.Agreement>()
             .Where(a => a.ProjectId == projectId)
@@ -1007,7 +1034,9 @@ public static class ContractorActiveExecutionEndpoints
             .FirstOrDefaultAsync(ct);
 
         row.AppliedToContract = true;
+        row.ContractorApprovalStatus = "BaselineConfirmed";
         row.ApprovedAt ??= DateTimeOffset.UtcNow;
+        row.RowVersion += 1;
         project.ApprovedContractMinorUnits += row.CostImpactMinorUnits;
 
         if (!string.IsNullOrWhiteSpace(agreementId))
@@ -1050,6 +1079,7 @@ public static class ContractorActiveExecutionEndpoints
         if (error is not null || actor is null) return error!;
         var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct);
         if (project is null) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct, allowDuringHandover: true) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<UpsertHandoverPackageInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.Action)) return Results.BadRequest();
@@ -1063,14 +1093,24 @@ public static class ContractorActiveExecutionEndpoints
                 Id = "hnd_" + Guid.NewGuid().ToString("N")[..14],
                 ProjectId = projectId,
                 Status = "Draft",
+                PackageVersion = 1,
                 HandedOverByPmUserId = actor.UserId,
                 CreatedAt = now
             };
             db.Set<DigitalHandover>().Add(handover);
         }
 
+        if (handover.IsFinalLocked || string.Equals(handover.Status, "Accepted", StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.Conflict(new { errorCode = "HND_FINAL_LOCKED", error = "Accepted handover dossier is immutable." });
+        }
+
         if (string.Equals(input.Action, "publish", StringComparison.OrdinalIgnoreCase))
         {
+            if (await db.Set<ProjectTask>().AsNoTracking().AnyAsync(t => t.ProjectId == projectId && (t.OwnerIssueStatus == "Flagged" || t.OwnerIssueStatus == "Open"), ct))
+            {
+                return Results.Conflict(new { errorCode = "HND_OPEN_ISSUES_REMAIN", error = "Cannot publish handover while Owner-flagged defects remain unresolved." });
+            }
             handover.Status = "Submitted";
             handover.SubmittedAt = now;
             if (string.Equals(project.Status, "ACTIVE", StringComparison.OrdinalIgnoreCase))
@@ -1079,10 +1119,17 @@ public static class ContractorActiveExecutionEndpoints
                 project.UpdatedAt = now;
             }
         }
-        else if (string.Equals(input.Action, "openCorrection", StringComparison.OrdinalIgnoreCase))
+        else if (string.Equals(input.Action, "openCorrection", StringComparison.OrdinalIgnoreCase)
+                 || string.Equals(input.Action, "startCorrection", StringComparison.OrdinalIgnoreCase))
         {
+            if (!handover.Status.Equals("ReturnedForRectification", StringComparison.OrdinalIgnoreCase)
+                && !handover.Status.Equals("Returned", StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.Conflict(new { errorCode = "HND_INVALID_STATE", error = "Correction draft can only be opened after Owner returns the package." });
+            }
             handover.Status = "Draft";
             handover.ReturnReason = null;
+            handover.PackageVersion = Math.Max(1, handover.PackageVersion) + 1;
         }
 
         db.Set<HandoverEvent>().Add(new HandoverEvent

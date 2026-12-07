@@ -1,7 +1,10 @@
-﻿using BuildZync.Application.Abstractions;
+using BuildZync.Application.Abstractions;
 using BuildZync.Contracts.Modules.PlanningQuality;
 using BuildZync.Domain.Common;
+using BuildZync.Domain.Modules.Identity;
 using BuildZync.Domain.Modules.Staffing;
+using BuildZync.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 
 namespace BuildZync.Api.Endpoints.ActiveProject;
 
@@ -127,6 +130,30 @@ public static class ActiveProjectStaffingEndpoints
 
         if (!Enum.TryParse<StaffAssignedRole>(request.AssignedRole, ignoreCase: true, out var role))
             return BadRequest($"Unknown assignedRole '{request.AssignedRole}'.");
+
+        var db = services.GetService<BuildZyncDbContext>();
+        if (db is not null && resolved.Workspace is not BuildZync.Application.TestSupport.InMemoryStaffingWorkspace)
+        {
+            var dbUserId = await DbIdCodec.ResolveUserIdAsync(db, request.UserId, cancellationToken);
+            var dbOrgId = await DbIdCodec.ResolveOrgIdAsync(db, resolved.OrgId, cancellationToken);
+            if (dbUserId is null || dbOrgId is null)
+                return Results.NotFound(new { error = "Target user or organisation not found." });
+
+            var targetUser = await db.Users.AsNoTracking()
+                .FirstOrDefaultAsync(u => u.Id == dbUserId, cancellationToken);
+            if (targetUser is null || targetUser.AccountState != AccountStates.Active)
+                return BadRequest("Target user account must be Active.");
+
+            if (targetUser.AccountCategory is not (AccountCategories.SiteSupervisor or "SiteEngineer"))
+                return BadRequest("Target user must hold a SiteSupervisor or SiteEngineer account category.");
+
+            var inOrg = string.Equals(targetUser.OrganisationId, dbOrgId, StringComparison.Ordinal)
+                || await db.Set<BuildZync.Domain.Modules.Organisations.OrganisationMembership>().AsNoTracking().AnyAsync(
+                    m => m.OrgId == dbOrgId && m.UserId == dbUserId && m.Status == "Active" && m.RevokedAt == null,
+                    cancellationToken);
+            if (!inOrg)
+                return Forbidden("Target supervisor does not belong to your organisation.");
+        }
 
         var existing = await resolved.Workspace!.ListAssignmentsAsync(
             resolved.OrgId, projectId: null, cancellationToken);
@@ -273,6 +300,17 @@ public static class ActiveProjectStaffingEndpoints
         var invite = await workspace.GetInvitationAsync(invitationId, cancellationToken);
         if (invite is null)
             return Results.NotFound();
+
+        var db = services.GetService<BuildZyncDbContext>();
+        if (db is not null && workspace is not BuildZync.Application.TestSupport.InMemoryStaffingWorkspace)
+        {
+            var dbUserId = await DbIdCodec.ResolveUserIdAsync(db, actorGate.Actor!.UserId, cancellationToken);
+            var acceptingUser = dbUserId is null
+                ? null
+                : await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == dbUserId, cancellationToken);
+            if (acceptingUser is null || !string.Equals(acceptingUser.Email, invite.Email, StringComparison.OrdinalIgnoreCase))
+                return Forbidden("Authenticated account email does not match this staff invitation.");
+        }
 
         var accepted = StaffInviteService.Accept(invite, actorGate.Actor!.UserId, DateTimeOffset.UtcNow);
         if (!accepted.IsSuccess)

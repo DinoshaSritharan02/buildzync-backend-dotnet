@@ -45,4 +45,6 @@ public class DailySiteReport
     public string? PublishedByPmUserId { get; set; }
 
     public string? ReturnReason { get; set; }
+
+    public long RowVersion { get; set; } = 1L;
 }

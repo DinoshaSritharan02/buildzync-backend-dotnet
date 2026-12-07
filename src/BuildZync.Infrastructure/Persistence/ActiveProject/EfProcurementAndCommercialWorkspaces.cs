@@ -3,6 +3,7 @@ using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.DecisionsVariations;
 using BuildZync.Domain.Modules.Finance;
 using BuildZync.Domain.Modules.Procurement;
+using BuildZync.Domain.Modules.Shared;
 using Microsoft.EntityFrameworkCore;
 
 using DbAgreement = BuildZync.Domain.Modules.Tender.Agreement;
@@ -687,6 +688,9 @@ public sealed class EfVariationWorkspace(BuildZyncDbContext db) : IVariationWork
                 ?? DbIdCodec.ToDbId(variation.ProjectId);
             var initiatorId = DbIdCodec.ResolveUserIdAsync(db, variation.InitiatorUserId, CancellationToken.None).GetAwaiter().GetResult()
                 ?? DbIdCodec.ToDbId(variation.InitiatorUserId);
+            var decidedById = variation.DecidedByOwnerUserId.HasValue
+                ? DbIdCodec.ResolveUserIdAsync(db, variation.DecidedByOwnerUserId.Value, CancellationToken.None).GetAwaiter().GetResult()
+                : null;
 
             var candidates = DbIdCodec.CandidateIds(variation.Id, "var");
             var existing = db.Set<DbVariationRequest>().FirstOrDefault(v => candidates.Contains(v.Id));
@@ -703,7 +707,9 @@ public sealed class EfVariationWorkspace(BuildZyncDbContext db) : IVariationWork
                 existing.ContractorApprovalStatus = variation.ContractorApprovalStatus.ToString();
                 existing.AppliedToContract = variation.AppliedToContract;
                 existing.ApprovedAt = variation.ApprovedAt;
+                existing.DecidedByOwnerUserId = decidedById;
                 existing.RejectionReason = variation.RejectionReason;
+                existing.ProposalVersion = variation.ProposalVersion;
                 existing.RowVersion = variation.RowVersion;
             }
             else
@@ -724,7 +730,9 @@ public sealed class EfVariationWorkspace(BuildZyncDbContext db) : IVariationWork
                     ContractorApprovalStatus = variation.ContractorApprovalStatus.ToString(),
                     AppliedToContract = variation.AppliedToContract,
                     ApprovedAt = variation.ApprovedAt,
+                    DecidedByOwnerUserId = decidedById,
                     RejectionReason = variation.RejectionReason,
+                    ProposalVersion = variation.ProposalVersion,
                     CreatedAt = variation.CreatedAt,
                     RowVersion = variation.RowVersion
                 });
@@ -839,9 +847,7 @@ public sealed class EfVariationWorkspace(BuildZyncDbContext db) : IVariationWork
         var initiatorRole = Enum.TryParse<VariationInitiatorRole>(row.InitiatorRole, ignoreCase: true, out var ir)
             ? ir
             : VariationInitiatorRole.ContractorPm;
-        var status = Enum.TryParse<VariationStatus>(row.Status, ignoreCase: true, out var st)
-            ? st
-            : VariationStatus.Draft;
+        var status = ExecutionStatusNormalizer.ParseVariationStatus(row.Status);
         var ownerDecision = Enum.TryParse<VariationPartyDecision>(row.OwnerApprovalStatus, ignoreCase: true, out var od)
             ? od
             : VariationPartyDecision.Pending;
@@ -864,9 +870,11 @@ public sealed class EfVariationWorkspace(BuildZyncDbContext db) : IVariationWork
             ContractorApprovalStatus: contractorDecision,
             AppliedToContract: row.AppliedToContract,
             ApprovedAt: row.ApprovedAt,
-            DecidedByOwnerUserId: null,
+            DecidedByOwnerUserId: string.IsNullOrWhiteSpace(row.DecidedByOwnerUserId)
+                ? null
+                : DbIdCodec.ToGuid(row.DecidedByOwnerUserId),
             RejectionReason: row.RejectionReason,
-            ProposalVersion: (int)Math.Max(1, row.RowVersion),
+            ProposalVersion: Math.Max(1, row.ProposalVersion),
             RowVersion: row.RowVersion,
             CreatedAt: row.CreatedAt,
             Lines: lines.Select(l => new VariationLineItem(
@@ -1007,7 +1015,7 @@ public sealed class EfClaimWorkspace(BuildZyncDbContext db) : IClaimWorkspace
                     UnforeseenAmountMinorUnits = claim.UnforeseenAmountMinorUnits,
                     TotalClaimedMinorUnits = claim.TotalClaimedMinorUnits,
                     Status = claim.Status.ToString(),
-                    SubmittedAt = claim.SubmittedAt ?? claim.CreatedAt,
+                    SubmittedAt = claim.SubmittedAt,
                     ApprovedAt = claim.ApprovedAt,
                     RejectionReason = claim.RejectionReason,
                     CreatedAt = claim.CreatedAt,
@@ -1045,9 +1053,7 @@ public sealed class EfClaimWorkspace(BuildZyncDbContext db) : IClaimWorkspace
         var claimType = Enum.TryParse<ClaimType>(row.ClaimType, ignoreCase: true, out var ct)
             ? ct
             : default;
-        var status = Enum.TryParse<ClaimStatus>(row.Status, ignoreCase: true, out var st)
-            ? st
-            : ClaimStatus.Draft;
+        var status = ExecutionStatusNormalizer.ParseClaimStatus(row.Status);
 
         return new MilestoneClaim(
             Id: DbIdCodec.ToGuid(row.Id),
@@ -1245,6 +1251,7 @@ public sealed class EfPaymentProofWorkspace(BuildZyncDbContext db) : IPaymentPro
                 existing.ReceivedAmountMinorUnits = record.ReceivedAmountMinorUnits;
                 existing.ReconciledAt = record.ReconciledAt;
                 existing.Notes = record.Notes;
+                existing.RowVersion += 1;
             }
             else
             {
@@ -1368,9 +1375,7 @@ public sealed class EfPaymentProofWorkspace(BuildZyncDbContext db) : IPaymentPro
         var method = Enum.TryParse<PaymentMethod>(row.PaymentMethod, ignoreCase: true, out var pm)
             ? pm
             : PaymentMethod.BankTransfer;
-        var status = Enum.TryParse<PmVerificationStatus>(row.PmVerificationStatus, ignoreCase: true, out var st)
-            ? st
-            : PmVerificationStatus.PendingPm;
+        var status = ExecutionStatusNormalizer.ParsePmVerificationStatus(row.PmVerificationStatus);
 
         return new ExternalPaymentRecord(
             Id: DbIdCodec.ToGuid(row.Id),

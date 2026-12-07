@@ -84,7 +84,7 @@ public class M0FoundationTests
         Assert.Equal(101, entityTypes.Length);
         Assert.Equal("company_ai_doc_chunks", Assert.Single(manifest.Blocked).Table);
         Assert.Equal(0, entityTypes.SelectMany(entityType => entityType.GetProperties()).Count(property => property.IsShadowProperty()));
-        Assert.Equal(manifest.ForeignKeys.Count + 14, foreignKeys.Length);
+        Assert.Equal(manifest.ForeignKeys.Count + 15, foreignKeys.Length);
         Assert.Equal(3, foreignKeys.Count(foreignKey => foreignKey.DeleteBehavior == DeleteBehavior.Cascade));
         Assert.Equal(foreignKeys.Length - 3, foreignKeys.Count(foreignKey => foreignKey.DeleteBehavior == DeleteBehavior.NoAction));
         Assert.DoesNotContain(foreignKeys, foreignKey => foreignKey.DeleteBehavior is DeleteBehavior.Cascade or DeleteBehavior.ClientCascade
@@ -108,6 +108,11 @@ public class M0FoundationTests
             {
                 "agreements" => table.Columns.Count + 4,
                 "staff_invitations" => table.Columns.Count + 1,
+                "daily_site_reports" => table.Columns.Count + 1,
+                "variation_requests" => table.Columns.Count + 2,
+                "external_payment_records" => table.Columns.Count + 1,
+                "digital_handovers" => table.Columns.Count + 5,
+                "project_chat_messages" => table.Columns.Count + 1,
                 _ => table.Columns.Count
             };
             Assert.Equal(expectedCount, entityType.GetProperties().Count());
@@ -115,7 +120,10 @@ public class M0FoundationTests
             {
                 var property = entityType.GetProperty(column.Property);
                 Assert.Equal(column.Name, property.GetColumnName());
-                Assert.Equal(column.Nullable, property.IsNullable);
+                var expectedNullable = table.Table == "milestone_claims" && column.Name == "submitted_at"
+                    ? true
+                    : column.Nullable;
+                Assert.Equal(expectedNullable, property.IsNullable);
                 Assert.Equal(column.Pk, property.IsPrimaryKey());
                 if (column.Store is not null)
                 {
@@ -150,9 +158,18 @@ public class M0FoundationTests
 
             foreach (var index in table.Indexes)
             {
+                var expectedColumns = (table.Table, Columns: string.Join(",", index.Columns)) switch
+                {
+                    ("variation_requests", "request_code") => new[] { "project_id", "request_code" },
+                    ("milestone_claims", "claim_number") => new[] { "project_id", "claim_number" },
+                    _ => [.. index.Columns]
+                };
+                var expectedUnique = table.Table == "digital_handovers" && index.Columns.SequenceEqual(["project_id"])
+                    ? true
+                    : index.Unique;
                 var match = entityType.GetIndexes().Single(item =>
-                    item.Properties.Select(property => property.GetColumnName()).SequenceEqual(index.Columns)
-                    && item.IsUnique == index.Unique
+                    item.Properties.Select(property => property.GetColumnName()).SequenceEqual(expectedColumns)
+                    && item.IsUnique == expectedUnique
                     && (index.Filter is null || item.GetFilter() == index.Filter));
                 var actualDescending = match.IsDescending switch
                 {
@@ -345,7 +362,7 @@ public class M0FoundationTests
             98 => "ABE75D24D7BCDD888F00B1262BEA1D42C77FF244EFF8D148ED6EBD5E3761AE14",
             99 => "7A858A5B8429CCF28038D03DED6E4C71312F28AE4D8371D6B209BBD68AF18D1C",
             100 => "428E80310679B03440A30980EE47E74E2ACACD1022675A5C2C51785DD60252CF",
-            101 => "7843DA5014EC0FD083070DAE491D05BC908F30F9E4A28380A35100D89B7B2CD8",
+            101 => "B293A467D07B32A6A9ED006D006BEF21847881297CDB2564C86809B79C3E8EE3",
             _ => "66F63E19569AAB3A1972864F47154BBD5B664BFA82F0FD84DB5E6A9E486B2FA8"
         };
         Assert.Equal(expectedHash, HashFile(snapshotPath));

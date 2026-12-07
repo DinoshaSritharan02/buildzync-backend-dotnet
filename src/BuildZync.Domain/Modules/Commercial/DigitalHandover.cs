@@ -31,4 +31,14 @@ public class DigitalHandover
     public string? CompletionFileAssetId { get; set; }
 
     public string? WarrantyFileAssetId { get; set; }
+
+    public int PackageVersion { get; set; } = 1;
+
+    public bool IsFinalLocked { get; set; } = false;
+
+    public long RowVersion { get; set; } = 1L;
+
+    public string ChecklistJson { get; set; } = "[]";
+
+    public string PrivateDocumentsJson { get; set; } = "[]";
 }

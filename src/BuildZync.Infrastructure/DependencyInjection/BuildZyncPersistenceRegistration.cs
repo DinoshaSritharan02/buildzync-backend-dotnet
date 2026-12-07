@@ -27,6 +27,7 @@ using BuildZync.Infrastructure.Persistence.OwnerDrafts;
 using BuildZync.Infrastructure.Persistence.PrivateInvitations;
 using BuildZync.Infrastructure.Persistence.Quotations;
 using BuildZync.Infrastructure.Storage;
+using BuildZync.Infrastructure.Workers;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -78,15 +79,19 @@ public static class BuildZyncPersistenceRegistration
         services.AddSingleton<OtpEmailBackgroundDispatcher>();
         services.AddSingleton<IOtpEmailBackgroundQueue>(sp => sp.GetRequiredService<OtpEmailBackgroundDispatcher>());
         services.AddHostedService(sp => sp.GetRequiredService<OtpEmailBackgroundDispatcher>());
-        services.AddScoped<IOtpNotificationSink, DevLoggingOtpNotificationSink>();
+        services.AddScoped<DevLoggingOtpNotificationSink>();
+        services.AddScoped<IOtpNotificationSink>(sp => sp.GetRequiredService<DevLoggingOtpNotificationSink>());
         services.AddScoped<IContractorRegistrationWorkspace, EfContractorRegistrationWorkspace>();
         services.AddScoped<ContractorRegistrationService>();
         services.AddScoped<EfGoogleOnboardingDirectory>();
         services.AddScoped<IOnboardingDirectory>(sp => sp.GetRequiredService<EfGoogleOnboardingDirectory>());
         services.AddScoped<EfGoogleOnboardingService>();
+        services.AddSingleton<IActivationOutboxSignal, ActivationOutboxSignal>();
         services.AddScoped<IActiveProjectActivationConsumer, EfActiveProjectActivationConsumer>();
         services.AddScoped<EfAgreementLifecycleService>();
         services.AddHostedService<ProjectActivationOutboxDispatcher>();
+        services.AddHostedService<NotificationOutboxDispatcher>();
+        services.AddHostedService<FileDeletionWorker>();
         services.AddSingleton<IActivationTransactionHook, NoOpActivationTransactionHook>();
         services.AddSingleton<IAdminMfaChallengeDispatcher, RedactingAdminMfaChallengeDispatcher>();
 
@@ -113,7 +118,14 @@ public static class BuildZyncPersistenceRegistration
         services.AddScoped<IAdminGovernanceWorkspace, EfAdminGovernanceWorkspace>();
         services.AddScoped<ITrilingualAiStore, EfTrilingualAiStore>();
         services.AddScoped<ITrilingualFieldAndChatAiService, TrilingualFieldAndChatAiService>();
-        services.AddSingleton<IObjectStorageProvider, UnconfiguredObjectStorageProvider>();
+        services.AddSingleton<IObjectStorageProvider>(sp =>
+        {
+            var r2Options = sp.GetService<CloudflareR2Options>();
+            var objectStorageService = sp.GetService<IObjectStorageService>();
+            return r2Options is { IsConfigured: true } && objectStorageService is not null
+                ? new CloudflareR2ObjectStorageProvider(r2Options, objectStorageService)
+                : new UnconfiguredObjectStorageProvider();
+        });
         return services;
     }
 }

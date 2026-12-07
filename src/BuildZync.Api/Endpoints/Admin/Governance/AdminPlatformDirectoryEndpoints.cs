@@ -69,6 +69,8 @@ public sealed record AdminAnnouncementCreateFlexibleInput(
 
 public sealed record AdminLandingVisibilityInput(bool Featured);
 
+public sealed record AdminProjectHoldInput(string Reason, int? ExpectedRowVersion = null);
+
 /// <summary>
 /// PostgreSQL-backed Platform Admin directory, dashboard, project registry, announcements,
 /// notification inbox, templates, policies, categories, and profile governance endpoints.
@@ -105,6 +107,8 @@ public static class AdminPlatformDirectoryEndpoints
         admin.MapGet("/v1/admin/profile", GetAdminProfile);
         admin.MapPatch("/v1/admin/profile", UpdateAdminProfile);
         admin.MapPost("/v1/admin/organisations/{organisationId}/landing-visibility", SetOrganisationLandingVisibility);
+        admin.MapPost("/v1/admin/projects/{projectId}/hold", HoldAdminProject);
+        admin.MapPost("/v1/admin/projects/{projectId}/resume", ResumeAdminProject);
 
         return app;
     }
@@ -215,6 +219,17 @@ public static class AdminPlatformDirectoryEndpoints
             .OrderByDescending(r => r.CreatedAt)
             .ToListAsync(ct);
 
+        var adminIds = restrictions
+            .Select(r => r.AdminUserId)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Distinct()
+            .ToList();
+        var adminNames = adminIds.Count == 0
+            ? new Dictionary<string, string>()
+            : await db.Users.AsNoTracking()
+                .Where(u => adminIds.Contains(u.Id))
+                .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+
         return Results.Ok(new
         {
             user = MapUserDto(user, orgs, projects, new Dictionary<string, int> { [userId] = sessionsCount }),
@@ -236,17 +251,24 @@ public static class AdminPlatformDirectoryEndpoints
                 category = MapUserCategoryLabel(m.AccountCategory),
                 accountState = m.AccountState
             }).ToArray(),
-            restrictionHistory = restrictions.Select(r => new
+            restrictionHistory = restrictions.Select(r =>
             {
-                id = r.Id,
-                targetUserId = r.UserId,
-                action = r.Action == "Reactivate" ? "Reactivate" : "Restrict",
-                previousState = r.PreviousState,
-                newState = r.NewState,
-                policyRef = "POL-GOV-01",
-                reason = r.Rationale,
-                actingAdminName = "Platform Admin",
-                timestampUtc = r.CreatedAt.ToString("O")
+                var (policyRef, cleanReason) = ParseRestrictionRationale(r.Rationale);
+                var actingAdminName = adminNames.TryGetValue(r.AdminUserId, out var name)
+                    ? name
+                    : "Platform Admin";
+                return new
+                {
+                    id = r.Id,
+                    targetUserId = r.UserId,
+                    action = r.Action == "Reactivate" ? "Reactivate" : "Restrict",
+                    previousState = r.PreviousState,
+                    newState = r.NewState,
+                    policyRef,
+                    reason = cleanReason,
+                    actingAdminName,
+                    timestampUtc = r.CreatedAt.ToString("O")
+                };
             }).ToArray()
         });
     }
@@ -361,7 +383,7 @@ public static class AdminPlatformDirectoryEndpoints
             Action = actionName,
             PreviousState = prevState,
             NewState = newState,
-            Rationale = body.Reason.Trim(),
+            Rationale = FormatRestrictionRationale(body.PolicyRef, body.Reason),
             AdminUserId = resolvedAdmin,
             EffectiveFrom = now,
             CreatedAt = now
@@ -416,6 +438,7 @@ public static class AdminPlatformDirectoryEndpoints
             originType = pr.OriginType == "ContractorOriginated" ? "ContractorPrivate" : "OwnerTender",
             lifecycleStatus = MapProjectLifecycleLabel(pr.Status),
             complianceStatus = "Standard",
+            rowVersion = pr.RowVersion,
             createdAtUtc = pr.CreatedAt.ToString("O"),
             updatedAtUtc = pr.UpdatedAt.ToString("O"),
             ownerOrgRef = pr.OwnerUserId ?? "UNLINKED",
@@ -427,7 +450,7 @@ public static class AdminPlatformDirectoryEndpoints
                 id = h.Id,
                 actionType = $"{h.PreviousStatus} -> {h.NewStatus}",
                 summary = h.ReasonOrNotes ?? $"Transitioned to {h.NewStatus}",
-                actorRoleLabel = "Workflow",
+                actorRoleLabel = h.NewStatus == "OnHold" || h.PreviousStatus == "OnHold" ? "PlatformAdmin" : "Workflow",
                 occurredAtUtc = h.CreatedAt.ToString("O")
             }).ToArray()
         });
@@ -1774,6 +1797,200 @@ public static class AdminPlatformDirectoryEndpoints
             verificationState = org.VerificationState,
             featuredOnLanding = org.FeaturedOnLanding
         });
+    }
+
+    internal static async Task<IResult> HoldAdminProject(
+        string projectId,
+        AdminProjectHoldInput? input,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        BuildZyncDbContext db,
+        CancellationToken ct)
+    {
+        var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
+        if (error is not null || actor is null) return error!;
+        if (input is null || string.IsNullOrWhiteSpace(input.Reason))
+        {
+            return AdminGovernanceHttp.BadRequest("A governance reason is required to place a project on hold.");
+        }
+
+        var pr = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId, ct);
+        if (pr is null) return Results.NotFound();
+
+        if (input.ExpectedRowVersion is > 0 && input.ExpectedRowVersion.Value != pr.RowVersion)
+        {
+            return Results.Conflict(new
+            {
+                title = "Stale row version",
+                status = 409,
+                errorCode = "STALE_ROW_VERSION",
+                detail = $"Project modified concurrently (expected rowVersion {pr.RowVersion})."
+            });
+        }
+
+        if (string.Equals(pr.Status, "Completed", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(pr.Status, "Handover", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(pr.Status, "Cancelled", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(pr.Status, "OnHold", StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.Conflict(new
+            {
+                title = "Invalid lifecycle transition",
+                status = 409,
+                errorCode = "INVALID_LIFECYCLE_TRANSITION",
+                detail = $"Project in '{pr.Status}' status cannot be placed On Hold."
+            });
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var prevStatus = pr.Status;
+        var adminUser = await ResolveActingAdminUserAsync(httpContext, db, ct);
+        var cleanReason = input.Reason.Trim();
+
+        pr.Status = "OnHold";
+        pr.UpdatedAt = now;
+        pr.RowVersion += 1;
+
+        db.Set<ProjectStatusHistory>().Add(new ProjectStatusHistory
+        {
+            Id = "psh_" + Guid.NewGuid().ToString("N")[..14],
+            ProjectId = pr.Id,
+            PreviousStatus = prevStatus,
+            NewStatus = "OnHold",
+            ChangedByUserId = adminUser?.Id ?? actor.UserId.ToString("D"),
+            ReasonOrNotes = $"Platform Admin Hold: {cleanReason}",
+            CreatedAt = now
+        });
+
+        db.Set<AuditLogEvent>().Add(new AuditLogEvent
+        {
+            Id = "aud_" + Guid.NewGuid().ToString("N")[..16],
+            EntityType = "Project",
+            EntityId = pr.Id,
+            ActionType = "HoldProject",
+            ActorUserId = adminUser?.Id,
+            ActorRole = "PlatformAdmin",
+            Summary = $"Placed project {pr.ProjectCode} on hold ({prevStatus} -> OnHold).",
+            Rationale = cleanReason,
+            OccurredAt = now,
+            RequestId = httpContext.TraceIdentifier
+        });
+
+        await db.SaveChangesAsync(ct);
+        return await GetAdminProjectDetail(pr.Id, httpContext, actorFactory, db, ct);
+    }
+
+    internal static async Task<IResult> ResumeAdminProject(
+        string projectId,
+        AdminProjectHoldInput? input,
+        HttpContext httpContext,
+        ISyntheticActorContextFactory actorFactory,
+        BuildZyncDbContext db,
+        CancellationToken ct)
+    {
+        var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
+        if (error is not null || actor is null) return error!;
+        if (input is null || string.IsNullOrWhiteSpace(input.Reason))
+        {
+            return AdminGovernanceHttp.BadRequest("A governance reason is required to resume a held project.");
+        }
+
+        var pr = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId, ct);
+        if (pr is null) return Results.NotFound();
+
+        if (input.ExpectedRowVersion is > 0 && input.ExpectedRowVersion.Value != pr.RowVersion)
+        {
+            return Results.Conflict(new
+            {
+                title = "Stale row version",
+                status = 409,
+                errorCode = "STALE_ROW_VERSION",
+                detail = $"Project modified concurrently (expected rowVersion {pr.RowVersion})."
+            });
+        }
+
+        if (!string.Equals(pr.Status, "OnHold", StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.Conflict(new
+            {
+                title = "Invalid lifecycle transition",
+                status = 409,
+                errorCode = "INVALID_LIFECYCLE_TRANSITION",
+                detail = $"Only OnHold projects can be resumed (current status: '{pr.Status}')."
+            });
+        }
+
+        var lastHold = await db.Set<ProjectStatusHistory>().AsNoTracking()
+            .Where(h => h.ProjectId == pr.Id && h.NewStatus == "OnHold")
+            .OrderByDescending(h => h.CreatedAt)
+            .FirstOrDefaultAsync(ct);
+
+        var restoredStatus = lastHold is not null
+            && !string.IsNullOrWhiteSpace(lastHold.PreviousStatus)
+            && !string.Equals(lastHold.PreviousStatus, "OnHold", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(lastHold.PreviousStatus, "Completed", StringComparison.OrdinalIgnoreCase)
+            ? lastHold.PreviousStatus
+            : "Active";
+
+        var now = DateTimeOffset.UtcNow;
+        var adminUser = await ResolveActingAdminUserAsync(httpContext, db, ct);
+        var cleanReason = input.Reason.Trim();
+
+        pr.Status = restoredStatus;
+        pr.UpdatedAt = now;
+        pr.RowVersion += 1;
+
+        db.Set<ProjectStatusHistory>().Add(new ProjectStatusHistory
+        {
+            Id = "psh_" + Guid.NewGuid().ToString("N")[..14],
+            ProjectId = pr.Id,
+            PreviousStatus = "OnHold",
+            NewStatus = restoredStatus,
+            ChangedByUserId = adminUser?.Id ?? actor.UserId.ToString("D"),
+            ReasonOrNotes = $"Platform Admin Resume: {cleanReason}",
+            CreatedAt = now
+        });
+
+        db.Set<AuditLogEvent>().Add(new AuditLogEvent
+        {
+            Id = "aud_" + Guid.NewGuid().ToString("N")[..16],
+            EntityType = "Project",
+            EntityId = pr.Id,
+            ActionType = "ResumeProject",
+            ActorUserId = adminUser?.Id,
+            ActorRole = "PlatformAdmin",
+            Summary = $"Resumed project {pr.ProjectCode} from hold (OnHold -> {restoredStatus}).",
+            Rationale = cleanReason,
+            OccurredAt = now,
+            RequestId = httpContext.TraceIdentifier
+        });
+
+        await db.SaveChangesAsync(ct);
+        return await GetAdminProjectDetail(pr.Id, httpContext, actorFactory, db, ct);
+    }
+
+    private static string FormatRestrictionRationale(string? policyRef, string reason)
+    {
+        var cleanRef = string.IsNullOrWhiteSpace(policyRef) ? "POL-GOV-01" : policyRef.Trim();
+        var cleanReason = reason.Trim();
+        return $"[PolicyRef:{cleanRef}] {cleanReason}";
+    }
+
+    private static (string PolicyRef, string Reason) ParseRestrictionRationale(string? stored)
+    {
+        var raw = stored?.Trim() ?? string.Empty;
+        const string prefix = "[PolicyRef:";
+        if (raw.StartsWith(prefix, StringComparison.Ordinal))
+        {
+            var endIdx = raw.IndexOf(']');
+            if (endIdx > prefix.Length)
+            {
+                var policy = raw[prefix.Length..endIdx].Trim();
+                var reason = raw[(endIdx + 1)..].Trim();
+                return (string.IsNullOrWhiteSpace(policy) ? "POL-GOV-01" : policy, reason);
+            }
+        }
+        return ("POL-GOV-01", raw);
     }
 
     private static string MapUserCategoryLabel(string raw) => raw switch

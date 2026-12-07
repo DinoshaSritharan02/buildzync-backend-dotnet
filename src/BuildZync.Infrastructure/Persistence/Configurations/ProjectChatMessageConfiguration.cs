@@ -25,6 +25,7 @@ public class ProjectChatMessageConfiguration : IEntityTypeConfiguration<ProjectC
         builder.Property(row => row.BodyText).HasColumnName("body_text").HasColumnType("text").IsRequired();
         builder.Property(row => row.SourceLocale).HasColumnName("source_locale").HasMaxLength(8);
         builder.Property(row => row.AiTranslationJson).HasColumnName("ai_translation_json").HasColumnType("jsonb");
+        builder.Property(row => row.ClientMetaJson).HasColumnName("client_meta_json").HasColumnType("jsonb");
         builder.Property(row => row.AttachmentFileId).HasColumnName("attachment_file_id").HasMaxLength(64);
         builder.HasOne<FileAsset>().WithMany().HasForeignKey(row => row.AttachmentFileId).IsRequired(false).OnDelete(DeleteBehavior.NoAction);
         builder.Property(row => row.SentAt).HasColumnName("sent_at").HasColumnType("timestamptz");

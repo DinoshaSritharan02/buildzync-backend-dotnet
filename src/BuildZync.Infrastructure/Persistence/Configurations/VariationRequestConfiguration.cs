@@ -30,9 +30,12 @@ public class VariationRequestConfiguration : IEntityTypeConfiguration<VariationR
         builder.Property(row => row.ContractorApprovalStatus).HasColumnName("contractor_approval_status").HasMaxLength(24).HasDefaultValue("Pending").IsRequired();
         builder.Property(row => row.AppliedToContract).HasColumnName("applied_to_contract").HasDefaultValue(false);
         builder.Property(row => row.ApprovedAt).HasColumnName("approved_at").HasColumnType("timestamptz");
+        builder.Property(row => row.DecidedByOwnerUserId).HasColumnName("decided_by_owner_user_id").HasMaxLength(64);
+        builder.HasOne<User>().WithMany().HasForeignKey(row => row.DecidedByOwnerUserId).IsRequired(false).OnDelete(DeleteBehavior.NoAction);
         builder.Property(row => row.RejectionReason).HasColumnName("rejection_reason").HasColumnType("text");
+        builder.Property(row => row.ProposalVersion).HasColumnName("proposal_version").HasDefaultValue(1).IsRequired();
         builder.Property(row => row.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
         builder.Property(row => row.RowVersion).HasColumnName("row_version").HasColumnType("bigint").HasDefaultValue(1L).IsConcurrencyToken();
-        builder.HasIndex(row => row.RequestCode).IsUnique();
+        builder.HasIndex(row => new { row.ProjectId, row.RequestCode }).IsUnique();
     }
 }

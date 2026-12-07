@@ -19,7 +19,7 @@ public sealed class EfActiveProjectActivationConsumer(BuildZyncDbContext db) : I
         ProjectActivationEventContractV1 activationEvent,
         CancellationToken cancellationToken = default)
     {
-        var project = await db.Projects.AsNoTracking()
+        var project = await db.Projects
             .FirstOrDefaultAsync(p => p.Id == activationEvent.ProjectId, cancellationToken);
         if (project is null)
         {
@@ -28,75 +28,19 @@ public sealed class EfActiveProjectActivationConsumer(BuildZyncDbContext db) : I
 
         var agreement = await db.Set<Agreement>().AsNoTracking()
             .FirstOrDefaultAsync(a => a.Id == activationEvent.AgreementId, cancellationToken);
+        var quotation = !string.IsNullOrWhiteSpace(activationEvent.QuotationId)
+            ? await db.Set<Quotation>().AsNoTracking()
+                .FirstOrDefaultAsync(q => q.Id == activationEvent.QuotationId, cancellationToken)
+            : null;
         var now = DateTimeOffset.UtcNow;
 
-        var hasWorkPackage = await db.Set<WorkPackage>().AsNoTracking()
-            .AnyAsync(w => w.ProjectId == project.Id, cancellationToken);
-        if (!hasWorkPackage)
-        {
-            var wpId = "wp_" + Guid.NewGuid().ToString("N")[..24];
-            db.Set<WorkPackage>().Add(new WorkPackage
-            {
-                Id = wpId,
-                ProjectId = project.Id,
-                Code = "WP-01",
-                Title = "Project Mobilization & Execution Baseline",
-                Description = $"Baseline execution work package initialized from agreement {agreement?.ContractRefNo ?? activationEvent.AgreementId}.",
-                DisplayOrder = 1,
-                CreatedAt = now
-            });
-
-            var hasMilestone = await db.Set<Milestone>().AsNoTracking()
-                .AnyAsync(m => m.ProjectId == project.Id, cancellationToken);
-            if (!hasMilestone)
-            {
-                var plannedAmount = agreement?.AgreedContractSumMinorUnits > 0
-                    ? agreement.AgreedContractSumMinorUnits
-                    : project.ApprovedContractMinorUnits;
-                var startDate = project.StartDate
-                    ?? agreement?.AgreedStartDate
-                    ?? DateOnly.FromDateTime(activationEvent.OccurredAt.UtcDateTime);
-                var targetDate = project.ExpectedCompletionDate
-                    ?? startDate.AddMonths(Math.Max(1, project.RequestedHandoverMonths));
-                var totalDays = Math.Max(28, targetDate.DayNumber - startDate.DayNumber);
-
-                var stageSpecs = new (int Order, string Title, decimal WeightPct, double OffsetFraction)[]
-                {
-                    (1, "Mobilisation & Substructure", 25.00m, 0.25),
-                    (2, "Superstructure Frame", 35.00m, 0.60),
-                    (3, "Masonry & MEP Rough-In", 25.00m, 0.85),
-                    (4, "Finishes & Handover", 15.00m, 1.00)
-                };
-
-                long allocated = 0L;
-                for (var i = 0; i < stageSpecs.Length; i++)
-                {
-                    var spec = stageSpecs[i];
-                    var stageAmount = i == stageSpecs.Length - 1
-                        ? Math.Max(0L, plannedAmount - allocated)
-                        : (long)Math.Round(plannedAmount * (spec.WeightPct / 100.0m), MidpointRounding.AwayFromZero);
-                    allocated += stageAmount;
-
-                    var milestoneDate = startDate.AddDays(Math.Max(7, (int)Math.Round(totalDays * spec.OffsetFraction)));
-                    db.Set<Milestone>().Add(new Milestone
-                    {
-                        Id = "ms_" + Guid.NewGuid().ToString("N")[..24],
-                        ProjectId = project.Id,
-                        WorkPackageId = wpId,
-                        Title = spec.Title,
-                        SequenceOrder = spec.Order,
-                        WeightPercentage = spec.WeightPct,
-                        TargetDate = milestoneDate,
-                        Status = "Planned",
-                        PlannedAmountMinorUnits = stageAmount,
-                        TotalClaimableAmountMinorUnits = stageAmount,
-                        IsLocked = false,
-                        CreatedAt = now,
-                        RowVersion = 1L
-                    });
-                }
-            }
-        }
+        await ActiveProjectBaselineInitializer.EnsureInitializedAsync(
+            db,
+            project,
+            agreement,
+            quotation,
+            now,
+            cancellationToken);
 
         await EmitActivationNotificationsAsync(project, agreement, activationEvent, now, cancellationToken);
         return ActivationConsumerDecision.Ok();

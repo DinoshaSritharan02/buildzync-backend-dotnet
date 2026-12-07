@@ -16,6 +16,8 @@ public class ProjectChatMessage
 
     public string? AiTranslationJson { get; set; }
 
+    public string? ClientMetaJson { get; set; }
+
     public string? AttachmentFileId { get; set; }
 
     public DateTimeOffset SentAt { get; set; }

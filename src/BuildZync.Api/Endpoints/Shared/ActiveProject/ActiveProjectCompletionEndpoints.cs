@@ -54,57 +54,17 @@ public static class ActiveProjectCompletionEndpoints
         if (snapshot is null)
             return Results.NotFound();
 
-        var milestoneWorkspace = services.GetService<IMilestoneExecutionWorkspace>();
-        var qualityWorkspace = services.GetService<ITaskQualityIssueWorkspace>();
-        var claimWorkspace = services.GetService<IClaimWorkspace>();
-        var handoverWorkspace = services.GetService<IHandoverWorkspace>();
-        if (milestoneWorkspace is null || qualityWorkspace is null || claimWorkspace is null)
-            return Unavailable();
-
-        var milestoneIds = snapshot.Milestones.Count > 0
-            ? snapshot.Milestones.Select(m => m.MilestoneId).Distinct().ToArray()
-            : new[]
-            {
-                SyntheticFixtureIds.FoundationMilestoneId,
-                SyntheticFixtureIds.SuperstructureMilestoneId
-            };
-
-        var milestoneStatuses = new List<MilestoneStatus>();
-        foreach (var milestoneId in milestoneIds)
-        {
-            var state = await milestoneWorkspace.GetAsync(projectId, milestoneId, cancellationToken);
-            if (state is not null)
-                milestoneStatuses.Add(state.Status);
-        }
-
-        if (milestoneStatuses.Count == 0)
-            milestoneStatuses.Add(MilestoneStatus.InProgress);
-
-        var issueStatuses = qualityWorkspace.ListForProject(projectId)
-            .Select(s => s.IssueStatus)
-            .DefaultIfEmpty(OwnerIssueStatus.None)
-            .ToList();
-
-        var claims = await claimWorkspace.ListAsync(projectId, gate.Actor, cancellationToken);
-        var claimStatuses = claims.Select(c => c.Status).ToList();
-        if (claimStatuses.Count == 0)
-            claimStatuses.Add(ClaimStatus.Reconciled);
-
-        var finalPaymentCleared = false;
-        if (handoverWorkspace is not null)
-        {
-            var packages = await handoverWorkspace.ListAsync(projectId, gate.Actor, cancellationToken);
-            finalPaymentCleared = packages.Any(p =>
-                p.Status == HandoverStatus.AcceptedCompleted && p.FinalPaymentCleared);
-        }
-
-        var policy = new ProjectCompletionPolicySnapshot(
+        var evaluation = await EvaluateCompletionPolicyAsync(
             projectId,
-            ProjectLifecycleStatus.Handover,
-            milestoneStatuses,
-            issueStatuses,
-            claimStatuses,
-            finalPaymentCleared);
+            gate.Actor!,
+            snapshot,
+            services,
+            overrideFinalPaymentCleared: null,
+            cancellationToken);
+        if (evaluation.Error is not null)
+            return evaluation.Error;
+
+        var policy = evaluation.Policy!;
 
         var milestones = ProjectCompletionService.EnsureMilestonesAccepted(policy.MilestoneStatuses);
         var issues = ProjectCompletionService.EnsureNoOpenIssues(policy.IssueStatuses);
@@ -169,22 +129,20 @@ public static class ActiveProjectCompletionEndpoints
         if (package is null)
             return Results.NotFound();
 
-        var policy = new ProjectCompletionPolicySnapshot(
+        var evaluation = await EvaluateCompletionPolicyAsync(
             projectId,
-            ProjectLifecycleStatus.Handover,
-            MilestoneStatuses:
-            [
-                MilestoneStatus.CompletedAccepted,
-                MilestoneStatus.CompletedAccepted
-            ],
-            IssueStatuses: [OwnerIssueStatus.Resolved],
-            ClaimStatuses: [ClaimStatus.Reconciled],
-            FinalPaymentCleared: request.FinalPaymentCleared);
+            gate.Actor,
+            snapshot,
+            services,
+            overrideFinalPaymentCleared: request.FinalPaymentCleared,
+            cancellationToken);
+        if (evaluation.Error is not null)
+            return evaluation.Error;
 
         var completed = ProjectCompletionService.CompleteProject(
             gate.Actor,
             package,
-            policy,
+            evaluation.Policy!,
             DateTimeOffset.UtcNow);
 
         if (!completed.IsSuccess)
@@ -192,6 +150,67 @@ public static class ActiveProjectCompletionEndpoints
 
         workspace.Save(completed.Value!.FinalHandoverPackage);
         return Results.Ok(completionPolicy.Project(completed.Value));
+    }
+
+    private static async Task<(ProjectCompletionPolicySnapshot? Policy, IResult? Error)> EvaluateCompletionPolicyAsync(
+        Guid projectId,
+        ActorContext actor,
+        BuildZync.Contracts.Modules.ActiveProject.ActiveProjectSnapshotDto snapshot,
+        IServiceProvider services,
+        bool? overrideFinalPaymentCleared,
+        CancellationToken cancellationToken)
+    {
+        var milestoneWorkspace = services.GetService<IMilestoneExecutionWorkspace>();
+        var qualityWorkspace = services.GetService<ITaskQualityIssueWorkspace>();
+        var claimWorkspace = services.GetService<IClaimWorkspace>();
+        var handoverWorkspace = services.GetService<IHandoverWorkspace>();
+        if (milestoneWorkspace is null || qualityWorkspace is null || claimWorkspace is null)
+            return (null, Unavailable());
+
+        var milestoneIds = snapshot.Milestones.Count > 0
+            ? snapshot.Milestones.Select(m => m.MilestoneId).Distinct().ToArray()
+            : new[]
+            {
+                SyntheticFixtureIds.FoundationMilestoneId,
+                SyntheticFixtureIds.SuperstructureMilestoneId
+            };
+
+        var milestoneStatuses = new List<MilestoneStatus>();
+        foreach (var milestoneId in milestoneIds)
+        {
+            var state = await milestoneWorkspace.GetAsync(projectId, milestoneId, cancellationToken);
+            if (state is not null)
+                milestoneStatuses.Add(state.Status);
+        }
+
+        if (milestoneStatuses.Count == 0)
+            milestoneStatuses.Add(MilestoneStatus.InProgress);
+
+        var issueStatuses = qualityWorkspace.ListForProject(projectId)
+            .Select(s => s.IssueStatus)
+            .DefaultIfEmpty(OwnerIssueStatus.None)
+            .ToList();
+
+        var claims = await claimWorkspace.ListAsync(projectId, actor, cancellationToken);
+        var claimStatuses = claims.Select(c => c.Status).ToList();
+        if (claimStatuses.Count == 0)
+            claimStatuses.Add(ClaimStatus.Reconciled);
+
+        var finalPaymentCleared = overrideFinalPaymentCleared ?? false;
+        if (!overrideFinalPaymentCleared.HasValue && handoverWorkspace is not null)
+        {
+            var packages = await handoverWorkspace.ListAsync(projectId, actor, cancellationToken);
+            finalPaymentCleared = packages.Any(p =>
+                p.Status == HandoverStatus.AcceptedCompleted && p.FinalPaymentCleared);
+        }
+
+        return (new ProjectCompletionPolicySnapshot(
+            projectId,
+            ProjectLifecycleStatus.Handover,
+            milestoneStatuses,
+            issueStatuses,
+            claimStatuses,
+            finalPaymentCleared), null);
     }
 
     private static IResult HandoverFailure(HandoverError error)

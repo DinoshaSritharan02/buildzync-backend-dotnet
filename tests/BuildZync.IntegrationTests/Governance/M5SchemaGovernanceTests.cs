@@ -66,7 +66,7 @@ public sealed class M5SchemaGovernanceTests
             index => index.IsUnique
                 && index.Properties.Select(property => property.Name)
                     .SequenceEqual(["ProjectId", "ReportDate", "SiteSupervisorUserId", "VersionNo"]));
-        Assert.Empty(report.GetCheckConstraints());
+        Assert.Contains(report.GetCheckConstraints(), check => check.Name == "ck_daily_site_reports_labour_headcount");
 
         var attendance = model.FindEntityType(typeof(AttendanceRecord))!;
         Assert.Contains(attendance.GetIndexes(), index => index.IsUnique);

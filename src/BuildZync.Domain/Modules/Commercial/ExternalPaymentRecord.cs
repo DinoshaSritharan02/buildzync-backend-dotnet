@@ -35,4 +35,6 @@ public class ExternalPaymentRecord
     public DateTimeOffset? ReconciledAt { get; set; }
 
     public string? SlipFileAssetId { get; set; }
+
+    public long RowVersion { get; set; } = 1L;
 }

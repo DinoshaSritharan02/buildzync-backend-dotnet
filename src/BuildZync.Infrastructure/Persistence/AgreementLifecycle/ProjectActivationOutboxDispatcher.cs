@@ -6,30 +6,24 @@ using Microsoft.Extensions.Logging;
 
 namespace BuildZync.Infrastructure.Persistence.AgreementLifecycle;
 
-/// <summary>
-/// Periodically dispatches unconsumed project activation outbox events so dual-signed projects
-/// initialize active execution baselines and notifications reliably in running API hosts.
-/// </summary>
-public sealed class ProjectActivationOutboxDispatcher(
-    IServiceScopeFactory scopeFactory,
-    ILogger<ProjectActivationOutboxDispatcher> logger) : BackgroundService
+public interface IActivationOutboxSignal
 {
-    private const int MaxDeliveryAttempts = 5;
-    private static readonly TimeSpan InitialDelay = TimeSpan.FromSeconds(2);
-    private static readonly TimeSpan SignalDebounceDelay = TimeSpan.FromMilliseconds(2500);
-    private static readonly TimeSpan SweepInterval = TimeSpan.FromSeconds(60);
-    private static readonly SemaphoreSlim WakeupSignal = new(0, 1);
+    void SignalActivationQueued();
 
-    /// <summary>
-    /// Wakes the outbox dispatcher shortly after a dual-confirmed activation commits.
-    /// </summary>
-    public static void SignalActivationQueued()
+    Task<bool> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken);
+}
+
+public sealed class ActivationOutboxSignal : IActivationOutboxSignal
+{
+    private readonly SemaphoreSlim _semaphore = new(0, 1);
+
+    public void SignalActivationQueued()
     {
-        if (WakeupSignal.CurrentCount == 0)
+        if (_semaphore.CurrentCount == 0)
         {
             try
             {
-                WakeupSignal.Release();
+                _semaphore.Release();
             }
             catch (SemaphoreFullException)
             {
@@ -37,6 +31,26 @@ public sealed class ProjectActivationOutboxDispatcher(
             }
         }
     }
+
+    public Task<bool> WaitAsync(TimeSpan timeout, CancellationToken cancellationToken) =>
+        _semaphore.WaitAsync(timeout, cancellationToken);
+}
+
+/// <summary>
+/// Periodically dispatches unconsumed project activation outbox events so dual-signed projects
+/// emit notifications and reconcile any missing execution baselines reliably in running API hosts.
+/// </summary>
+public sealed class ProjectActivationOutboxDispatcher(
+    IServiceScopeFactory scopeFactory,
+    ILogger<ProjectActivationOutboxDispatcher> logger,
+    IActivationOutboxSignal? signal = null) : BackgroundService
+{
+    public const int MaxDeliveryAttempts = 5;
+    private static readonly TimeSpan InitialDelay = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan SignalDebounceDelay = TimeSpan.FromMilliseconds(2500);
+    private static readonly TimeSpan SweepInterval = TimeSpan.FromSeconds(60);
+
+    private readonly IActivationOutboxSignal _signal = signal ?? new ActivationOutboxSignal();
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -66,7 +80,7 @@ public sealed class ProjectActivationOutboxDispatcher(
 
             try
             {
-                var wokenBySignal = await WakeupSignal.WaitAsync(SweepInterval, stoppingToken).ConfigureAwait(false);
+                var wokenBySignal = await _signal.WaitAsync(SweepInterval, stoppingToken).ConfigureAwait(false);
                 if (wokenBySignal)
                 {
                     await Task.Delay(SignalDebounceDelay, stoppingToken).ConfigureAwait(false);
@@ -104,6 +118,7 @@ public sealed class ProjectActivationOutboxDispatcher(
             var result = await lifecycle.TryConsumeActivationEventAsync(eventId, cancellationToken).ConfigureAwait(false);
             if (!result.Accepted)
             {
+                await lifecycle.RecordDispatcherFailureAsync(eventId, cancellationToken).ConfigureAwait(false);
                 logger.LogWarning("Failed to consume activation outbox event {EventId}: {Reason}", eventId, result.Message);
             }
         }

@@ -1,24 +1,33 @@
 using System.Text.Json;
 using BuildZync.Application.Features.AiServices;
 using BuildZync.Application.TestSupport;
+using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.Administration;
 using BuildZync.Domain.Modules.Execution;
 using BuildZync.Domain.Modules.Identity;
 using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Domain.Modules.Projects;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Configuration;
 using CommercialChatMessage = BuildZync.Domain.Modules.Commercial.ProjectChatMessage;
+using CommercialChatThread = BuildZync.Domain.Modules.Commercial.ProjectChatThread;
 
 namespace BuildZync.Infrastructure.Persistence.AiServices;
 
 public class EfTrilingualAiStore : ITrilingualAiStore
 {
     private readonly BuildZyncDbContext _db;
+    private readonly IConfiguration? _configuration;
 
-    public EfTrilingualAiStore(BuildZyncDbContext db)
+    public EfTrilingualAiStore(BuildZyncDbContext db, IConfiguration? configuration = null)
     {
         _db = db;
+        _configuration = configuration;
     }
+
+    private bool IsSyntheticEnabled() =>
+        _configuration is not null
+        && string.Equals(_configuration[SyntheticFixtureEnvironment.EnableConfigKey], "true", StringComparison.OrdinalIgnoreCase);
 
     public async Task<Project?> FindProjectAsync(string projectId, CancellationToken cancellationToken)
     {
@@ -28,8 +37,9 @@ public class EfTrilingualAiStore : ITrilingualAiStore
             return project;
         }
 
-        if (string.Equals(projectId, SyntheticFixtureIds.ProjectId.ToString(), StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(projectId, "proj-active-001", StringComparison.OrdinalIgnoreCase))
+        if (IsSyntheticEnabled() &&
+            (string.Equals(projectId, SyntheticFixtureIds.ProjectId.ToString(), StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(projectId, "proj-active-001", StringComparison.OrdinalIgnoreCase)))
         {
             return new Project
             {
@@ -51,10 +61,149 @@ public class EfTrilingualAiStore : ITrilingualAiStore
         return null;
     }
 
+    public async Task<bool> CanActorAccessProjectAsync(ActorContext actor, Project project, CancellationToken cancellationToken)
+    {
+        if (actor.Role == ActorRole.PlatformAdmin)
+        {
+            return true;
+        }
+
+        var resolvedUserId = await ResolveUserIdAsync(actor.UserId.ToString("D"), cancellationToken);
+
+        if (actor.Role == ActorRole.ProjectOwner)
+        {
+            if (IsSyntheticEnabled() && actor.UserId == SyntheticFixtureIds.OwnerUserId &&
+                (string.Equals(project.OwnerUserId, SyntheticFixtureIds.OwnerUserId.ToString(), StringComparison.OrdinalIgnoreCase)))
+            {
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(project.OwnerUserId))
+            {
+                return false;
+            }
+
+            return (!string.IsNullOrWhiteSpace(resolvedUserId) && string.Equals(project.OwnerUserId, resolvedUserId, StringComparison.OrdinalIgnoreCase))
+                || DbIdCodec.ToGuid(project.OwnerUserId) == actor.UserId;
+        }
+
+        if (actor.Role is ActorRole.ContractorPm or ActorRole.SiteSupervisor)
+        {
+            if (IsSyntheticEnabled() &&
+                (actor.UserId == SyntheticFixtureIds.ContractorPmUserId || actor.UserId == SyntheticFixtureIds.SupervisorUserId) &&
+                string.Equals(project.AwardedContractorOrgId, SyntheticFixtureIds.OrganisationId.ToString(), StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(project.AwardedContractorOrgId))
+            {
+                return false;
+            }
+
+            var awardedOrg = await _db.Organisations.AsNoTracking()
+                .FirstOrDefaultAsync(o => o.Id == project.AwardedContractorOrgId, cancellationToken);
+            if (awardedOrg is not null && string.Equals(awardedOrg.AccountStatus, "Suspended", StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+
+            var resolvedOrgId = actor.OrganisationId is Guid orgGuid
+                ? await ResolveOrganisationIdAsync(orgGuid.ToString("D"), cancellationToken)
+                : null;
+            if (resolvedOrgId is null && resolvedUserId is not null)
+            {
+                resolvedOrgId = await _db.Users.AsNoTracking()
+                    .Where(u => u.Id == resolvedUserId)
+                    .Select(u => u.OrganisationId)
+                    .FirstOrDefaultAsync(cancellationToken);
+            }
+
+            var orgMatches = (!string.IsNullOrWhiteSpace(resolvedOrgId)
+                    && string.Equals(project.AwardedContractorOrgId, resolvedOrgId, StringComparison.OrdinalIgnoreCase))
+                || (actor.OrganisationId is Guid g && DbIdCodec.ToGuid(project.AwardedContractorOrgId) == g);
+
+            if (!orgMatches)
+            {
+                return false;
+            }
+
+            if (actor.Role == ActorRole.ContractorPm)
+            {
+                return true;
+            }
+
+            if (string.IsNullOrWhiteSpace(resolvedUserId))
+            {
+                return false;
+            }
+
+            return await _db.Set<StaffAssignment>().AsNoTracking()
+                .AnyAsync(sa => sa.ProjectId == project.Id
+                    && sa.UserId == resolvedUserId
+                    && sa.RevokedAt == null, cancellationToken);
+        }
+
+        return false;
+    }
+
     public Task<string?> FindChatMessageBodyAsync(Guid messageId, CancellationToken cancellationToken) =>
         FindChatMessageBodyByIdAsync(messageId.ToString("D"), cancellationToken);
 
     public async Task<string?> FindChatMessageBodyByIdAsync(string messageId, CancellationToken cancellationToken)
+    {
+        var msg = await FindMessageEntityAsync(messageId, cancellationToken);
+        return msg?.BodyText;
+    }
+
+    public async Task<ScopedChatMessageResult> FindScopedChatMessageAsync(
+        string projectId,
+        ActorContext actor,
+        string? threadId,
+        string messageId,
+        CancellationToken cancellationToken)
+    {
+        var msg = await FindMessageEntityAsync(messageId, cancellationToken);
+        if (msg is null)
+        {
+            return new ScopedChatMessageResult(Found: false, Forbidden: false, BodyText: null);
+        }
+
+        if (!string.Equals(msg.ProjectId, projectId, StringComparison.Ordinal)
+            && DbIdCodec.ToGuid(msg.ProjectId) != DbIdCodec.ToGuid(projectId))
+        {
+            return new ScopedChatMessageResult(Found: true, Forbidden: true, BodyText: null);
+        }
+
+        var thread = await _db.Set<CommercialChatThread>().AsNoTracking()
+            .FirstOrDefaultAsync(t => t.Id == msg.ThreadId, cancellationToken);
+
+        var visibility = thread?.Visibility ?? string.Empty;
+        var kind = thread?.ThreadKind ?? string.Empty;
+        var isInternalTeam = string.Equals(visibility, "InternalTeam", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(visibility, "ContractorInternal", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(kind, "InternalTeam", StringComparison.OrdinalIgnoreCase)
+            || msg.ThreadId.Contains("internal", StringComparison.OrdinalIgnoreCase);
+
+        if (actor.Role == ActorRole.ProjectOwner && isInternalTeam)
+        {
+            return new ScopedChatMessageResult(Found: true, Forbidden: true, BodyText: null);
+        }
+
+        var isOwnerContractor = string.Equals(visibility, "OwnerContractor", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(visibility, "OwnerVisible", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(kind, "OwnerContractor", StringComparison.OrdinalIgnoreCase)
+            || msg.ThreadId.Contains("owner", StringComparison.OrdinalIgnoreCase);
+
+        if (actor.Role == ActorRole.SiteSupervisor && isOwnerContractor)
+        {
+            return new ScopedChatMessageResult(Found: true, Forbidden: true, BodyText: null);
+        }
+
+        return new ScopedChatMessageResult(Found: true, Forbidden: false, BodyText: msg.BodyText);
+    }
+
+    private async Task<CommercialChatMessage?> FindMessageEntityAsync(string messageId, CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(messageId))
         {
@@ -63,9 +212,7 @@ public class EfTrilingualAiStore : ITrilingualAiStore
 
         var direct = await _db.Set<CommercialChatMessage>()
             .AsNoTracking()
-            .Where(m => m.Id == messageId)
-            .Select(m => m.BodyText)
-            .FirstOrDefaultAsync(cancellationToken);
+            .FirstOrDefaultAsync(m => m.Id == messageId, cancellationToken);
         if (direct is not null)
         {
             return direct;
@@ -77,21 +224,9 @@ public class EfTrilingualAiStore : ITrilingualAiStore
         }
 
         var candidates = DbIdCodec.CandidateIds(messageGuid, "msg", "cmsg");
-        var byCandidate = await _db.Set<CommercialChatMessage>()
+        return await _db.Set<CommercialChatMessage>()
             .AsNoTracking()
-            .Where(m => candidates.Contains(m.Id))
-            .Select(m => m.BodyText)
-            .FirstOrDefaultAsync(cancellationToken);
-        if (byCandidate is not null)
-        {
-            return byCandidate;
-        }
-
-        var allMessages = await _db.Set<CommercialChatMessage>()
-            .AsNoTracking()
-            .Select(m => new { m.Id, m.BodyText })
-            .ToListAsync(cancellationToken);
-        return allMessages.FirstOrDefault(m => DbIdCodec.ToGuid(m.Id) == messageGuid)?.BodyText;
+            .FirstOrDefaultAsync(m => candidates.Contains(m.Id), cancellationToken);
     }
 
     public async Task<MilestoneEvidenceSummary?> FindMilestoneEvidenceAsync(
@@ -100,9 +235,10 @@ public class EfTrilingualAiStore : ITrilingualAiStore
         bool publishedOnly,
         CancellationToken cancellationToken)
     {
-        // 1. Synthetic Fixture Fallback
-        if (string.Equals(projectId, SyntheticFixtureIds.ProjectId.ToString(), StringComparison.OrdinalIgnoreCase) ||
-            string.Equals(projectId, "proj-active-001", StringComparison.OrdinalIgnoreCase))
+        // 1. Synthetic Fixture Fallback (Development / Testing fixtures only)
+        if (IsSyntheticEnabled() &&
+            (string.Equals(projectId, SyntheticFixtureIds.ProjectId.ToString(), StringComparison.OrdinalIgnoreCase) ||
+             string.Equals(projectId, "proj-active-001", StringComparison.OrdinalIgnoreCase)))
         {
             var isFoundation = string.Equals(milestoneId, SyntheticFixtureIds.FoundationMilestoneId.ToString(), StringComparison.OrdinalIgnoreCase) ||
                                string.Equals(milestoneId, "ms-foundation", StringComparison.OrdinalIgnoreCase);
@@ -231,10 +367,9 @@ public class EfTrilingualAiStore : ITrilingualAiStore
             if (output is not null) output.ProjectId = dbProject.Id;
             if (transcript is not null) transcript.ProjectId = dbProject.Id;
         }
-        else if (!string.IsNullOrWhiteSpace(job.ProjectId))
+        else if (!IsSyntheticEnabled() && !string.IsNullOrWhiteSpace(job.ProjectId))
         {
-            job.ProjectId = null;
-            if (output is not null) output.ProjectId = null;
+            throw new InvalidOperationException($"Project '{job.ProjectId}' was not found for relational AI persistence.");
         }
 
         var resolvedUserId = await ResolveUserIdAsync(job.RequestedByUserId, cancellationToken);

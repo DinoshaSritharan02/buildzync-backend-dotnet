@@ -117,6 +117,12 @@ public class OrganisationConfiguration : IEntityTypeConfiguration<Organisation>
             .HasMaxLength(32)
             .IsRequired();
 
+        builder.Property(organisation => organisation.AccountStatus)
+            .HasColumnName("account_status")
+            .HasMaxLength(24)
+            .HasDefaultValue("Active")
+            .IsRequired();
+
         builder.Property(organisation => organisation.VerifiedScopeLabel)
             .HasColumnName("verified_scope_label")
             .HasMaxLength(200);

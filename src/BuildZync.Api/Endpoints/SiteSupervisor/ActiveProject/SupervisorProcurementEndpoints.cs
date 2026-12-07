@@ -136,13 +136,14 @@ public static class SupervisorProcurementEndpoints
             return Results.NotFound();
 
         var lines = await workspace.ListPoLinesAsync(purchaseOrderId, cancellationToken);
+        // Amounts redacted for physical GRN prep (Supervisor must not see PM commercial totals).
         return Results.Ok(new PurchaseOrderDetailDto(
             po.Id,
             po.ProjectId,
             po.MaterialRequestId,
             po.VendorId,
             po.PoNumber,
-            po.TotalAmountMinorUnits,
+            0L,
             po.Status.ToString(),
             po.ExpectedDeliveryDate,
             po.RowVersion,

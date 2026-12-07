@@ -14,6 +14,7 @@ public class MilestoneClaimConfiguration : IEntityTypeConfiguration<MilestoneCla
         builder.ToTable("milestone_claims", table =>
         {
             table.HasCheckConstraint("ck_milestone_claims_total_claimed_minor_units", "total_claimed_minor_units >= 0");
+            table.HasCheckConstraint("ck_milestone_claims_component_amounts", "base_amount_minor_units >= 0 AND variation_amount_minor_units >= 0 AND unforeseen_amount_minor_units >= 0");
         });
 
         builder.HasKey(row => row.Id);
@@ -30,7 +31,7 @@ public class MilestoneClaimConfiguration : IEntityTypeConfiguration<MilestoneCla
         builder.Property(row => row.UnforeseenAmountMinorUnits).HasColumnName("unforeseen_amount_minor_units").HasColumnType("bigint").HasDefaultValue(0L);
         builder.Property(row => row.TotalClaimedMinorUnits).HasColumnName("total_claimed_minor_units").HasColumnType("bigint");
         builder.Property(row => row.Status).HasColumnName("status").HasMaxLength(32).IsRequired();
-        builder.Property(row => row.SubmittedAt).HasColumnName("submitted_at").HasColumnType("timestamptz");
+        builder.Property(row => row.SubmittedAt).HasColumnName("submitted_at").HasColumnType("timestamptz").IsRequired(false);
         builder.Property(row => row.ApprovedAt).HasColumnName("approved_at").HasColumnType("timestamptz");
         builder.Property(row => row.RejectionReason).HasColumnName("rejection_reason").HasColumnType("text");
         builder.Property(row => row.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
@@ -38,6 +39,6 @@ public class MilestoneClaimConfiguration : IEntityTypeConfiguration<MilestoneCla
         builder.Property(row => row.ApprovedByOwnerUserId).HasColumnName("approved_by_owner_user_id").HasMaxLength(64);
         builder.HasOne<User>().WithMany().HasForeignKey(row => row.ApprovedByOwnerUserId).IsRequired(false).OnDelete(DeleteBehavior.NoAction);
         builder.Property(row => row.RowVersion).HasColumnName("row_version").HasColumnType("bigint").HasDefaultValue(1L).IsConcurrencyToken();
-        builder.HasIndex(row => row.ClaimNumber).IsUnique();
+        builder.HasIndex(row => new { row.ProjectId, row.ClaimNumber }).IsUnique();
     }
 }

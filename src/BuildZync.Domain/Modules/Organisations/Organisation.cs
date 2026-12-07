@@ -40,6 +40,8 @@ public class Organisation
 
     public required string VerificationState { get; set; }
 
+    public string AccountStatus { get; set; } = "Active";
+
     public string? VerifiedScopeLabel { get; set; }
 
     public DateOnly? VerificationExpiresAt { get; set; }

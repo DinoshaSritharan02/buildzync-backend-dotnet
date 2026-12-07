@@ -239,6 +239,26 @@ public sealed class EfAdminGovernanceWorkspace(BuildZyncDbContext db) : IAdminGo
 
             var org = db.Organisations.First(o => o.Id == dbOrgId);
             org.VerificationState = organisation.VerificationStatus.ToString();
+            org.AccountStatus = organisation.AccountStatus.ToString();
+
+            var now = DateTimeOffset.UtcNow;
+            if (organisation.AccountStatus == OrganisationAccountStatus.Suspended)
+            {
+                var orgUserIds = db.Users
+                    .Where(u => u.OrganisationId == org.Id)
+                    .Select(u => u.Id)
+                    .ToList();
+                if (orgUserIds.Count > 0)
+                {
+                    var activeSessions = db.Set<AuthSession>()
+                        .Where(s => orgUserIds.Contains(s.UserId) && s.RevokedAt == null)
+                        .ToList();
+                    foreach (var s in activeSessions)
+                    {
+                        s.RevokedAt = now;
+                    }
+                }
+            }
 
             var meta = new OrgGovernanceMeta(
                 organisation.AccountStatus,
@@ -257,7 +277,7 @@ public sealed class EfAdminGovernanceWorkspace(BuildZyncDbContext db) : IAdminGo
                 Summary = $"Organisation {org.TradingName} status {organisation.AccountStatus}",
                 Rationale = organisation.SuspensionReason,
                 AfterSnapshotJson = EfJson.Serialize(meta),
-                OccurredAt = DateTimeOffset.UtcNow,
+                OccurredAt = now,
                 ActorOrgId = org.Id
             });
         });
@@ -604,10 +624,14 @@ public sealed class EfAdminGovernanceWorkspace(BuildZyncDbContext db) : IAdminGo
             ? v
             : CompanyVerificationStatus.PendingReview;
 
+        var status = Enum.TryParse<OrganisationAccountStatus>(org.AccountStatus, ignoreCase: true, out var accStatus)
+            ? accStatus
+            : (meta?.AccountStatus ?? OrganisationAccountStatus.Active);
+
         return new PlatformOrganisationAccount(
             OrganisationId: DbIdCodec.ToGuid(org.Id),
             DisplayName: org.TradingName,
-            AccountStatus: meta?.AccountStatus ?? OrganisationAccountStatus.Active,
+            AccountStatus: status,
             VerificationStatus: ver,
             RowVersion: meta?.RowVersion ?? 1L,
             CreatedAt: org.CreatedAt,

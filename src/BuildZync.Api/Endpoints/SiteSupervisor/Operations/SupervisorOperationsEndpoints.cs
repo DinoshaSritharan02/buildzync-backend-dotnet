@@ -1,4 +1,5 @@
 using System.Text.Json;
+using BuildZync.Api.Endpoints.Shared;
 using BuildZync.Application.Identity;
 using BuildZync.Domain.Modules.Execution;
 using BuildZync.Domain.Modules.Identity;
@@ -54,7 +55,7 @@ public static class SupervisorOperationsEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null || string.IsNullOrWhiteSpace(orgId)) return error ?? Results.Forbid();
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var isPm = actor.Role == ActorRole.ContractorPm;
         var workers = await db.Set<WorkforceMember>().AsNoTracking().Where(w => w.OrgId == orgId).OrderBy(w => w.FullName).ToListAsync(ct);
@@ -97,7 +98,8 @@ public static class SupervisorOperationsEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null || string.IsNullOrWhiteSpace(orgId)) return error ?? Results.Forbid();
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<RegisterSiteWorkerInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.FullName) || string.IsNullOrWhiteSpace(input.Trade)) return Results.BadRequest();
@@ -125,7 +127,8 @@ public static class SupervisorOperationsEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<MarkWorkerAttendanceInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.WorkerId)) return Results.BadRequest();
@@ -182,7 +185,8 @@ public static class SupervisorOperationsEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null || string.IsNullOrWhiteSpace(orgId)) return error ?? Results.Forbid();
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<MarkAllAttendanceInput>(ct);
         var date = DateOnly.TryParse(input?.Date, out var d) ? d : DateOnly.FromDateTime(DateTime.UtcNow);
@@ -232,7 +236,8 @@ public static class SupervisorOperationsEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<SubmitMusterPhotoInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.PhotoUrl)) return Results.BadRequest();
@@ -271,7 +276,8 @@ public static class SupervisorOperationsEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<VerifyMusterInput>(ct);
         if (input is null) return Results.BadRequest();
@@ -300,7 +306,8 @@ public static class SupervisorOperationsEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<SubmitDailySiteReportInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.SummaryOfWork)) return Results.BadRequest();
@@ -353,7 +360,7 @@ public static class SupervisorOperationsEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var r = await db.Set<DailySiteReport>().FirstOrDefaultAsync(d => d.Id == reportId && d.ProjectId == projectId, ct);
         if (r is null) return Results.NotFound();
@@ -372,7 +379,7 @@ public static class SupervisorOperationsEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var r = await db.Set<DailySiteReport>().FirstOrDefaultAsync(d => d.Id == reportId && d.ProjectId == projectId, ct);
         if (r is null) return Results.NotFound();
@@ -396,7 +403,7 @@ public static class SupervisorOperationsEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var r = await db.Set<DailySiteReport>().FirstOrDefaultAsync(d => d.Id == reportId && d.ProjectId == projectId, ct);
         if (r is null) return Results.NotFound();
@@ -415,7 +422,8 @@ public static class SupervisorOperationsEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var t = await db.Set<ProjectTask>().FirstOrDefaultAsync(x => x.Id == taskId && x.ProjectId == projectId, ct);
         if (t is null) return Results.NotFound();
@@ -431,7 +439,8 @@ public static class SupervisorOperationsEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<TaskBlockerInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.Reason)) return Results.BadRequest(new { error = "Blocker reason is required." });
@@ -451,7 +460,8 @@ public static class SupervisorOperationsEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var t = await db.Set<ProjectTask>().FirstOrDefaultAsync(x => x.Id == taskId && x.ProjectId == projectId, ct);
         if (t is null) return Results.NotFound();
@@ -467,7 +477,8 @@ public static class SupervisorOperationsEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var t = await db.Set<ProjectTask>().FirstOrDefaultAsync(x => x.Id == taskId && x.ProjectId == projectId, ct);
         if (t is null) return Results.NotFound();
@@ -502,7 +513,8 @@ public static class SupervisorOperationsEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var t = await db.Set<ProjectTask>().FirstOrDefaultAsync(x => x.Id == taskId && x.ProjectId == projectId, ct);
         if (t is null) return Results.NotFound();
@@ -524,7 +536,7 @@ public static class SupervisorOperationsEndpoints
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var t = await db.Set<ProjectTask>().FirstOrDefaultAsync(x => x.Id == taskId && x.ProjectId == projectId, ct);
         if (t is null) return Results.NotFound();

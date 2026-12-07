@@ -15,7 +15,7 @@ namespace BuildZync.Infrastructure.Persistence;
 /// Shared helpers for bridging BuildZync PostgreSQL varchar(64) string identifiers
 /// and Guid-typed ActiveProject / AdminGovernance domain ports.
 /// </summary>
-internal static class DbIdCodec
+public static class DbIdCodec
 {
     public static Guid ToGuid(string? id)
     {
@@ -188,6 +188,21 @@ internal static class DbIdCodec
     {
         var projectIds = new HashSet<string>(StringComparer.Ordinal);
 
+        if (role == ActorRole.SiteSupervisor)
+        {
+            var staffProjects = await db.Set<StaffAssignment>()
+                .AsNoTracking()
+                .Where(s => s.UserId == userId && s.IsActive && s.RevokedAt == null)
+                .Select(s => s.ProjectId)
+                .ToListAsync(cancellationToken);
+            foreach (var id in staffProjects)
+            {
+                projectIds.Add(id);
+            }
+
+            return projectIds.Select(ToGuid).Distinct().ToList();
+        }
+
         var memberProjects = await db.Set<ProjectMembership>()
             .AsNoTracking()
             .Where(m => m.UserId == userId && m.Status == "Active")
@@ -198,12 +213,12 @@ internal static class DbIdCodec
             projectIds.Add(id);
         }
 
-        var staffProjects = await db.Set<StaffAssignment>()
+        var assignedProjects = await db.Set<StaffAssignment>()
             .AsNoTracking()
             .Where(s => s.UserId == userId && s.IsActive && s.RevokedAt == null)
             .Select(s => s.ProjectId)
             .ToListAsync(cancellationToken);
-        foreach (var id in staffProjects)
+        foreach (var id in assignedProjects)
         {
             projectIds.Add(id);
         }

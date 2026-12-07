@@ -10,7 +10,10 @@ public class DailySiteReportConfiguration : IEntityTypeConfiguration<DailySiteRe
 {
     public void Configure(EntityTypeBuilder<DailySiteReport> builder)
     {
-        builder.ToTable("daily_site_reports");
+        builder.ToTable("daily_site_reports", table =>
+        {
+            table.HasCheckConstraint("ck_daily_site_reports_labour_headcount", "labour_headcount >= 0");
+        });
 
         builder.HasKey(row => row.Id);
 
@@ -40,6 +43,7 @@ public class DailySiteReportConfiguration : IEntityTypeConfiguration<DailySiteRe
         builder.Property(row => row.PublishedByPmUserId).HasColumnName("published_by_pm_user_id").HasMaxLength(64);
         builder.HasOne<User>().WithMany().HasForeignKey(row => row.PublishedByPmUserId).IsRequired(false).OnDelete(DeleteBehavior.NoAction);
         builder.Property(row => row.ReturnReason).HasColumnName("return_reason").HasColumnType("text");
+        builder.Property(row => row.RowVersion).HasColumnName("row_version").HasColumnType("bigint").HasDefaultValue(1L).IsConcurrencyToken();
         builder.HasIndex(row => new { row.ProjectId, row.ReportDate, row.SiteSupervisorUserId, row.VersionNo }).IsUnique();
     }
 }

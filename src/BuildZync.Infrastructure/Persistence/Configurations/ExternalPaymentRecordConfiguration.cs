@@ -14,6 +14,7 @@ public class ExternalPaymentRecordConfiguration : IEntityTypeConfiguration<Exter
         builder.ToTable("external_payment_records", table =>
         {
             table.HasCheckConstraint("ck_external_payment_records_amount_paid_minor_units", "amount_paid_minor_units > 0");
+            table.HasCheckConstraint("ck_external_payment_records_received_amount_minor_units", "received_amount_minor_units IS NULL OR received_amount_minor_units >= 0");
         });
 
         builder.HasKey(row => row.Id);
@@ -39,6 +40,7 @@ public class ExternalPaymentRecordConfiguration : IEntityTypeConfiguration<Exter
         builder.Property(row => row.ReconciledAt).HasColumnName("reconciled_at").HasColumnType("timestamptz");
         builder.Property(row => row.SlipFileAssetId).HasColumnName("slip_file_asset_id").HasMaxLength(64);
         builder.HasOne<FileAsset>().WithMany().HasForeignKey(row => row.SlipFileAssetId).IsRequired(false).OnDelete(DeleteBehavior.NoAction);
+        builder.Property(row => row.RowVersion).HasColumnName("row_version").HasColumnType("bigint").HasDefaultValue(1L).IsConcurrencyToken();
         builder.HasIndex(row => new { row.ClaimId, row.PaymentRef }).IsUnique();
     }
 }

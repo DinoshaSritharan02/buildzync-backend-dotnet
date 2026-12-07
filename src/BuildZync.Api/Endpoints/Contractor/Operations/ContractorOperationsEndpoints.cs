@@ -1,7 +1,9 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using BuildZync.Api.Endpoints.Shared;
 using BuildZync.Application.Identity;
+using BuildZync.Application.Identity.Onboarding;
 using BuildZync.Api.Endpoints.Tender;
 using BuildZync.Domain.Modules.Administration;
 using BuildZync.Domain.Modules.Commercial;
@@ -10,6 +12,7 @@ using BuildZync.Domain.Modules.Identity;
 using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Domain.Modules.Procurement;
 using BuildZync.Domain.Modules.Projects;
+using BuildZync.Domain.Modules.Shared;
 using BuildZync.Domain.Modules.Tender;
 using BuildZync.Domain.Modules.Workforce;
 using BuildZync.Infrastructure.Persistence;
@@ -134,7 +137,7 @@ public static class ContractorOperationsEndpoints
         if (actor.Role == ActorRole.SiteSupervisor)
         {
             return await db.Set<StaffAssignment>().AsNoTracking()
-                .AnyAsync(sa => sa.ProjectId == projectId && sa.UserId == actor.UserId && sa.IsActive, ct);
+                .AnyAsync(sa => sa.ProjectId == projectId && sa.UserId == actor.UserId && sa.IsActive && sa.RevokedAt == null, ct);
         }
 
         return true;
@@ -168,13 +171,14 @@ public static class ContractorOperationsEndpoints
         if (actor.Role == ActorRole.SiteSupervisor)
         {
             var assignedProjIds = (await db.Set<StaffAssignment>().AsNoTracking()
-                .Where(sa => sa.UserId == actor.UserId && sa.IsActive)
+                .Where(sa => sa.UserId == actor.UserId && sa.IsActive && sa.RevokedAt == null)
                 .Select(sa => sa.ProjectId)
                 .ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
             projects = projects.Where(p => assignedProjIds.Contains(p.Id)).ToList();
         }
 
         var projIds = projects.Select(p => p.Id).ToArray();
+        var milestones = projIds.Length == 0 ? new List<Milestone>() : await db.Set<Milestone>().AsNoTracking().Where(m => projIds.Contains(m.ProjectId)).ToListAsync(ct);
         var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => projIds.Contains(t.ProjectId)).ToListAsync(ct);
 
         var isSupervisor = actor.Role == ActorRole.SiteSupervisor;
@@ -271,10 +275,10 @@ public static class ContractorOperationsEndpoints
 
         var projectDtos = projects.Select(p =>
         {
+            var pMilestones = milestones.Where(m => m.ProjectId == p.Id).ToList();
             var pTasks = tasks.Where(t => t.ProjectId == p.Id).ToList();
             var isCompleted = string.Equals(p.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase);
-            var reported = pTasks.Count > 0 ? (int)Math.Round(pTasks.Average(t => t.CompletionPct)) : (isCompleted ? 100 : 0);
-            var accepted = pTasks.Count > 0 ? (int)Math.Round(pTasks.Where(t => t.OwnerAccepted).Sum(t => 100.0) / pTasks.Count) : (isCompleted ? 100 : 0);
+            var progress = ProjectProgressCalculator.Compute(p.Status, pMilestones, pTasks);
             return new
             {
                 id = p.Id,
@@ -282,8 +286,8 @@ public static class ContractorOperationsEndpoints
                 district = p.District,
                 originType = p.OriginType == "ContractorOriginated" ? "ContractorOriginated" : "OwnerProject",
                 status = isCompleted ? "Completed" : "Active",
-                reportedProgress = reported,
-                acceptedProgress = accepted,
+                reportedProgress = (int)Math.Round(progress.ReportedProgress),
+                acceptedProgress = (int)Math.Round(progress.AcceptedProgress),
                 contractAmount = $"LKR {p.ApprovedContractMinorUnits / 100_000_000.0:0.00}M",
                 targetDate = (p.ExpectedCompletionDate ?? DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(6))).ToString("dd MMM yyyy"),
                 coverImage = "/assets/images/Project 4tos/2058710d-574f-48eb-b61c-d06277e5a9fe.webp"
@@ -318,7 +322,7 @@ public static class ContractorOperationsEndpoints
         if (actor.Role == ActorRole.SiteSupervisor)
         {
             var assigned = (await db.Set<StaffAssignment>().AsNoTracking()
-                .Where(sa => sa.UserId == actor.UserId && sa.IsActive)
+                .Where(sa => sa.UserId == actor.UserId && sa.IsActive && sa.RevokedAt == null)
                 .Select(sa => sa.ProjectId)
                 .ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
             projects = projects.Where(p => assigned.Contains(p.Id)).ToList();
@@ -327,14 +331,15 @@ public static class ContractorOperationsEndpoints
         var ownerIds = projects.Where(p => p.OwnerUserId is not null).Select(p => p.OwnerUserId!).Distinct().ToArray();
         var owners = await db.Users.AsNoTracking().Where(u => ownerIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, ct);
         var projIds = projects.Select(p => p.Id).ToArray();
+        var listMilestones = projIds.Length == 0 ? new List<Milestone>() : await db.Set<Milestone>().AsNoTracking().Where(m => projIds.Contains(m.ProjectId)).ToListAsync(ct);
         var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => projIds.Contains(t.ProjectId)).ToListAsync(ct);
 
         var items = projects.Select(p =>
         {
             User? owner = p.OwnerUserId is not null && owners.TryGetValue(p.OwnerUserId, out var o) ? o : null;
+            var pMilestones = listMilestones.Where(m => m.ProjectId == p.Id).ToList();
             var pTasks = tasks.Where(t => t.ProjectId == p.Id).ToList();
-            var isCompleted = string.Equals(p.Status, "COMPLETED", StringComparison.OrdinalIgnoreCase);
-            var progress = pTasks.Count > 0 ? (int)Math.Round(pTasks.Average(t => t.CompletionPct)) : (isCompleted ? 100 : 0);
+            var progress = (int)Math.Round(ProjectProgressCalculator.Compute(p.Status, pMilestones, pTasks).ReportedProgress);
             var normalizedStatus = string.Equals(p.Status, "AGREEMENT_PENDING", StringComparison.OrdinalIgnoreCase)
                 ? "AGREEMENT"
                 : p.Status.ToUpperInvariant();
@@ -375,11 +380,13 @@ public static class ContractorOperationsEndpoints
         var supervisorIds = tasks.Where(t => t.AssignedToUserId is not null).Select(t => t.AssignedToUserId!).Distinct().ToArray();
         var users = await db.Users.AsNoTracking().Where(u => supervisorIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
 
+        var projectProgress = ProjectProgressCalculator.Compute(project.Status, milestones, tasks);
         var milestoneDtos = milestones.Select(m =>
         {
             var mTasks = tasks.Where(t => t.MilestoneId == m.Id).Select(t => MapProjectTask(t, users)).ToArray();
-            var pct = mTasks.Length > 0
-                ? (int)Math.Round(tasks.Where(t => t.MilestoneId == m.Id).Average(t => t.CompletionPct))
+            projectProgress.ByMilestone.TryGetValue(m.Id, out var msProg);
+            var pct = msProg is not null
+                ? (int)Math.Round(msProg.ReportedProgress)
                 : (m.Status == "Completed" || m.Status == "Accepted" ? 100 : 0);
             return new
             {
@@ -412,7 +419,7 @@ public static class ContractorOperationsEndpoints
                 currency = "LKR",
                 startDate = (project.StartDate ?? DateOnly.FromDateTime(project.CreatedAt.UtcDateTime)).ToString("yyyy-MM-dd"),
                 targetCompletionDate = (project.ExpectedCompletionDate ?? DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(6))).ToString("yyyy-MM-dd"),
-                progressPercentage = tasks.Count > 0 ? (int)Math.Round(tasks.Average(t => t.CompletionPct)) : 0,
+                progressPercentage = (int)Math.Round(projectProgress.ReportedProgress),
                 organisationId = orgId ?? string.Empty,
                 coverImageUrl = "/assets/images/Project 4tos/2058710d-574f-48eb-b61c-d06277e5a9fe.webp"
             },
@@ -578,7 +585,12 @@ public static class ContractorOperationsEndpoints
         });
     }
 
-    private static async Task<IResult> InviteStaffMember(HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    private static async Task<IResult> InviteStaffMember(
+        HttpContext http,
+        BuildZyncDbContext db,
+        IOtpNotificationSink otpSink,
+        IConfiguration configuration,
+        CancellationToken ct)
     {
         var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null) return error!;
@@ -597,6 +609,7 @@ public static class ContractorOperationsEndpoints
         }
 
         var now = DateTimeOffset.UtcNow;
+        var rawToken = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N")[..16];
         var invite = new StaffInvitation
         {
             Id = "sinv_" + Guid.NewGuid().ToString("N")[..14],
@@ -609,11 +622,19 @@ public static class ContractorOperationsEndpoints
             Status = "Pending",
             ExpiresAt = now.AddDays(7),
             CreatedAt = now,
-            InviteTokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(Guid.NewGuid().ToString("N")))).ToLowerInvariant(),
+            InviteTokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken))).ToLowerInvariant(),
             AssignedProjectIdsJson = StaffInvitation.SerializeAssignedProjectIds(input.AssignedProjectIds)
         };
         db.Set<StaffInvitation>().Add(invite);
         await db.SaveChangesAsync(ct);
+
+        var orgName = await db.Organisations.AsNoTracking()
+            .Where(o => o.Id == orgId)
+            .Select(o => o.TradingName ?? o.LegalName)
+            .FirstOrDefaultAsync(ct) ?? "BuildZync Contractor";
+        var webBase = (configuration["BuildZync:Urls:ContractorWeb"] ?? "https://app.buildzync.lk").TrimEnd('/');
+        var activationUrl = $"{webBase}/auth/staff-invite?token={Uri.EscapeDataString(rawToken)}";
+        await otpSink.DeliverStaffInvitationAsync(invite.Email, invite.FullName, orgName, invite.Role, activationUrl, invite.ExpiresAt, ct);
 
         return Results.Ok(new
         {
@@ -635,7 +656,13 @@ public static class ContractorOperationsEndpoints
         });
     }
 
-    private static async Task<IResult> ResendStaffInvitation(string invitationId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    private static async Task<IResult> ResendStaffInvitation(
+        string invitationId,
+        HttpContext http,
+        BuildZyncDbContext db,
+        IOtpNotificationSink otpSink,
+        IConfiguration configuration,
+        CancellationToken ct)
     {
         var (_, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null) return error!;
@@ -643,8 +670,18 @@ public static class ContractorOperationsEndpoints
         var inv = await db.Set<StaffInvitation>().FirstOrDefaultAsync(i => i.Id == invitationId && i.OrgId == orgId, ct);
         if (inv is null) return Results.NotFound();
 
+        var rawToken = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N")[..16];
+        inv.InviteTokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken))).ToLowerInvariant();
         inv.ExpiresAt = DateTimeOffset.UtcNow.AddDays(7);
         await db.SaveChangesAsync(ct);
+
+        var orgName = await db.Organisations.AsNoTracking()
+            .Where(o => o.Id == orgId)
+            .Select(o => o.TradingName ?? o.LegalName)
+            .FirstOrDefaultAsync(ct) ?? "BuildZync Contractor";
+        var webBase = (configuration["BuildZync:Urls:ContractorWeb"] ?? "https://app.buildzync.lk").TrimEnd('/');
+        var activationUrl = $"{webBase}/auth/staff-invite?token={Uri.EscapeDataString(rawToken)}";
+        await otpSink.DeliverStaffInvitationAsync(inv.Email, inv.FullName, orgName, inv.Role, activationUrl, inv.ExpiresAt, ct);
         return Results.Ok(new { ok = true });
     }
 
@@ -662,8 +699,31 @@ public static class ContractorOperationsEndpoints
         var row = await db.Set<StaffAssignment>().FirstOrDefaultAsync(a => a.Id == assignmentId && a.OrgId == orgId, ct);
         if (row is null) return Results.NotFound();
 
+        var now = DateTimeOffset.UtcNow;
         row.IsActive = false;
-        row.RevokedAt = DateTimeOffset.UtcNow;
+        row.RevokedAt = now;
+
+        // Deactivate project-scoped ProjectMembership & clear open task assignments for the revoked project only
+        var memberships = await db.Set<ProjectMembership>()
+            .Where(m => m.ProjectId == row.ProjectId && m.UserId == row.UserId && m.Status == "Active")
+            .ToListAsync(ct);
+        foreach (var membership in memberships)
+        {
+            membership.Status = "Revoked";
+        }
+
+        var openTasks = await db.Set<ProjectTask>()
+            .Where(t => t.ProjectId == row.ProjectId
+                        && t.AssignedToUserId == row.UserId
+                        && t.Status != "Completed"
+                        && t.Status != "Accepted")
+            .ToListAsync(ct);
+        foreach (var task in openTasks)
+        {
+            task.AssignedToUserId = null;
+            task.UpdatedAt = now;
+        }
+
         db.Set<AuditLogEvent>().Add(new AuditLogEvent
         {
             Id = "aud_" + Guid.NewGuid().ToString("N")[..16],
@@ -676,7 +736,7 @@ public static class ContractorOperationsEndpoints
             ProjectId = row.ProjectId,
             Summary = $"Revoked project assignment for {row.UserId}.",
             Rationale = body.Reason.Trim(),
-            OccurredAt = DateTimeOffset.UtcNow
+            OccurredAt = now
         });
         await db.SaveChangesAsync(ct);
         return Results.Ok(new { ok = true });
@@ -732,18 +792,36 @@ public static class ContractorOperationsEndpoints
             ? Math.Max(0L, revisedMinor - approvedVariationsMinor)
             : (project.BaselineBudgetMinorUnits ?? 0L);
 
+        var agreed = await db.Set<Agreement>().AsNoTracking()
+            .Where(a => a.ProjectId == projectId && a.Status != "Cancelled" && a.Status != "Superseded")
+            .OrderByDescending(a => a.AgreementVersion)
+            .FirstOrDefaultAsync(ct);
+        var retentionPct = agreed?.RetentionPct ?? RetentionPolicyCalculator.DefaultRetentionPct;
+        var dlpMonths = agreed?.DefectLiabilityMonths ?? RetentionPolicyCalculator.DefaultDefectLiabilityMonths;
+        var handover = await db.Set<DigitalHandover>().AsNoTracking()
+            .FirstOrDefaultAsync(h => h.ProjectId == projectId, ct);
+        var retentionSummary = RetentionPolicyCalculator.SummarizeProject(retentionPct, dlpMonths, claims, handover?.AcceptedByOwnerAt);
+
         return Results.Ok(new
         {
             baselineContractLkr = baselineMinor / 100m,
             approvedVariationsLkr = approvedVariationsMinor / 100m,
             revisedContractValueLkr = revisedMinor / 100m,
             openPosCommitmentLkr = openPosMinor / 100m,
+            retentionPct = retentionSummary.RetentionPct,
+            defectLiabilityMonths = retentionSummary.DefectLiabilityMonths,
+            retentionHeldLkr = retentionSummary.TotalRetentionHeldMinorUnits / 100m,
+            retentionReleasedLkr = retentionSummary.TotalRetentionReleasedMinorUnits / 100m,
+            retentionOutstandingLkr = retentionSummary.RetentionOutstandingMinorUnits / 100m,
+            dlpReleaseEligibleAt = retentionSummary.DlpReleaseEligibleAt?.ToString("O"),
             salaryPoolShifts,
             claims = claims.Select(c =>
             {
                 var claimPayments = payments.Where(p => p.ClaimId == c.Id).ToList();
                 var verifiedMinor = claimPayments.Where(p => p.PmVerificationStatus == "Verified").Sum(p => p.ReceivedAmountMinorUnits ?? p.AmountPaidMinorUnits);
-                var claimedLkr = c.TotalClaimedMinorUnits / 100m;
+                var brk = RetentionPolicyCalculator.ComputeClaimBreakdown(c.ClaimType, c.TotalClaimedMinorUnits, retentionPct);
+                var claimedLkr = brk.GrossAmountMinorUnits / 100m;
+                var netPayableLkr = brk.NetPayableMinorUnits / 100m;
                 var verifiedLkr = verifiedMinor / 100m;
                 var mTitle = c.MilestoneId is not null && milestones.TryGetValue(c.MilestoneId, out var mt) ? mt : "Project Work Stage";
                 return new
@@ -761,14 +839,18 @@ public static class ContractorOperationsEndpoints
                     plannedBaseCostLkr = c.BaseAmountMinorUnits / 100m,
                     variationExtraCostLkr = c.VariationAmountMinorUnits / 100m,
                     unforeseenExtraCostLkr = c.UnforeseenAmountMinorUnits / 100m,
-                    extraCostReason = c.RejectionReason,
+                    extraCostReason = string.Equals(c.Status, "Rejected", StringComparison.OrdinalIgnoreCase) ? null : c.RejectionReason,
+                    rejectionReason = c.RejectionReason,
                     baseAmountLkr = c.BaseAmountMinorUnits / 100m,
                     variationAmountLkr = c.VariationAmountMinorUnits / 100m,
                     totalAmountLkr = claimedLkr,
+                    retentionPct = brk.RetentionPct,
+                    retentionHoldbackLkr = brk.RetentionHoldbackMinorUnits / 100m,
+                    netPayableLkr,
                     status = c.Status,
-                    submittedAt = c.SubmittedAt.ToString("O"),
+                    submittedAt = c.SubmittedAt?.ToString("O") ?? c.CreatedAt.ToString("O"),
                     verifiedAmountLkr = verifiedLkr,
-                    outstandingBalanceLkr = Math.Max(0m, claimedLkr - verifiedLkr),
+                    outstandingBalanceLkr = Math.Max(0m, netPayableLkr - verifiedLkr),
                     remittances = claimPayments.Select(MapRemittanceDto).ToArray()
                 };
             }).ToArray(),
@@ -780,13 +862,52 @@ public static class ContractorOperationsEndpoints
     {
         var (_, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null) return error!;
-        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        var project = await db.Projects.AsNoTracking()
+            .FirstOrDefaultAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct);
+        if (project is null) return Results.Forbid();
 
         var input = await http.Request.ReadFromJsonAsync<CreateClaimInput>(ct);
+        var claimType = !string.IsNullOrWhiteSpace(input?.ClaimCategory) ? input!.ClaimCategory!
+            : !string.IsNullOrWhiteSpace(input?.ClaimType) ? input!.ClaimType! : "MilestoneProgress";
+        var isRetentionRelease = string.Equals(claimType, "RetentionRelease", StringComparison.OrdinalIgnoreCase);
+
+        if (isRetentionRelease)
+        {
+            if (ExecutionStatusNormalizer.IsProjectClosed(project.Status))
+            {
+                var orgStatus = string.IsNullOrWhiteSpace(project.AwardedContractorOrgId)
+                    ? null
+                    : await db.Organisations.AsNoTracking()
+                        .Where(o => o.Id == project.AwardedContractorOrgId)
+                        .Select(o => o.AccountStatus)
+                        .FirstOrDefaultAsync(ct);
+                if (string.Equals(orgStatus, "Suspended", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Results.Json(new { title = "Organisation Suspended", status = 403, detail = "Contractor organisation account is currently suspended." }, statusCode: 403);
+                }
+            }
+            else if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blockedRet)
+            {
+                return blockedRet;
+            }
+        }
+        else if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked)
+        {
+            return blocked;
+        }
+
         var baseLkr = input?.PlannedBaseCostLkr ?? input?.BaseAmountLkr ?? 0L;
         var varLkr = input?.VariationExtraCostLkr ?? input?.VariationAmountLkr ?? 0L;
         var unfLkr = input?.UnforeseenExtraCostLkr ?? 0L;
-        if (input is null || (baseLkr + varLkr + unfLkr) <= 0) return Results.BadRequest(new { error = "Total claim amount must be greater than zero LKR." });
+        if (input is null || baseLkr < 0 || varLkr < 0 || unfLkr < 0 || (baseLkr + varLkr + unfLkr) <= 0)
+        {
+            return Results.BadRequest(new { error = "Claim amounts must be non-negative and total must exceed zero LKR." });
+        }
+
+        if ((varLkr > 0 || unfLkr > 0) && string.IsNullOrWhiteSpace(input.ExtraCostReason))
+        {
+            return Results.BadRequest(new { error = "extraCostReason is required when claiming variation or unforeseen extras." });
+        }
 
         var milestoneId = !string.IsNullOrWhiteSpace(input.MilestoneId)
             && await db.Set<Milestone>().AnyAsync(m => m.Id == input.MilestoneId && m.ProjectId == projectId, ct)
@@ -796,10 +917,45 @@ public static class ContractorOperationsEndpoints
             ? await db.Set<Milestone>().Where(m => m.Id == milestoneId).Select(m => m.Title).FirstOrDefaultAsync(ct) ?? "Project Work Stage"
             : "Project Work Stage";
 
-        var count = await db.Set<MilestoneClaim>().CountAsync(c => c.ProjectId == projectId, ct);
+        var agreed = await db.Set<Agreement>().AsNoTracking()
+            .Where(a => a.ProjectId == projectId && a.Status != "Cancelled" && a.Status != "Superseded")
+            .OrderByDescending(a => a.AgreementVersion)
+            .FirstOrDefaultAsync(ct);
+        var retentionPct = agreed?.RetentionPct ?? RetentionPolicyCalculator.DefaultRetentionPct;
+        var dlpMonths = agreed?.DefectLiabilityMonths ?? RetentionPolicyCalculator.DefaultDefectLiabilityMonths;
+
         var now = DateTimeOffset.UtcNow;
-        var claimType = !string.IsNullOrWhiteSpace(input.ClaimCategory) ? input.ClaimCategory
-            : !string.IsNullOrWhiteSpace(input.ClaimType) ? input.ClaimType : "MilestoneProgress";
+
+        var grossMinor = (baseLkr + varLkr + unfLkr) * 100L;
+        if (string.Equals(claimType, "RetentionRelease", StringComparison.OrdinalIgnoreCase))
+        {
+            var handover = await db.Set<DigitalHandover>().AsNoTracking()
+                .FirstOrDefaultAsync(h => h.ProjectId == projectId, ct);
+            if (handover is null || (handover.Status is not ("Accepted" or "Acknowledged" or "AcceptedCompleted")))
+            {
+                return Results.Conflict(new { error = "Retention release claims require Owner-acknowledged Final Handover." });
+            }
+
+            var existingClaims = await db.Set<MilestoneClaim>().AsNoTracking()
+                .Where(c => c.ProjectId == projectId)
+                .ToListAsync(ct);
+            var retSummary = RetentionPolicyCalculator.SummarizeProject(retentionPct, dlpMonths, existingClaims, handover.AcceptedByOwnerAt);
+            if (retSummary.DlpReleaseEligibleAt is null || retSummary.DlpReleaseEligibleAt > now)
+            {
+                return Results.Conflict(new
+                {
+                    errorCode = "DLP_NOT_EXPIRED",
+                    error = $"Retention cannot be released before the {dlpMonths}-month Defect Liability Period expires on {retSummary.DlpReleaseEligibleAt:yyyy-MM-dd}."
+                });
+            }
+            if (grossMinor > retSummary.RetentionOutstandingMinorUnits)
+            {
+                return Results.BadRequest(new
+                {
+                    error = $"Retention release claim LKR {grossMinor / 100m:N2} exceeds held retention balance LKR {retSummary.RetentionOutstandingMinorUnits / 100m:N2}."
+                });
+            }
+        }
 
         if (string.Equals(claimType, "LabourDraw", StringComparison.OrdinalIgnoreCase) && milestoneId is not null)
         {
@@ -815,19 +971,30 @@ public static class ContractorOperationsEndpoints
             }
         }
 
+        var seq = await db.Set<MilestoneClaim>().CountAsync(c => c.ProjectId == projectId, ct) + 1;
+        var claimSuffix = (projectId.Length >= 4 ? projectId[^4..] : projectId).ToUpperInvariant();
+        string claimNumber;
+        do
+        {
+            claimNumber = $"CLM-{claimSuffix}-{seq:000}";
+            seq++;
+        }
+        while (await db.Set<MilestoneClaim>().AnyAsync(c => c.ProjectId == projectId && c.ClaimNumber == claimNumber, ct));
+
+        var breakdown = RetentionPolicyCalculator.ComputeClaimBreakdown(claimType, grossMinor, retentionPct);
         var row = new MilestoneClaim
         {
             Id = "clm_" + Guid.NewGuid().ToString("N")[..14],
             ProjectId = projectId,
             MilestoneId = milestoneId,
-            ClaimNumber = $"CLM-{(projectId.Length >= 4 ? projectId[^4..] : projectId).ToUpperInvariant()}-{count + 1:000}",
+            ClaimNumber = claimNumber,
             ClaimType = claimType,
             BaseAmountMinorUnits = baseLkr * 100L,
             VariationAmountMinorUnits = varLkr * 100L,
             UnforeseenAmountMinorUnits = unfLkr * 100L,
-            TotalClaimedMinorUnits = (baseLkr + varLkr + unfLkr) * 100L,
+            TotalClaimedMinorUnits = grossMinor,
             Status = input.IsDraft ? "Draft" : "Submitted",
-            SubmittedAt = now,
+            SubmittedAt = input.IsDraft ? null : now,
             CreatedAt = now
         };
         db.Set<MilestoneClaim>().Add(row);
@@ -852,10 +1019,13 @@ public static class ContractorOperationsEndpoints
             baseAmountLkr = row.BaseAmountMinorUnits / 100m,
             variationAmountLkr = row.VariationAmountMinorUnits / 100m,
             totalAmountLkr = row.TotalClaimedMinorUnits / 100m,
+            retentionPct = breakdown.RetentionPct,
+            retentionHoldbackLkr = breakdown.RetentionHoldbackMinorUnits / 100m,
+            netPayableLkr = breakdown.NetPayableMinorUnits / 100m,
             status = row.Status,
-            submittedAt = row.SubmittedAt.ToString("O"),
+            submittedAt = row.SubmittedAt?.ToString("O"),
             verifiedAmountLkr = 0m,
-            outstandingBalanceLkr = row.TotalClaimedMinorUnits / 100m,
+            outstandingBalanceLkr = breakdown.NetPayableMinorUnits / 100m,
             remittances = Array.Empty<object>()
         });
     }
@@ -864,6 +1034,8 @@ public static class ContractorOperationsEndpoints
     {
         var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null || string.IsNullOrWhiteSpace(orgId)) return error ?? Results.Forbid();
+        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<CreateExpenseInput>(ct);
         if (input is null || input.AmountLkr <= 0) return Results.BadRequest();
@@ -897,6 +1069,11 @@ public static class ContractorOperationsEndpoints
         var pay = await db.Set<ExternalPaymentRecord>().FirstOrDefaultAsync(p => p.Id == paymentId, ct);
         if (pay is null) return Results.NotFound();
         if (!await db.Projects.AnyAsync(p => p.Id == pay.ProjectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, pay.ProjectId, ct) is { } blocked) return blocked;
+        if (string.Equals(pay.PmVerificationStatus, "Verified", StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.Conflict(new { error = "This bank remittance has already been verified." });
+        }
 
         var input = await http.Request.ReadFromJsonAsync<VerifyPaymentInput>(ct);
         var ackLkr = input?.ActualAmountLkr ?? input?.AmountAcknowledgedLkr ?? (pay.AmountPaidMinorUnits / 100L);
@@ -911,6 +1088,7 @@ public static class ContractorOperationsEndpoints
         pay.VerifiedAt = now;
         pay.ReconciledAt = now;
         pay.ReceivedAmountMinorUnits = ackLkr * 100L;
+        pay.RowVersion += 1;
         if (!string.IsNullOrWhiteSpace(input?.VerificationNote ?? input?.Notes))
         {
             pay.Notes = (input?.VerificationNote ?? input?.Notes)!.Trim();
@@ -919,6 +1097,13 @@ public static class ContractorOperationsEndpoints
         var claim = await db.Set<MilestoneClaim>().FirstOrDefaultAsync(c => c.Id == pay.ClaimId, ct);
         if (claim is not null)
         {
+            var agreed = await db.Set<Agreement>().AsNoTracking()
+                .Where(a => a.ProjectId == pay.ProjectId && a.Status != "Cancelled" && a.Status != "Superseded")
+                .OrderByDescending(a => a.AgreementVersion)
+                .FirstOrDefaultAsync(ct);
+            var retentionPct = agreed?.RetentionPct ?? RetentionPolicyCalculator.DefaultRetentionPct;
+            var claimBreakdown = RetentionPolicyCalculator.ComputeClaimBreakdown(claim.ClaimType, claim.TotalClaimedMinorUnits, retentionPct);
+
             var claimPays = await db.Set<ExternalPaymentRecord>()
                 .AsNoTracking()
                 .Where(p => p.ClaimId == claim.Id)
@@ -927,7 +1112,8 @@ public static class ContractorOperationsEndpoints
                 p.Id == pay.Id
                     ? (pay.ReceivedAmountMinorUnits ?? pay.AmountPaidMinorUnits)
                     : (p.PmVerificationStatus == "Verified" ? (p.ReceivedAmountMinorUnits ?? p.AmountPaidMinorUnits) : 0L));
-            claim.Status = allVerifiedMinor >= claim.TotalClaimedMinorUnits ? "PaidAcknowledged" : "PartiallyPaid";
+            claim.Status = allVerifiedMinor >= claimBreakdown.NetPayableMinorUnits ? "PaidAcknowledged" : "PartiallyPaid";
+            claim.RowVersion += 1;
         }
 
         var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == pay.ProjectId, ct);
@@ -981,6 +1167,7 @@ public static class ContractorOperationsEndpoints
         var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
         if (error is not null || actor is null) return error!;
         if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct, allowDuringHandover: false) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<CreateVariationInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.Title)) return Results.BadRequest();
@@ -1115,6 +1302,7 @@ public static class ContractorOperationsEndpoints
         var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct);
         if (error is not null || actor is null) return error!;
         if (!await HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<ContractorChatSendInput>(ct);
         var bodyText = (!string.IsNullOrWhiteSpace(input?.Text) ? input!.Text : input?.BodyText)?.Trim();
@@ -1561,14 +1749,21 @@ public static class ContractorOperationsEndpoints
             catch (JsonException) { }
         }
 
+        var normalizedStatus = handover.Status.Trim() switch
+        {
+            "Accepted" => "Acknowledged",
+            "Returned" or "ReturnedForRectification" => "ReturnedForCompletion",
+            _ => handover.Status
+        };
+
         return
         [
             new
             {
                 id = handover.Id,
                 projectId = handover.ProjectId,
-                version = "v1.0",
-                status = handover.Status,
+                version = $"v{Math.Max(1, handover.PackageVersion)}.0",
+                status = normalizedStatus,
                 submissionDate = handover.SubmittedAt?.ToString("O"),
                 acknowledgedAt = handover.AcceptedByOwnerAt?.ToString("O"),
                 returnReason = handover.ReturnReason,
@@ -1742,6 +1937,7 @@ public static class ContractorOperationsEndpoints
         var claims = await db.Set<MilestoneClaim>().AsNoTracking().Where(c => projIds.Contains(c.ProjectId)).ToListAsync(ct);
         var payments = await db.Set<ExternalPaymentRecord>().AsNoTracking().Where(p => projIds.Contains(p.ProjectId)).ToListAsync(ct);
         var decisions = await db.Set<OwnerDecisionItem>().AsNoTracking().Where(d => projIds.Contains(d.ProjectId) && d.Status == "Pending").ToListAsync(ct);
+        var clientMilestones = projIds.Length == 0 ? new List<Milestone>() : await db.Set<Milestone>().AsNoTracking().Where(m => projIds.Contains(m.ProjectId)).ToListAsync(ct);
         var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => projIds.Contains(t.ProjectId)).ToListAsync(ct);
 
         var result = new List<InternalClientSummary>();
@@ -1768,9 +1964,11 @@ public static class ContractorOperationsEndpoints
                 PrimaryDistrict: ownerProjects[0].District,
                 Projects: ownerProjects.Select(pr =>
                 {
+                    var pMilestones = clientMilestones.Where(m => m.ProjectId == pr.Id).ToList();
                     var pTasks = tasks.Where(t => t.ProjectId == pr.Id).ToList();
-                    var rep = pTasks.Count > 0 ? (int)Math.Round(pTasks.Average(t => t.CompletionPct)) : 30;
-                    var acc = pTasks.Count > 0 ? (int)Math.Round(pTasks.Count(t => t.OwnerAccepted) * 100.0 / pTasks.Count) : 20;
+                    var prProgress = ProjectProgressCalculator.Compute(pr.Status, pMilestones, pTasks);
+                    var rep = (int)Math.Round(prProgress.ReportedProgress);
+                    var acc = (int)Math.Round(prProgress.AcceptedProgress);
                     return (object)new
                     {
                         id = pr.Id,

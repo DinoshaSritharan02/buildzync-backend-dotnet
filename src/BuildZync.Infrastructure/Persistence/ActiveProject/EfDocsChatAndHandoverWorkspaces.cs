@@ -4,6 +4,7 @@ using BuildZync.Domain.Modules.Communications;
 using BuildZync.Domain.Modules.Documents;
 using BuildZync.Domain.Modules.HandoverReviews;
 using BuildZync.Domain.Modules.Projects;
+using BuildZync.Domain.Modules.Shared;
 using Microsoft.EntityFrameworkCore;
 
 using DbDigitalHandover = BuildZync.Domain.Modules.Commercial.DigitalHandover;
@@ -400,7 +401,10 @@ public sealed class EfChatWorkspace(BuildZyncDbContext db) : IChatWorkspace
         var seq = 1;
         return rows.Select(m =>
         {
-            var meta = EfJson.Deserialize<ChatMessageMeta>(m.AiTranslationJson);
+            var meta = EfJson.Deserialize<ChatMessageMeta>(m.ClientMetaJson)
+                ?? (m.ClientMetaJson is null && m.AiTranslationJson is not null
+                    ? EfJson.Deserialize<ChatMessageMeta>(m.AiTranslationJson)
+                    : null);
             var currentSeq = meta?.SequenceNo > 0 ? meta.SequenceNo : seq;
             seq++;
             return new ProjectChatMessage(
@@ -483,7 +487,7 @@ public sealed class EfChatWorkspace(BuildZyncDbContext db) : IChatWorkspace
                 attachmentId = db.Set<DbFileAsset>().Where(f => faCandidates.Contains(f.Id)).Select(f => f.Id).FirstOrDefault();
             }
 
-            var metaJson = message.AiTranslationJson ?? EfJson.Serialize(new ChatMessageMeta(
+            var metaJson = EfJson.Serialize(new ChatMessageMeta(
                 message.RevisesMessageId,
                 message.SequenceNo,
                 message.RevisionNo));
@@ -499,7 +503,8 @@ public sealed class EfChatWorkspace(BuildZyncDbContext db) : IChatWorkspace
                     SenderUserId = senderId,
                     BodyText = message.BodyText,
                     SourceLocale = message.SourceLocale,
-                    AiTranslationJson = metaJson,
+                    AiTranslationJson = message.AiTranslationJson,
+                    ClientMetaJson = metaJson,
                     AttachmentFileId = attachmentId,
                     SentAt = message.SentAt
                 });
@@ -813,12 +818,8 @@ public sealed class EfHandoverWorkspace(BuildZyncDbContext db) : IHandoverWorksp
                 }
             }
 
-            var metaJson = EfJson.Serialize(new HandoverMeta(
-                package.PackageVersion,
-                package.IsFinalLocked,
-                package.RowVersion,
-                package.Checklist,
-                package.PrivateDocuments));
+            var checklistJson = EfJson.Serialize(package.Checklist);
+            var privateDocsJson = EfJson.Serialize(package.PrivateDocuments);
 
             var candidates = DbIdCodec.CandidateIds(package.Id, "hnd");
             var existing = db.Set<DbDigitalHandover>().FirstOrDefault(h => candidates.Contains(h.Id));
@@ -833,7 +834,11 @@ public sealed class EfHandoverWorkspace(BuildZyncDbContext db) : IHandoverWorksp
                 existing.SubmittedAt = package.SubmittedAt;
                 existing.AcceptedByOwnerAt = package.AcceptedByOwnerAt;
                 existing.AcknowledgedByOwnerUserId = ownerId;
-                existing.WarrantyDocsPackUrl = metaJson;
+                existing.PackageVersion = package.PackageVersion;
+                existing.IsFinalLocked = package.IsFinalLocked;
+                existing.RowVersion = package.RowVersion;
+                existing.ChecklistJson = checklistJson;
+                existing.PrivateDocumentsJson = privateDocsJson;
                 return;
             }
 
@@ -851,7 +856,11 @@ public sealed class EfHandoverWorkspace(BuildZyncDbContext db) : IHandoverWorksp
                 SubmittedAt = package.SubmittedAt,
                 AcceptedByOwnerAt = package.AcceptedByOwnerAt,
                 AcknowledgedByOwnerUserId = ownerId,
-                WarrantyDocsPackUrl = metaJson,
+                PackageVersion = package.PackageVersion,
+                IsFinalLocked = package.IsFinalLocked,
+                RowVersion = package.RowVersion,
+                ChecklistJson = checklistJson,
+                PrivateDocumentsJson = privateDocsJson,
                 CreatedAt = package.CreatedAt
             });
         });
@@ -859,16 +868,21 @@ public sealed class EfHandoverWorkspace(BuildZyncDbContext db) : IHandoverWorksp
 
     private static DigitalHandover MapHandover(DbDigitalHandover row)
     {
-        var status = Enum.TryParse<HandoverStatus>(row.Status, ignoreCase: true, out var st)
-            ? st
-            : HandoverStatus.Draft;
-        var meta = EfJson.Deserialize<HandoverMeta>(row.WarrantyDocsPackUrl);
+        var status = ExecutionStatusNormalizer.ParseHandoverStatus(row.Status);
+        var checklist = EfJson.Deserialize<IReadOnlyList<HandoverChecklistItem>>(row.ChecklistJson);
+        var privateDocs = EfJson.Deserialize<IReadOnlyList<HandoverPackageDocument>>(row.PrivateDocumentsJson);
+        var legacyMeta = (checklist is null or { Count: 0 })
+            && (privateDocs is null or { Count: 0 })
+            && !string.IsNullOrWhiteSpace(row.WarrantyDocsPackUrl)
+            && row.WarrantyDocsPackUrl.TrimStart().StartsWith('{')
+            ? EfJson.Deserialize<HandoverMeta>(row.WarrantyDocsPackUrl)
+            : null;
 
         return new DigitalHandover(
             Id: DbIdCodec.ToGuid(row.Id),
             ProjectId: DbIdCodec.ToGuid(row.ProjectId),
             Status: status,
-            PackageVersion: meta?.PackageVersion ?? 1,
+            PackageVersion: legacyMeta?.PackageVersion ?? Math.Max(1, row.PackageVersion),
             HandedOverByPmUserId: DbIdCodec.ToGuid(row.HandedOverByPmUserId),
             CompletionFileAssetId: string.IsNullOrWhiteSpace(row.CompletionFileAssetId)
                 ? null
@@ -884,10 +898,10 @@ public sealed class EfHandoverWorkspace(BuildZyncDbContext db) : IHandoverWorksp
             AcknowledgedByOwnerUserId: string.IsNullOrWhiteSpace(row.AcknowledgedByOwnerUserId)
                 ? null
                 : DbIdCodec.ToGuid(row.AcknowledgedByOwnerUserId),
-            IsFinalLocked: meta?.IsFinalLocked ?? (status == HandoverStatus.AcceptedCompleted),
-            RowVersion: meta?.RowVersion ?? 1L,
+            IsFinalLocked: legacyMeta?.IsFinalLocked ?? (row.IsFinalLocked || status == HandoverStatus.AcceptedCompleted),
+            RowVersion: legacyMeta?.RowVersion ?? Math.Max(1L, row.RowVersion),
             CreatedAt: row.CreatedAt,
-            Checklist: meta?.Checklist ?? [],
-            PrivateDocuments: meta?.PrivateDocuments ?? []);
+            Checklist: checklist is { Count: > 0 } ? checklist : (legacyMeta?.Checklist ?? []),
+            PrivateDocuments: privateDocs is { Count: > 0 } ? privateDocs : (legacyMeta?.PrivateDocuments ?? []));
     }
 }
