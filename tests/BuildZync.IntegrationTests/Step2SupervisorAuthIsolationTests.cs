@@ -175,6 +175,146 @@ public sealed class Step2SupervisorAuthIsolationTests
         Assert.Equal(0L, poJson.GetProperty("totalAmountMinorUnits").GetInt64());
     }
 
+    [Fact]
+    public async Task Supervisor_invitation_with_zero_projects_and_avatar_activates_and_persists_avatar()
+    {
+        var dbName = "step2_zero_proj_" + Guid.NewGuid().ToString("N");
+        var sink = new CapturingOtpSink();
+        await using var factory = CreateFactory(dbName, sink);
+        using var client = factory.CreateClient();
+
+        await SeedTwoProjectOrgAsync(factory.Services);
+        var pmToken = await IssueSessionAsync(factory.Services, "usr_s2_pm", AccountCategories.ContractorPm, "org_s2");
+
+        const string avatarRef = "https://cdn.buildzync.test/avatars/sup-ruwan.jpg";
+        var inviteResp = await SendJsonAsync(client, HttpMethod.Post, "/v1/contractor/supervisors/invite", pmToken, new
+        {
+            fullName = "Ruwan Kumara",
+            email = "ruwan.sup@test.lk",
+            phoneNumber = "+94771112233",
+            role = AccountCategories.SiteSupervisor,
+            assignedProjectIds = Array.Empty<string>(),
+            scopePreset = "Full Site Execution",
+            avatarUrl = avatarRef
+        });
+        Assert.Equal(HttpStatusCode.OK, inviteResp.StatusCode);
+        var inviteJson = await inviteResp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(inviteJson.GetProperty("ok").GetBoolean());
+        var invitedSupervisor = inviteJson.GetProperty("supervisor");
+        Assert.Equal(avatarRef, invitedSupervisor.GetProperty("avatarUrl").GetString());
+        Assert.Empty(invitedSupervisor.GetProperty("assignedProjectIds").EnumerateArray());
+
+        Assert.Single(sink.SentInvites);
+        var token = sink.SentInvites[0].Url.Split("/staff-invite/", 2)[1].Split('?', 2)[0];
+
+        var acceptResp = await client.PostAsJsonAsync("/v1/auth/supervisor-invitations/accept", new
+        {
+            token = Uri.UnescapeDataString(token),
+            fullName = "Ruwan Kumara",
+            phone = "+94771112233",
+            password = "StrongPass#2026!"
+        });
+        Assert.Equal(HttpStatusCode.OK, acceptResp.StatusCode);
+        var acceptJson = await acceptResp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(acceptJson.GetProperty("ok").GetBoolean());
+
+        using var scope = factory.Services.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+        var createdUser = await db.Users.SingleAsync(u => u.Email == "ruwan.sup@test.lk");
+        Assert.Equal(AccountStates.Active, createdUser.AccountState);
+        Assert.Equal(avatarRef, createdUser.AvatarUrl);
+
+        var dirResp = await SendAsync(client, HttpMethod.Get, "/v1/contractor/supervisors", pmToken);
+        Assert.Equal(HttpStatusCode.OK, dirResp.StatusCode);
+        var dirJson = await dirResp.Content.ReadFromJsonAsync<JsonElement>();
+        var dirSup = dirJson.GetProperty("supervisors").EnumerateArray()
+            .Single(s => s.GetProperty("email").GetString() == "ruwan.sup@test.lk");
+        Assert.Equal(avatarRef, dirSup.GetProperty("avatarUrl").GetString());
+        Assert.Empty(dirSup.GetProperty("assignedProjectIds").EnumerateArray());
+    }
+
+    [Fact]
+    public async Task Assigning_wbs_task_to_unassigned_supervisor_grants_project_and_operations_access()
+    {
+        var dbName = "step2_task_grant_" + Guid.NewGuid().ToString("N");
+        var sink = new CapturingOtpSink();
+        await using var factory = CreateFactory(dbName, sink);
+        using var client = factory.CreateClient();
+
+        await SeedTwoProjectOrgAsync(factory.Services);
+        using (var seedScope = factory.Services.CreateScope())
+        {
+            var db = seedScope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+            db.Set<WorkPackage>().Add(new WorkPackage
+            {
+                Id = "wp_s2_b", ProjectId = "prj_s2_b", Code = "WP-01", Title = "WP B", DisplayOrder = 1, CreatedAt = Now
+            });
+            db.Set<Milestone>().Add(new Milestone
+            {
+                Id = "ms_s2_b", ProjectId = "prj_s2_b", WorkPackageId = "wp_s2_b", Title = "MS B",
+                SequenceOrder = 1, WeightPercentage = 100, TargetDate = new DateOnly(2027, 2, 1), Status = "InProgress", CreatedAt = Now
+            });
+            db.Users.Add(new User
+            {
+                Id = "usr_s2_sup_unassigned", FullName = "Unassigned Sup", Email = "unassigned.sup@test.lk",
+                Phone = "+94774445566", PasswordHash = "x", AccountCategory = AccountCategories.SiteSupervisor,
+                AccountState = AccountStates.Active, OrganisationId = "org_s2", RegisteredAt = Now, TokenVersion = 1
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var pmToken = await IssueSessionAsync(factory.Services, "usr_s2_pm", AccountCategories.ContractorPm, "org_s2");
+        var supToken = await IssueSessionAsync(factory.Services, "usr_s2_sup_unassigned", AccountCategories.SiteSupervisor, "org_s2");
+
+        // Before task assignment, supervisor sees zero projects and gets 403 on project B operations.
+        var initialProjectsResp = await SendAsync(client, HttpMethod.Get, "/v1/contractor/projects", supToken);
+        Assert.Equal(HttpStatusCode.OK, initialProjectsResp.StatusCode);
+        var initialProjectsJson = await initialProjectsResp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Empty(initialProjectsJson.GetProperty("items").EnumerateArray());
+        Assert.Equal(HttpStatusCode.Forbidden, (await SendAsync(client, HttpMethod.Get, "/v1/supervisor/projects/prj_s2_b/operations", supToken)).StatusCode);
+
+        // PM creates two WBS tasks on project B: one assigned to usr_s2_sup_unassigned and one to usr_s2_sup1.
+        var otherTaskResp = await SendJsonAsync(client, HttpMethod.Post, "/v1/contractor/projects/prj_s2_b/tasks", pmToken, new
+        {
+            milestoneId = "ms_s2_b",
+            title = "Other Supervisor Task",
+            assignedSupervisorId = "usr_s2_sup1",
+            dueDate = "2027-01-20"
+        });
+        Assert.True(otherTaskResp.IsSuccessStatusCode, await otherTaskResp.Content.ReadAsStringAsync());
+
+        var createTaskResp = await SendJsonAsync(client, HttpMethod.Post, "/v1/contractor/projects/prj_s2_b/tasks", pmToken, new
+        {
+            milestoneId = "ms_s2_b",
+            title = "Pour Foundation Slab",
+            assignedSupervisorId = "usr_s2_sup_unassigned",
+            dueDate = "2027-01-15"
+        });
+        Assert.True(createTaskResp.IsSuccessStatusCode, await createTaskResp.Content.ReadAsStringAsync());
+
+        // Supervisor now automatically has project B in portfolio, workspace, and operations, seeing ONLY their own assigned tasks.
+        var afterProjectsResp = await SendAsync(client, HttpMethod.Get, "/v1/contractor/projects", supToken);
+        Assert.Equal(HttpStatusCode.OK, afterProjectsResp.StatusCode);
+        var afterProjectsJson = await afterProjectsResp.Content.ReadFromJsonAsync<JsonElement>();
+        var projectIds = afterProjectsJson.GetProperty("items").EnumerateArray()
+            .Select(p => p.GetProperty("id").GetString())
+            .ToArray();
+        Assert.Contains("prj_s2_b", projectIds);
+        var supOpsResp = await SendAsync(client, HttpMethod.Get, "/v1/supervisor/projects/prj_s2_b/operations", supToken);
+        Assert.Equal(HttpStatusCode.OK, supOpsResp.StatusCode);
+        var supOpsJson = await supOpsResp.Content.ReadFromJsonAsync<JsonElement>();
+        var supTaskTitles = supOpsJson.GetProperty("tasks").EnumerateArray()
+            .Select(t => t.GetProperty("title").GetString())
+            .ToArray();
+        Assert.Contains("Pour Foundation Slab", supTaskTitles);
+        Assert.DoesNotContain("Other Supervisor Task", supTaskTitles);
+
+        using var verifyScope = factory.Services.CreateScope();
+        var workspace = verifyScope.ServiceProvider.GetRequiredService<IContractorRegistrationWorkspace>();
+        var assignedIds = await workspace.FindAssignedProjectIdsAsync("usr_s2_sup_unassigned", "org_s2");
+        Assert.Contains("prj_s2_b", assignedIds);
+    }
+
     private static async Task SeedTwoProjectOrgAsync(IServiceProvider services)
     {
         using var scope = services.CreateScope();

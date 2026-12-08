@@ -874,6 +874,10 @@ public sealed class ContractorRegistrationService(
         user.AccountCategory = category;
         user.AccountState = AccountStates.Active;
         user.OrganisationId = invitation.OrgId;
+        if (!string.IsNullOrWhiteSpace(invitation.AvatarUrl))
+        {
+            user.AvatarUrl = invitation.AvatarUrl.Trim();
+        }
         user.LastLoginAt = now;
 
         var membership = isNewUser
@@ -1362,7 +1366,8 @@ public sealed class ContractorRegistrationService(
         IReadOnlyList<string>? requestedProjectIds,
         string activationBaseUrl,
         DateTimeOffset now,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? rawAvatarUrl = null)
     {
         var pmGate = await ResolveActiveContractorPmAsync(pmUserId, cancellationToken);
         if (!pmGate.Success)
@@ -1437,6 +1442,7 @@ public sealed class ContractorRegistrationService(
             ExpiresAt = now.AddDays(7),
             CreatedAt = now,
             InviteTokenHash = SecretDigest.Sha256Hex(rawToken),
+            AvatarUrl = string.IsNullOrWhiteSpace(rawAvatarUrl) ? null : rawAvatarUrl.Trim(),
             AssignedProjectIdsJson = StaffInvitation.SerializeAssignedProjectIds(persistedProjectIds)
         };
 

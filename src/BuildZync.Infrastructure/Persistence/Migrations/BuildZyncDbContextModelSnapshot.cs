@@ -5438,6 +5438,11 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasDefaultValue("[]")
                         .HasColumnName("assigned_project_ids");
 
+                    b.Property<string>("AvatarUrl")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)")
+                        .HasColumnName("avatar_url");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamptz")
                         .HasColumnName("created_at");

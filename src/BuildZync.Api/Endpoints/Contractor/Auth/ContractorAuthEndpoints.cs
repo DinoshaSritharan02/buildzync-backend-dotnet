@@ -417,6 +417,8 @@ public static class ContractorAuthEndpoints
                 ? pendingProjectIds.Select(pid => projectMap.TryGetValue(pid, out var pr) ? pr.Title : pid).ToList()
                 : userAssignments.Select(a => a.ProjectName).ToList();
 
+            var resolvedAvatar = await IdentityAuthEndpointHelpers.ResolveAvatarDisplayUrlAsync(
+                linkedUser?.AvatarUrl ?? invite.AvatarUrl, context, cancellationToken);
             supervisors.Add(new ContractorSupervisorDto(
                 Id: invite.Id,
                 FullName: linkedUser?.FullName ?? invite.FullName,
@@ -430,7 +432,8 @@ public static class ContractorAuthEndpoints
                 LastLoginAt: linkedUser?.LastLoginAt,
                 AssignedProjectIds: pendingProjectIds,
                 AssignedProjectNames: pendingProjectNames,
-                UserId: linkedUser?.Id));
+                UserId: linkedUser?.Id,
+                AvatarUrl: resolvedAvatar));
         }
 
         foreach (var staffUser in result.StaffUsers.Where(u => !seenUserIds.Contains(u.Id)))
@@ -438,6 +441,8 @@ public static class ContractorAuthEndpoints
             var userAssignments = assignmentDtos
                 .Where(a => string.Equals(a.SupervisorId, staffUser.Id, StringComparison.Ordinal) && a.IsActive)
                 .ToList();
+            var resolvedAvatar = await IdentityAuthEndpointHelpers.ResolveAvatarDisplayUrlAsync(
+                staffUser.AvatarUrl, context, cancellationToken);
 
             supervisors.Add(new ContractorSupervisorDto(
                 Id: staffUser.Id,
@@ -452,7 +457,8 @@ public static class ContractorAuthEndpoints
                 LastLoginAt: staffUser.LastLoginAt,
                 AssignedProjectIds: userAssignments.Select(a => a.ProjectId).ToList(),
                 AssignedProjectNames: userAssignments.Select(a => a.ProjectName).ToList(),
-                UserId: staffUser.Id));
+                UserId: staffUser.Id,
+                AvatarUrl: resolvedAvatar));
         }
 
         var assignableProjects = result.Projects
@@ -502,7 +508,8 @@ public static class ContractorAuthEndpoints
             request.AssignedProjectIds,
             activationBaseUrl,
             now,
-            cancellationToken);
+            cancellationToken,
+            request.AvatarUrl);
 
         if (!result.Success || result.Invitation is null)
         {
@@ -522,6 +529,7 @@ public static class ContractorAuthEndpoints
             ? result.MatchedProjects.Select(p => p.Title).ToList()
             : projectIds;
 
+        var resolvedAvatar = await IdentityAuthEndpointHelpers.ResolveAvatarDisplayUrlAsync(inv.AvatarUrl, context, cancellationToken);
         var dto = new ContractorSupervisorDto(
             Id: inv.Id,
             FullName: inv.FullName,
@@ -535,7 +543,8 @@ public static class ContractorAuthEndpoints
             LastLoginAt: null,
             AssignedProjectIds: projectIds,
             AssignedProjectNames: projectNames,
-            UserId: null);
+            UserId: null,
+            AvatarUrl: resolvedAvatar);
 
         return Results.Ok(new CreateStaffInvitationResponse(
             Ok: true,
@@ -568,6 +577,7 @@ public static class ContractorAuthEndpoints
         }
 
         var inv = result.Invitation;
+        var resolvedAvatar = await IdentityAuthEndpointHelpers.ResolveAvatarDisplayUrlAsync(inv.AvatarUrl, context, cancellationToken);
         var dto = new ContractorSupervisorDto(
             Id: inv.Id,
             FullName: inv.FullName,
@@ -581,7 +591,8 @@ public static class ContractorAuthEndpoints
             LastLoginAt: null,
             AssignedProjectIds: Array.Empty<string>(),
             AssignedProjectNames: Array.Empty<string>(),
-            UserId: null);
+            UserId: null,
+            AvatarUrl: resolvedAvatar);
 
         return Results.Ok(new ResendStaffInvitationResponse(
             Ok: true,

@@ -125,6 +125,193 @@ public sealed class M2EndToEndHttpTests
         Assert.Equal("NotSelected", invitations.EnumerateArray().Single(i => i.GetProperty("id").GetString() == notSelected.Id).GetProperty("status").GetString());
     }
 
+    [Fact]
+    public async Task Expired_tenders_and_dependents_are_automatically_deleted_while_owner_draft_and_awarded_rounds_remain()
+    {
+        var dbName = "m2_expired_cleanup_" + Guid.NewGuid().ToString("N");
+        var backing = new InMemoryTenderBacking();
+        await using var factory = CreateFactory(dbName, backing);
+        using var client = factory.CreateClient();
+
+        var ownerToken = await SeedUserAndSessionAsync(factory.Services, "usr_exp_owner", AccountCategories.ProjectOwner);
+        var pmToken = await SeedUserAndSessionAsync(factory.Services, "usr_exp_pm", AccountCategories.ContractorPm, "org_exp_1");
+        SeedOrganisation(backing, factory.Services, "org_exp_1", "usr_exp_pm", "Apex Builders", "Approved");
+        SeedProject(backing, factory.Services, "prj_exp_draft", "usr_exp_owner", OwnerDraftRules.StoredDraftStatus, "Expired Tender House");
+        SeedProject(backing, factory.Services, "prj_keep_awarded", "usr_exp_owner", "Active", "Awarded Residence");
+
+        var pastCreated = DateTimeOffset.UtcNow.AddDays(-25);
+        var pastDeadline = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(-18));
+        var pastAwardCloses = DateTimeOffset.UtcNow.AddDays(-2);
+
+        var expiredRound = new TenderRound
+        {
+            Id = "rnd_expired_1",
+            ProjectId = "prj_exp_draft",
+            OwnerUserId = "usr_exp_owner",
+            Kind = "Competitive",
+            Status = RoundStatuses.Open,
+            SubmissionDeadlineAt = pastCreated.AddDays(7),
+            CreatedAt = pastCreated
+        };
+
+        var unquotedExpiredInv = new TenderInvitation
+        {
+            Id = "inv_exp_unquoted",
+            ProjectId = expiredRound.ProjectId,
+            OrgId = "org_exp_1",
+            InvitedByUserId = "usr_exp_owner",
+            TenderTitle = "Expired Tender House",
+            TenderRefNo = "TR-EXP-1",
+            Status = InvitationStatuses.Invited,
+            SubmissionDeadline = pastDeadline,
+            ResponseDueAt = pastAwardCloses,
+            CreatedAt = pastCreated,
+            UpdatedAt = pastCreated,
+            TenderRoundId = expiredRound.Id
+        };
+
+        var lapsedAwardInv = new TenderInvitation
+        {
+            Id = "inv_exp_lapsed",
+            ProjectId = expiredRound.ProjectId,
+            OrgId = "org_exp_1",
+            InvitedByUserId = "usr_exp_owner",
+            TenderTitle = "Expired Tender House",
+            TenderRefNo = "TR-EXP-1",
+            Status = "QuoteSubmitted",
+            SubmissionDeadline = pastDeadline,
+            ResponseDueAt = pastAwardCloses,
+            SubmittedQuotationId = "qte_exp_lapsed",
+            CreatedAt = pastCreated,
+            UpdatedAt = pastCreated,
+            TenderRoundId = expiredRound.Id
+        };
+
+        var lapsedQuote = CreateSubmittedQuote("qte_exp_lapsed", lapsedAwardInv, "usr_exp_pm", pastCreated.AddDays(1));
+        var lineItem = new QuotationLineItem
+        {
+            Id = "qli_exp_1",
+            QuotationId = lapsedQuote.Id,
+            ItemCode = "A-01",
+            Description = "Foundation works",
+            Unit = "m3",
+            Quantity = 10,
+            RateMinorUnits = 50000,
+            AmountMinorUnits = 500000
+        };
+        var clarification = new QuotationClarification
+        {
+            Id = "qclr_exp_1",
+            QuotationId = lapsedQuote.Id,
+            SenderUserId = "usr_exp_owner",
+            RecipientUserId = "usr_exp_pm",
+            MessageText = "Clarify concrete grade",
+            SentAt = pastCreated.AddDays(2)
+        };
+        var addendum = new TenderAddendumNote
+        {
+            Id = "tadd_exp_1",
+            TenderInvitationId = lapsedAwardInv.Id,
+            ProjectId = expiredRound.ProjectId,
+            AuthorUserId = "usr_exp_owner",
+            NoteText = "Addendum note",
+            CreatedAt = pastCreated.AddDays(1),
+            TenderRoundId = expiredRound.Id,
+            VersionNo = 2
+        };
+        var notif = new Notification
+        {
+            Id = "notif_exp_1",
+            RecipientUserId = "usr_exp_pm",
+            Category = "Tender",
+            Title = "Tender invited",
+            Body = "Please submit quotation",
+            CreatedAt = pastCreated,
+            ProjectId = expiredRound.ProjectId,
+            SourceEntityType = "TenderInvitation",
+            SourceEntityId = lapsedAwardInv.Id
+        };
+        var deliveryAttempt = new NotificationDeliveryAttempt
+        {
+            Id = "nda_exp_1",
+            NotificationId = notif.Id,
+            Channel = "Email",
+            AttemptNo = 1,
+            Status = "Sent",
+            AttemptedAt = pastCreated
+        };
+
+        var keptAwardedRound = new TenderRound
+        {
+            Id = "rnd_keep_awarded",
+            ProjectId = "prj_keep_awarded",
+            OwnerUserId = "usr_exp_owner",
+            Kind = "Direct",
+            Status = "Awarded",
+            SubmissionDeadlineAt = pastCreated.AddDays(7),
+            CreatedAt = pastCreated
+        };
+        var keptAwardedInv = new TenderInvitation
+        {
+            Id = "inv_keep_awarded",
+            ProjectId = keptAwardedRound.ProjectId,
+            OrgId = "org_exp_1",
+            InvitedByUserId = "usr_exp_owner",
+            TenderTitle = "Awarded Residence",
+            TenderRefNo = "TR-KEEP-1",
+            Status = InvitationStatuses.Awarded,
+            SubmissionDeadline = pastDeadline,
+            ResponseDueAt = pastAwardCloses,
+            SubmittedQuotationId = "qte_keep_awarded",
+            CreatedAt = pastCreated,
+            UpdatedAt = pastCreated,
+            TenderRoundId = keptAwardedRound.Id
+        };
+        var keptQuote = CreateSubmittedQuote("qte_keep_awarded", keptAwardedInv, "usr_exp_pm", pastCreated.AddDays(1));
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+            db.Set<TenderRound>().AddRange(expiredRound, keptAwardedRound);
+            db.Set<TenderInvitation>().AddRange(unquotedExpiredInv, lapsedAwardInv, keptAwardedInv);
+            db.Set<Quotation>().AddRange(lapsedQuote, keptQuote);
+            db.Set<QuotationLineItem>().Add(lineItem);
+            db.Set<QuotationClarification>().Add(clarification);
+            db.Set<TenderAddendumNote>().Add(addendum);
+            db.Set<Notification>().Add(notif);
+            db.Set<NotificationDeliveryAttempt>().Add(deliveryAttempt);
+            await db.SaveChangesAsync();
+        }
+
+        // Trigger owner tenders read, which runs ExpiredTenderCleanupService inline
+        var ownerRes = await SendAsync(client, HttpMethod.Get, "/v1/owner/tenders", ownerToken);
+        Assert.Equal(HttpStatusCode.OK, ownerRes.StatusCode);
+
+        var contractorRes = await SendAsync(client, HttpMethod.Get, "/v1/contractor/tenders", pmToken);
+        Assert.Equal(HttpStatusCode.OK, contractorRes.StatusCode);
+
+        using (var verifyScope = factory.Services.CreateScope())
+        {
+            var db = verifyScope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+
+            Assert.Null(await db.Set<TenderRound>().FindAsync(expiredRound.Id));
+            Assert.Null(await db.Set<TenderInvitation>().FindAsync(unquotedExpiredInv.Id));
+            Assert.Null(await db.Set<TenderInvitation>().FindAsync(lapsedAwardInv.Id));
+            Assert.Null(await db.Set<Quotation>().FindAsync(lapsedQuote.Id));
+            Assert.Null(await db.Set<QuotationLineItem>().FindAsync(lineItem.Id));
+            Assert.Null(await db.Set<QuotationClarification>().FindAsync(clarification.Id));
+            Assert.Null(await db.Set<TenderAddendumNote>().FindAsync(addendum.Id));
+            Assert.Null(await db.Set<Notification>().FindAsync(notif.Id));
+            Assert.Null(await db.Set<NotificationDeliveryAttempt>().FindAsync(deliveryAttempt.Id));
+
+            // Owner's DRAFT project & Awarded round remain untouched
+            Assert.NotNull(await db.Projects.FindAsync("prj_exp_draft"));
+            Assert.NotNull(await db.Set<TenderRound>().FindAsync(keptAwardedRound.Id));
+            Assert.NotNull(await db.Set<TenderInvitation>().FindAsync(keptAwardedInv.Id));
+            Assert.NotNull(await db.Set<Quotation>().FindAsync(keptQuote.Id));
+        }
+    }
+
     private static Quotation CreateSubmittedQuote(string id, TenderInvitation invitation, string submittedBy, DateTimeOffset now) => new()
     {
         Id = id,

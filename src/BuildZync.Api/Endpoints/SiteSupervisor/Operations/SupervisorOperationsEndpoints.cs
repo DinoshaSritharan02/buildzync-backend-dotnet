@@ -70,15 +70,18 @@ public static class SupervisorOperationsEndpoints
         var attendance = await db.Set<AttendanceRecord>().AsNoTracking().Where(a => a.ProjectId == projectId).OrderByDescending(a => a.Date).ToListAsync(ct);
         var muster = await db.Set<AttendanceMusterVerification>().AsNoTracking().Where(m => m.ProjectId == projectId).OrderByDescending(m => m.Date).ToListAsync(ct);
         var dailyReports = await db.Set<DailySiteReport>().AsNoTracking().Where(d => d.ProjectId == projectId).OrderByDescending(d => d.ReportDate).ToListAsync(ct);
-        var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => t.ProjectId == projectId).OrderBy(t => t.TaskCode).ToListAsync(ct);
+        var allTasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => t.ProjectId == projectId).OrderBy(t => t.TaskCode).ToListAsync(ct);
+        var tasks = actor.Role == ActorRole.SiteSupervisor
+            ? allTasks.Where(t => string.Equals(t.AssignedToUserId, actor.UserId, StringComparison.Ordinal)).ToList()
+            : allTasks;
         var milestoneTitles = await db.Set<Milestone>().AsNoTracking()
             .Where(m => m.ProjectId == projectId)
             .ToDictionaryAsync(m => m.Id, m => m.Title, ct);
-        var taskLabels = tasks.ToDictionary(t => t.Id, t => string.IsNullOrWhiteSpace(t.TaskCode) ? t.Title : $"{t.TaskCode}: {t.Title}");
+        var taskLabels = allTasks.ToDictionary(t => t.Id, t => string.IsNullOrWhiteSpace(t.TaskCode) ? t.Title : $"{t.TaskCode}: {t.Title}");
 
         var userIds = attendance.Select(a => a.SupervisorUserId)
             .Concat(dailyReports.Select(d => d.SiteSupervisorUserId))
-            .Concat(tasks.Where(t => t.AssignedToUserId != null).Select(t => t.AssignedToUserId!))
+            .Concat(allTasks.Where(t => t.AssignedToUserId != null).Select(t => t.AssignedToUserId!))
             .Distinct()
             .ToArray();
         var users = userIds.Length == 0

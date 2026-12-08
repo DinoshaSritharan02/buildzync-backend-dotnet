@@ -21,7 +21,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace BuildZync.Api.Endpoints.Tender;
 
-public sealed record StaffInviteCreateInput(string FullName, string Email, string Role, string[] AssignedProjectIds, string? Phone = null);
+public sealed record StaffInviteCreateInput(string FullName, string Email, string Role, string[] AssignedProjectIds, string? Phone = null, string? AvatarUrl = null);
 public sealed record RevokeStaffInput(string Reason);
 public sealed record CreateExpenseInput(string Category, string Description, long AmountLkr, string PaymentMode, string PaidTo, string ExpenseDate, string? MilestoneId = null, string? VendorOrRecipient = null, string? ReceiptNumber = null);
 public sealed record CreateClaimInput(string Title, string? ClaimType = null, string? ClaimCategory = null, string? MilestoneId = null, long? BaseAmountLkr = null, long? PlannedBaseCostLkr = null, long? VariationAmountLkr = null, long? VariationExtraCostLkr = null, long? UnforeseenExtraCostLkr = null, string? ExtraCostReason = null, string? SupportingEvidenceTitle = null, bool IsDraft = false);
@@ -139,8 +139,12 @@ public static class ContractorOperationsEndpoints
 
         if (actor.Role == ActorRole.SiteSupervisor)
         {
-            return await db.Set<StaffAssignment>().AsNoTracking()
+            var hasStaffGrant = await db.Set<StaffAssignment>().AsNoTracking()
                 .AnyAsync(sa => sa.ProjectId == projectId && sa.UserId == actor.UserId && sa.IsActive && sa.RevokedAt == null, ct);
+            if (hasStaffGrant) return true;
+
+            return await db.Set<ProjectTask>().AsNoTracking()
+                .AnyAsync(t => t.ProjectId == projectId && t.AssignedToUserId == actor.UserId, ct);
         }
 
         return true;
@@ -173,10 +177,15 @@ public static class ContractorOperationsEndpoints
 
         if (actor.Role == ActorRole.SiteSupervisor)
         {
-            var assignedProjIds = (await db.Set<StaffAssignment>().AsNoTracking()
+            var staffProjIds = await db.Set<StaffAssignment>().AsNoTracking()
                 .Where(sa => sa.UserId == actor.UserId && sa.IsActive && sa.RevokedAt == null)
                 .Select(sa => sa.ProjectId)
-                .ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
+                .ToListAsync(ct);
+            var taskProjIds = await db.Set<ProjectTask>().AsNoTracking()
+                .Where(t => t.AssignedToUserId == actor.UserId)
+                .Select(t => t.ProjectId)
+                .ToListAsync(ct);
+            var assignedProjIds = staffProjIds.Concat(taskProjIds).ToHashSet(StringComparer.Ordinal);
             projects = projects.Where(p => assignedProjIds.Contains(p.Id)).ToList();
         }
 
@@ -326,10 +335,15 @@ public static class ContractorOperationsEndpoints
 
         if (actor.Role == ActorRole.SiteSupervisor)
         {
-            var assigned = (await db.Set<StaffAssignment>().AsNoTracking()
+            var staffAssigned = await db.Set<StaffAssignment>().AsNoTracking()
                 .Where(sa => sa.UserId == actor.UserId && sa.IsActive && sa.RevokedAt == null)
                 .Select(sa => sa.ProjectId)
-                .ToListAsync(ct)).ToHashSet(StringComparer.Ordinal);
+                .ToListAsync(ct);
+            var taskAssigned = await db.Set<ProjectTask>().AsNoTracking()
+                .Where(t => t.AssignedToUserId == actor.UserId)
+                .Select(t => t.ProjectId)
+                .ToListAsync(ct);
+            var assigned = staffAssigned.Concat(taskAssigned).ToHashSet(StringComparer.Ordinal);
             projects = projects.Where(p => assigned.Contains(p.Id)).ToList();
         }
 
@@ -551,7 +565,8 @@ public static class ContractorOperationsEndpoints
                 lastLoginAt = u.LastLoginAt?.ToString("O"),
                 assignedProjectIds = userAssigns.Select(a => a.ProjectId).ToArray(),
                 assignedProjectNames = userAssigns.Select(a => projById.TryGetValue(a.ProjectId, out var pr) ? pr.Title : a.ProjectId).ToArray(),
-                userId = (string?)u.Id
+                userId = (string?)u.Id,
+                avatarUrl = u.AvatarUrl
             };
         }).ToList();
 
@@ -571,7 +586,8 @@ public static class ContractorOperationsEndpoints
                 lastLoginAt = (string?)null,
                 assignedProjectIds = invProjIds,
                 assignedProjectNames = invProjIds.Select(pid => projById.TryGetValue(pid, out var pr) ? pr.Title : pid).ToArray(),
-                userId = (string?)null
+                userId = (string?)null,
+                avatarUrl = inv.AvatarUrl
             });
         }
 
@@ -633,6 +649,7 @@ public static class ContractorOperationsEndpoints
             ExpiresAt = now.AddDays(7),
             CreatedAt = now,
             InviteTokenHash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(rawToken))).ToLowerInvariant(),
+            AvatarUrl = string.IsNullOrWhiteSpace(input.AvatarUrl) ? null : input.AvatarUrl.Trim(),
             AssignedProjectIdsJson = StaffInvitation.SerializeAssignedProjectIds(input.AssignedProjectIds)
         };
         db.Set<StaffInvitation>().Add(invite);
