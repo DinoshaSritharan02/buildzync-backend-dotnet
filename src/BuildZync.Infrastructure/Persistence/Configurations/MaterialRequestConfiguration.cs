@@ -35,6 +35,8 @@ public class MaterialRequestConfiguration : IEntityTypeConfiguration<MaterialReq
         builder.HasOne<OwnerDecisionItem>().WithMany().HasForeignKey(row => row.LinkedDecisionId).IsRequired(false).OnDelete(DeleteBehavior.NoAction);
         builder.Property(row => row.SelectionStatus).HasColumnName("selection_status").HasMaxLength(24).HasDefaultValue("NotRequired").IsRequired();
         builder.Property(row => row.SelectedOptionName).HasColumnName("selected_option_name").HasMaxLength(180);
+        builder.Property(row => row.PmDecisionNotes).HasColumnName("pm_decision_notes").HasColumnType("text");
+        builder.Property(row => row.LinkedClaimId).HasColumnName("linked_claim_id").HasMaxLength(64);
         builder.Property(row => row.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
         builder.Property(row => row.ReviewedByPmUserId).HasColumnName("reviewed_by_pm_user_id").HasMaxLength(64);
         builder.HasOne<User>().WithMany().HasForeignKey(row => row.ReviewedByPmUserId).IsRequired(false).OnDelete(DeleteBehavior.NoAction);

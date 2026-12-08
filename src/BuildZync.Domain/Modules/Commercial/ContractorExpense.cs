@@ -6,6 +6,8 @@ public class ContractorExpense
 
     public required string ProjectId { get; set; }
 
+    public string? MilestoneId { get; set; }
+
     public required string OrgId { get; set; }
 
     public DateOnly ExpenseDate { get; set; }

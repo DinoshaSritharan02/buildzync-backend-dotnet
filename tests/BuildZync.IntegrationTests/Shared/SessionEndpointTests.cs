@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.Http.Json;
 using BuildZync.Api;
 using BuildZync.Api.Endpoints.Identity;
@@ -285,6 +285,90 @@ public sealed class SessionEndpointTests
         using var evilResponse = await client.SendAsync(evilPreflight);
 
         Assert.False(evilResponse.Headers.Contains("Access-Control-Allow-Origin"));
+    }
+
+    [Fact]
+    public async Task Same_origin_csrf_bootstrap_allows_trusted_referer_or_sec_fetch_site_and_rejects_untrusted_referer()
+    {
+        const string allowedOrigin = "https://owner.example.test";
+        await using var factory = CreateFactory(allowedOrigin);
+        using var client = factory.CreateClient();
+
+        using var refererReq = new HttpRequestMessage(HttpMethod.Get, "/v1/auth/session/csrf");
+        refererReq.Headers.TryAddWithoutValidation("Referer", "http://localhost:4200/contractor/dashboard");
+        using var refererRes = await client.SendAsync(refererReq);
+        Assert.Equal(HttpStatusCode.OK, refererRes.StatusCode);
+
+        using var secFetchReq = new HttpRequestMessage(HttpMethod.Get, "/v1/auth/session/csrf");
+        secFetchReq.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "same-origin");
+        using var secFetchRes = await client.SendAsync(secFetchReq);
+        Assert.Equal(HttpStatusCode.OK, secFetchRes.StatusCode);
+
+        using var badRefererReq = new HttpRequestMessage(HttpMethod.Get, "/v1/auth/session/csrf");
+        badRefererReq.Headers.TryAddWithoutValidation("Referer", "https://attacker.example.test/phish");
+        using var badRefererRes = await client.SendAsync(badRefererReq);
+        Assert.Equal(HttpStatusCode.Forbidden, badRefererRes.StatusCode);
+
+        using var crossSiteReq = new HttpRequestMessage(HttpMethod.Get, "/v1/auth/session/csrf");
+        crossSiteReq.Headers.TryAddWithoutValidation("Sec-Fetch-Site", "cross-site");
+        using var crossSiteRes = await client.SendAsync(crossSiteReq);
+        Assert.Equal(HttpStatusCode.Forbidden, crossSiteRes.StatusCode);
+    }
+
+    [Fact]
+    public async Task Refresh_and_sign_out_disambiguate_shared_localhost_cookies_via_portal_header()
+    {
+        const string allowedOrigin = "http://localhost:4200";
+        var workspace = new RecordingSessionWorkspace();
+        await using var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
+        {
+            builder.UseSetting($"ConnectionStrings:{BuildZyncConnection.Name}", ModelOnlyConnectionString);
+            builder.UseSetting("BuildZync:Session:AllowedOrigins:0", allowedOrigin);
+            builder.UseEnvironment("Development");
+            builder.ConfigureLogging(logging => logging.ClearProviders());
+            builder.ConfigureTestServices(services =>
+            {
+                services.AddAuthentication(options =>
+                {
+                    options.DefaultAuthenticateScheme = "M102Test";
+                    options.DefaultChallengeScheme = "M102Test";
+                }).AddScheme<AuthenticationSchemeOptions, SessionTestAuthenticationHandler>("M102Test", _ => { });
+                services.RemoveAll<ISessionManagementWorkspace>();
+                services.AddSingleton<ISessionManagementWorkspace>(workspace);
+                services.RemoveAll<IActiveSessionStateResolver>();
+                services.AddSingleton<IActiveSessionStateResolver>(new ActiveSessionStateResolverStub());
+            });
+        });
+        using var client = factory.CreateClient();
+        var bothCookies = $"{SessionEndpoints.StandardRefreshCookie}=standard_refresh_value_that_is_long_enough; {SessionEndpoints.AdminRefreshCookie}=admin_refresh_value_that_is_long_enough; {SessionEndpoints.CsrfCookieName}=csrf_value";
+
+        // Without X-BuildZync-Portal, dual cookies remain ambiguous (400 Bad Request)
+        using var ambiguousReq = new HttpRequestMessage(HttpMethod.Post, "/v1/auth/session/refresh");
+        ambiguousReq.Headers.TryAddWithoutValidation("Origin", allowedOrigin);
+        ambiguousReq.Headers.TryAddWithoutValidation("Cookie", bothCookies);
+        ambiguousReq.Headers.TryAddWithoutValidation("X-CSRF-Token", "csrf_value");
+        using var ambiguousRes = await client.SendAsync(ambiguousReq);
+        Assert.Equal(HttpStatusCode.BadRequest, ambiguousRes.StatusCode);
+
+        // With X-BuildZync-Portal: Admin, disambiguates cleanly and advances past cookie-source validation
+        using var adminReq = new HttpRequestMessage(HttpMethod.Post, "/v1/auth/session/refresh");
+        adminReq.Headers.TryAddWithoutValidation("Origin", allowedOrigin);
+        adminReq.Headers.TryAddWithoutValidation("Cookie", bothCookies);
+        adminReq.Headers.TryAddWithoutValidation("X-CSRF-Token", "csrf_value");
+        adminReq.Headers.TryAddWithoutValidation("X-BuildZync-Portal", "Admin");
+        using var adminRes = await client.SendAsync(adminReq);
+        Assert.NotEqual(HttpStatusCode.BadRequest, adminRes.StatusCode);
+
+        // Portal-scoped sign-out clears only that portal's cookie
+        using var stdSignOutReq = new HttpRequestMessage(HttpMethod.Post, "/v1/auth/sign-out");
+        stdSignOutReq.Headers.TryAddWithoutValidation("Origin", allowedOrigin);
+        stdSignOutReq.Headers.TryAddWithoutValidation("Cookie", bothCookies);
+        stdSignOutReq.Headers.TryAddWithoutValidation("X-CSRF-Token", "csrf_value");
+        stdSignOutReq.Headers.TryAddWithoutValidation("X-BuildZync-Portal", "Standard");
+        using var stdSignOutRes = await client.SendAsync(stdSignOutReq);
+        Assert.Equal(HttpStatusCode.OK, stdSignOutRes.StatusCode);
+        var clearedCookie = Assert.Single(stdSignOutRes.Headers.GetValues("Set-Cookie"));
+        Assert.StartsWith($"{SessionEndpoints.StandardRefreshCookie}=", clearedCookie, StringComparison.Ordinal);
     }
 
     private sealed class RecordingSessionWorkspace : ISessionManagementWorkspace

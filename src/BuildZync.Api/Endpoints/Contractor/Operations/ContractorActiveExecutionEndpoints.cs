@@ -9,6 +9,8 @@ using BuildZync.Domain.Modules.Execution;
 using BuildZync.Domain.Modules.Identity;
 using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Domain.Modules.Procurement;
+using BuildZync.Domain.Modules.Shared;
+using BuildZync.Domain.Modules.Tender;
 using BuildZync.Domain.Modules.Workforce;
 using BuildZync.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
@@ -16,7 +18,9 @@ using Microsoft.EntityFrameworkCore;
 namespace BuildZync.Api.Endpoints.Tender;
 
 public sealed record CreateWbsMilestoneInput(string Title, string? PhaseName = null, string? TargetCompletionDate = null);
+public sealed record UpdateWbsMilestoneInput(string Title, string? PhaseName = null, string? TargetCompletionDate = null);
 public sealed record CreateWbsTaskInput(string MilestoneId, string Title, string? Description = null, string? AssignedSupervisorId = null, string? AssigneeName = null, string? DueDate = null, string? InstructionText = null, bool IsRectificationTask = false, string? ParentTaskId = null);
+public sealed record UpdateWbsTaskInput(string Title, string? Description = null, string? AssignedSupervisorId = null, string? DueDate = null);
 public sealed record TaskReturnInput(string Reason);
 public sealed record TaskRectifyInput(string Title, string InstructionText);
 public sealed record UploadProjectDocumentInput(string? DocId = null, string? Title = null, string Category = "Architectural", string Revision = "v1.0", string FileName = "document.pdf", long? FileSizeBytes = null, string? FileMimeType = null, string? FileUrl = null, bool RequiresAcknowledgement = false, bool PublishImmediately = false, string? FileAssetId = null);
@@ -24,7 +28,12 @@ public sealed record TechCheckDocumentInput(string? Outcome = null);
 public sealed record WithdrawDocumentInput(string? Reason = null);
 public sealed record PostDocumentNoteInput(string Text, string? Revision = null);
 public sealed record CreateProcurementRequestInput(string MaterialName, string? Specification = null, string? Unit = null, decimal RequestedQty = 1m, string? NeedByDate = null, string? TaskId = null, bool RequiresOwnerSelection = false);
-public sealed record IssueProcurementPoInput(string? MaterialRequestId = null, string VendorId = "", string? VendorName = null, string MaterialName = "", string? Specification = null, string? Unit = null, decimal OrderedQty = 1m, decimal UnitPriceLkr = 1m, string? ExpectedDeliveryDate = null);
+public sealed record ReviewProcurementRequestInput(string Decision, string? RejectionReason = null, string? Notes = null);
+public sealed record CreateBrandDecisionOptionInput(string OptionName, string Brand, long UnitCostImpactLkr = 0L, string? SupplierName = null, string? ImageUrl = null, string? Description = null, bool IsRecommended = false);
+public sealed record CreateOwnerBrandDecisionInput(string Title, string? Description = null, string? Category = "MaterialSpec", string? MaterialRequestId = null, string? MilestoneId = null, string? DueDate = null, CreateBrandDecisionOptionInput[]? Options = null);
+public sealed record CreateMaterialAdvanceInput(long AmountLkr, string? Title = null, string? Notes = null);
+public sealed record DisbursePoInput(string? PaymentMode = "BankTransfer", string? PaymentRef = null, string? PaymentDate = null, string? Notes = null);
+public sealed record IssueProcurementPoInput(string? MaterialRequestId = null, string VendorId = "", string? VendorName = null, string MaterialName = "", string? Specification = null, string? Unit = null, decimal OrderedQty = 1m, decimal UnitPriceLkr = 1m, string? ExpectedDeliveryDate = null, string? MilestoneId = null);
 public sealed record AttestProcurementReceiptInput(string PoId, string DeliveryNoteNo, decimal AcceptedQty = 0m, decimal DamagedQty = 0m, decimal RejectedQty = 0m, string[]? PhotoUrls = null, string? Notes = null, string? VehicleNo = null);
 public sealed record ResolveProcurementReceiptInput(string ResolutionNotes);
 public sealed record DisputePaymentInput(string DisputeNotes);
@@ -47,7 +56,9 @@ public static class ContractorActiveExecutionEndpoints
             .RequireCors("BuildZyncSessionBrowser");
 
         group.MapPost("/v1/contractor/projects/{projectId}/milestones", CreateMilestone);
+        group.MapPatch("/v1/contractor/projects/{projectId}/milestones/{milestoneId}", UpdateMilestone);
         group.MapPost("/v1/contractor/projects/{projectId}/tasks", CreateTask);
+        group.MapPatch("/v1/contractor/projects/{projectId}/tasks/{taskId}", UpdateTask);
         group.MapPost("/v1/contractor/projects/{projectId}/wbs/tasks/{taskId}/publish", PublishTaskToOwner);
         group.MapPost("/v1/contractor/projects/{projectId}/wbs/tasks/{taskId}/return", ReturnTaskForCorrection);
         group.MapPost("/v1/contractor/projects/{projectId}/wbs/tasks/{taskId}/rectify", DispatchRectificationTask);
@@ -59,7 +70,11 @@ public static class ContractorActiveExecutionEndpoints
         group.MapPost("/v1/contractor/projects/{projectId}/documents/{docId}/notes", PostDocumentNote);
 
         group.MapPost("/v1/contractor/projects/{projectId}/procurement/requests", CreateMaterialRequest);
+        group.MapPost("/v1/contractor/projects/{projectId}/procurement/requests/{requestId}/review", ReviewMaterialRequest);
+        group.MapPost("/v1/contractor/projects/{projectId}/procurement/requests/{requestId}/advance-claim", CreateMaterialAdvanceClaim);
+        group.MapPost("/v1/contractor/projects/{projectId}/decisions", CreateOwnerBrandDecision);
         group.MapPost("/v1/contractor/projects/{projectId}/procurement/purchase-orders", IssuePurchaseOrder);
+        group.MapPost("/v1/contractor/projects/{projectId}/procurement/purchase-orders/{poId}/disburse", DisbursePurchaseOrder);
         group.MapPost("/v1/contractor/projects/{projectId}/procurement/receipts", AttestGateReceipt);
         group.MapPost("/v1/contractor/projects/{projectId}/procurement/receipts/{receiptId}/resolve", ResolveGrnDiscrepancy);
 
@@ -167,34 +182,7 @@ public static class ContractorActiveExecutionEndpoints
             db.Set<Milestone>().Add(ms);
         }
 
-        string? assigneeId = null;
-        if (!string.IsNullOrWhiteSpace(input.AssignedSupervisorId))
-        {
-            var candidateId = input.AssignedSupervisorId.Trim();
-            var userExists = await db.Users.AnyAsync(
-                u => u.Id == candidateId
-                     && (u.OrganisationId == orgId
-                         || db.Set<OrganisationMembership>().Any(m =>
-                             m.OrgId == orgId && m.UserId == u.Id && m.Status == "Active" && m.RevokedAt == null)),
-                ct);
-            if (userExists)
-            {
-                assigneeId = candidateId;
-            }
-            else
-            {
-                // Allow passing a StaffInvitation ID and resolve to its accepted User ID when available
-                var acceptedUserId = await db.Set<StaffInvitation>()
-                    .AsNoTracking()
-                    .Where(inv => inv.Id == candidateId && inv.OrgId == orgId && inv.AcceptedUserId != null)
-                    .Select(inv => inv.AcceptedUserId)
-                    .FirstOrDefaultAsync(ct);
-                if (!string.IsNullOrWhiteSpace(acceptedUserId))
-                {
-                    assigneeId = acceptedUserId;
-                }
-            }
-        }
+        string? assigneeId = await ResolveAssigneeIdAsync(db, orgId!, input.AssignedSupervisorId, ct);
 
         var count = await db.Set<ProjectTask>().CountAsync(t => t.ProjectId == projectId, ct);
         var now = DateTimeOffset.UtcNow;
@@ -226,6 +214,176 @@ public static class ContractorActiveExecutionEndpoints
             if (nm is not null) users[assigneeId] = nm;
         }
         return Results.Created($"/v1/contractor/projects/{projectId}/tasks/{task.Id}", ContractorOperationsEndpoints.MapProjectTaskPublic(task, users));
+    }
+
+    private static bool IsMilestonePendingForEdit(Milestone ms) =>
+        !ms.IsLocked
+        && (string.Equals(ms.Status, "Pending", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(ms.Status, "Planned", StringComparison.OrdinalIgnoreCase));
+
+    private static bool IsTaskPendingForEdit(ProjectTask t) =>
+        (string.Equals(t.Status, "NotStarted", StringComparison.OrdinalIgnoreCase)
+         || string.Equals(t.Status, "Pending", StringComparison.OrdinalIgnoreCase))
+        && t.CompletionPct == 0
+        && !t.PublishedToOwner
+        && !t.OwnerAccepted
+        && t.ActualStartDate is null
+        && !t.SupervisorSignedOff;
+
+    private static async Task<string?> ResolveAssigneeIdAsync(
+        BuildZyncDbContext db,
+        string orgId,
+        string? assignedSupervisorId,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(assignedSupervisorId))
+        {
+            return null;
+        }
+
+        var candidateId = assignedSupervisorId.Trim();
+        var userExists = await db.Users.AnyAsync(
+            u => u.Id == candidateId
+                 && (u.OrganisationId == orgId
+                     || db.Set<OrganisationMembership>().Any(m =>
+                         m.OrgId == orgId && m.UserId == u.Id && m.Status == "Active" && m.RevokedAt == null)),
+            ct);
+        if (userExists)
+        {
+            return candidateId;
+        }
+
+        var acceptedUserId = await db.Set<StaffInvitation>()
+            .AsNoTracking()
+            .Where(inv => inv.Id == candidateId && inv.OrgId == orgId && inv.AcceptedUserId != null)
+            .Select(inv => inv.AcceptedUserId)
+            .FirstOrDefaultAsync(ct);
+        return !string.IsNullOrWhiteSpace(acceptedUserId) ? acceptedUserId : null;
+    }
+
+    private static async Task<IResult> UpdateMilestone(
+        string projectId,
+        string milestoneId,
+        HttpContext http,
+        BuildZyncDbContext db,
+        CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null || actor is null) return error!;
+        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct, allowDuringHandover: false) is { } blocked) return blocked;
+
+        var ms = await db.Set<Milestone>().FirstOrDefaultAsync(m => m.Id == milestoneId && m.ProjectId == projectId, ct);
+        if (ms is null) return Results.NotFound();
+
+        var msTasks = await db.Set<ProjectTask>().AsNoTracking()
+            .Where(t => t.ProjectId == projectId && t.MilestoneId == ms.Id)
+            .ToListAsync(ct);
+        if (!IsMilestonePendingForEdit(ms) || msTasks.Any(t => !IsTaskPendingForEdit(t)))
+        {
+            return Results.Conflict(new
+            {
+                errorCode = "MILESTONE_EDIT_LOCKED",
+                error = "Milestones can only be edited while in Pending status before work starts."
+            });
+        }
+
+        var input = await http.Request.ReadFromJsonAsync<UpdateWbsMilestoneInput>(ct);
+        if (input is null || string.IsNullOrWhiteSpace(input.Title))
+        {
+            return Results.BadRequest(new { error = "Milestone title is required." });
+        }
+
+        ms.Title = input.Title.Trim();
+        if (!string.IsNullOrWhiteSpace(input.TargetCompletionDate) && DateOnly.TryParse(input.TargetCompletionDate, out var td))
+        {
+            ms.TargetDate = td;
+        }
+        ms.RowVersion += 1;
+        await db.SaveChangesAsync(ct);
+
+        var assigneeIds = msTasks
+            .Select(t => t.AssignedToUserId)
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Cast<string>()
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        var users = assigneeIds.Length == 0
+            ? new Dictionary<string, string>()
+            : await db.Users.AsNoTracking()
+                .Where(u => assigneeIds.Contains(u.Id))
+                .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+
+        return Results.Ok(new
+        {
+            id = ms.Id,
+            projectId = ms.ProjectId,
+            title = ms.Title,
+            phaseName = string.IsNullOrWhiteSpace(input.PhaseName) ? ms.Title : input.PhaseName.Trim(),
+            orderIndex = ms.SequenceOrder,
+            targetCompletionDate = ms.TargetDate.ToString("yyyy-MM-dd"),
+            percentComplete = 0,
+            status = ms.Status,
+            tasks = msTasks.Select(t => ContractorOperationsEndpoints.MapProjectTaskPublic(t, users)).ToArray()
+        });
+    }
+
+    private static async Task<IResult> UpdateTask(
+        string projectId,
+        string taskId,
+        HttpContext http,
+        BuildZyncDbContext db,
+        CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null || actor is null || string.IsNullOrWhiteSpace(orgId)) return error ?? Results.Forbid();
+        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
+
+        var task = await db.Set<ProjectTask>().FirstOrDefaultAsync(t => t.Id == taskId && t.ProjectId == projectId, ct);
+        if (task is null) return Results.NotFound();
+
+        if (!IsTaskPendingForEdit(task))
+        {
+            return Results.Conflict(new
+            {
+                errorCode = "TASK_EDIT_LOCKED",
+                error = "Tasks can only be edited while Pending before work starts."
+            });
+        }
+
+        var input = await http.Request.ReadFromJsonAsync<UpdateWbsTaskInput>(ct);
+        if (input is null || string.IsNullOrWhiteSpace(input.Title))
+        {
+            return Results.BadRequest(new { error = "Task title is required." });
+        }
+
+        task.Title = input.Title.Trim();
+        if (input.Description is not null)
+        {
+            task.Description = string.IsNullOrWhiteSpace(input.Description) ? task.Title : input.Description.Trim();
+        }
+        if (input.AssignedSupervisorId is not null)
+        {
+            task.AssignedToUserId = string.IsNullOrWhiteSpace(input.AssignedSupervisorId)
+                ? null
+                : await ResolveAssigneeIdAsync(db, orgId, input.AssignedSupervisorId, ct) ?? task.AssignedToUserId;
+        }
+        if (!string.IsNullOrWhiteSpace(input.DueDate) && DateOnly.TryParse(input.DueDate, out var dd))
+        {
+            task.PlannedEndDate = dd;
+        }
+        task.UpdatedAt = DateTimeOffset.UtcNow;
+        task.RowVersion += 1;
+        await db.SaveChangesAsync(ct);
+
+        var users = new Dictionary<string, string>();
+        if (task.AssignedToUserId is not null)
+        {
+            var nm = await db.Users.Where(u => u.Id == task.AssignedToUserId).Select(u => u.FullName).FirstOrDefaultAsync(ct);
+            if (nm is not null) users[task.AssignedToUserId] = nm;
+        }
+        return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(task, users));
     }
 
     private static async Task<IResult> PublishTaskToOwner(string projectId, string taskId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
@@ -721,13 +879,16 @@ public static class ContractorActiveExecutionEndpoints
             NeedByDate = DateOnly.TryParse(input.NeedByDate, out var nbd) ? nbd : DateOnly.FromDateTime(DateTime.UtcNow.AddDays(7)),
             Status = "PendingPM",
             RequiresOwnerSelection = input.RequiresOwnerSelection,
+            SelectionStatus = input.RequiresOwnerSelection ? "PendingCuration" : "NotRequired",
             CreatedAt = DateTimeOffset.UtcNow
         };
         db.Set<MaterialRequest>().Add(reqRow);
         await db.SaveChangesAsync(ct);
 
         var users = await db.Users.AsNoTracking().Where(u => u.Id == actor.UserId).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
-        return Results.Created($"/v1/contractor/projects/{projectId}/procurement/requests/{reqRow.Id}", ContractorOperationsEndpoints.MapMaterialRequestDto(reqRow, users));
+        var taskDict = await db.Set<ProjectTask>().AsNoTracking().Where(t => t.Id == reqRow.TaskId).ToDictionaryAsync(t => t.Id, ct);
+        var milestoneDict = await db.Set<Milestone>().AsNoTracking().Where(m => m.ProjectId == projectId).ToDictionaryAsync(m => m.Id, m => m.Title, ct);
+        return Results.Created($"/v1/contractor/projects/{projectId}/procurement/requests/{reqRow.Id}", ContractorOperationsEndpoints.MapMaterialRequestDto(reqRow, users, taskDict, milestoneDict));
     }
 
     private static async Task<IResult> IssuePurchaseOrder(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
@@ -761,19 +922,58 @@ public static class ContractorActiveExecutionEndpoints
         }
 
         MaterialRequest? reqRow = null;
+        string? resolvedMilestoneId = !string.IsNullOrWhiteSpace(input.MilestoneId)
+            && await db.Set<Milestone>().AsNoTracking().AnyAsync(m => m.Id == input.MilestoneId && m.ProjectId == projectId, ct)
+            ? input.MilestoneId
+            : null;
+        string? linkedVariationId = null;
+
         if (!string.IsNullOrWhiteSpace(input.MaterialRequestId))
         {
             reqRow = await db.Set<MaterialRequest>().FirstOrDefaultAsync(r => r.Id == input.MaterialRequestId && r.ProjectId == projectId, ct);
+            if (reqRow is not null)
+            {
+                if (reqRow.RequiresOwnerSelection
+                    && reqRow.SelectionStatus is not ("OwnerSelected" or "OwnerConfirmed"))
+                {
+                    return Results.Conflict(new
+                    {
+                        error = "Owner brand/specification choice must be selected and confirmed on the Mobile App before issuing a Purchase Order for this requisition."
+                    });
+                }
+                if (resolvedMilestoneId is null)
+                {
+                    resolvedMilestoneId = await db.Set<ProjectTask>().AsNoTracking()
+                        .Where(t => t.Id == reqRow.TaskId)
+                        .Select(t => t.MilestoneId)
+                        .FirstOrDefaultAsync(ct);
+                }
+                if (!string.IsNullOrWhiteSpace(reqRow.LinkedDecisionId))
+                {
+                    var marker = $"[FinishDecision:{reqRow.LinkedDecisionId}]";
+                    linkedVariationId = await db.Set<VariationRequest>().AsNoTracking()
+                        .Where(v => v.ProjectId == projectId && v.Description.Contains(marker))
+                        .Select(v => v.Id)
+                        .FirstOrDefaultAsync(ct);
+                }
+            }
         }
         if (reqRow is null)
         {
-            var taskId = await db.Set<ProjectTask>().Where(t => t.ProjectId == projectId).Select(t => t.Id).FirstOrDefaultAsync(ct);
+            var firstTask = await db.Set<ProjectTask>().AsNoTracking().FirstOrDefaultAsync(t => t.ProjectId == projectId, ct);
+            var taskId = firstTask?.Id;
+            resolvedMilestoneId ??= firstTask?.MilestoneId;
             if (string.IsNullOrWhiteSpace(taskId))
             {
                 var wp = await EnsureWorkPackageAsync(projectId, db, ct);
-                var ms = new Milestone { Id = "ms_" + Guid.NewGuid().ToString("N")[..14], ProjectId = projectId, WorkPackageId = wp.Id, Title = "Site Procurement", SequenceOrder = 1, WeightPercentage = 100m, TargetDate = DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(3)), Status = "InProgress", CreatedAt = DateTimeOffset.UtcNow };
+                var ms = await db.Set<Milestone>().AsNoTracking().FirstOrDefaultAsync(m => m.ProjectId == projectId, ct);
+                if (ms is null)
+                {
+                    ms = new Milestone { Id = "ms_" + Guid.NewGuid().ToString("N")[..14], ProjectId = projectId, WorkPackageId = wp.Id, Title = "Site Procurement", SequenceOrder = 1, WeightPercentage = 100m, TargetDate = DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(3)), Status = "InProgress", CreatedAt = DateTimeOffset.UtcNow };
+                    db.Set<Milestone>().Add(ms);
+                }
+                resolvedMilestoneId ??= ms.Id;
                 var t = new ProjectTask { Id = "tsk_" + Guid.NewGuid().ToString("N")[..14], ProjectId = projectId, MilestoneId = ms.Id, WorkPackageId = wp.Id, TaskCode = "TSK-PO", Title = "Procurement Task", Status = "InProgress", PlannedStartDate = DateOnly.FromDateTime(DateTime.UtcNow), PlannedEndDate = DateOnly.FromDateTime(DateTime.UtcNow.AddDays(30)), CreatedAt = DateTimeOffset.UtcNow, UpdatedAt = DateTimeOffset.UtcNow };
-                db.Set<Milestone>().Add(ms);
                 db.Set<ProjectTask>().Add(t);
                 taskId = t.Id;
             }
@@ -813,12 +1013,15 @@ public static class ContractorActiveExecutionEndpoints
             VendorId = vendor.Id,
             PoNumber = poNumber,
             MaterialRequestId = reqRow.Id,
+            MilestoneId = resolvedMilestoneId,
+            LinkedVariationId = linkedVariationId,
             Items = JsonSerializer.Serialize(new[]
             {
                 new { materialName = input.MaterialName.Trim(), specification = input.Specification?.Trim(), unit = input.Unit?.Trim() ?? "Units", orderedQty = input.OrderedQty }
             }, Json),
             TotalAmountMinorUnits = totalMinor,
             Status = "IssuedExternal",
+            PaymentStatus = "PendingDisbursement",
             ExpectedDeliveryDate = DateOnly.TryParse(input.ExpectedDeliveryDate, out var edd) ? edd : DateOnly.FromDateTime(DateTime.UtcNow.AddDays(5)),
             IssuedByUserId = actor.UserId,
             IssuedAt = now,
@@ -828,8 +1031,9 @@ public static class ContractorActiveExecutionEndpoints
         await db.SaveChangesAsync(ct);
 
         var users = await db.Users.AsNoTracking().Where(u => u.Id == actor.UserId).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+        var msDict = await db.Set<Milestone>().AsNoTracking().Where(m => m.ProjectId == projectId).ToDictionaryAsync(m => m.Id, m => m.Title, ct);
         return Results.Created($"/v1/contractor/projects/{projectId}/procurement/purchase-orders/{po.Id}",
-            ContractorOperationsEndpoints.MapPurchaseOrderDto(po, new Dictionary<string, string> { [vendor.Id] = vendor.VendorName }, users, [], false));
+            ContractorOperationsEndpoints.MapPurchaseOrderDto(po, new Dictionary<string, string> { [vendor.Id] = vendor.VendorName }, users, [], false, msDict));
     }
 
     private static async Task<IResult> AttestGateReceipt(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
@@ -852,6 +1056,36 @@ public static class ContractorActiveExecutionEndpoints
         var po = await db.Set<ExternalPurchaseOrder>().FirstOrDefaultAsync(p => p.Id == input.PoId && p.ProjectId == projectId, ct);
         if (po is null) return Results.NotFound();
 
+        decimal ordered = 1m;
+        string poMatName = "Construction Material";
+        try
+        {
+            using var pdoc = JsonDocument.Parse(po.Items);
+            if (pdoc.RootElement.ValueKind == JsonValueKind.Array && pdoc.RootElement.GetArrayLength() > 0)
+            {
+                var firstItem = pdoc.RootElement[0];
+                if (firstItem.TryGetProperty("orderedQty", out var oq) && oq.TryGetDecimal(out var oqd)) ordered = oqd;
+                if (firstItem.TryGetProperty("materialName", out var mn) && !string.IsNullOrWhiteSpace(mn.GetString()))
+                    poMatName = mn.GetString()!;
+            }
+        }
+        catch (JsonException) { }
+
+        var existingReceipts = await db.Set<MaterialReceipt>().AsNoTracking()
+            .Where(r => r.PoId == po.Id && r.ProjectId == projectId)
+            .ToListAsync(ct);
+        decimal previousAccepted = 0m;
+        foreach (var prev in existingReceipts)
+        {
+            try
+            {
+                using var rdoc = JsonDocument.Parse(prev.ItemsReceived);
+                if (rdoc.RootElement.TryGetProperty("acceptedQty", out var aq) && aq.TryGetDecimal(out var aqd))
+                    previousAccepted += aqd;
+            }
+            catch (JsonException) { }
+        }
+
         var isDisputed = input.DamagedQty > 0 || input.RejectedQty > 0;
         var now = DateTimeOffset.UtcNow;
         var grnCount = await db.Set<MaterialReceipt>().CountAsync(r => r.ProjectId == projectId, ct);
@@ -870,7 +1104,7 @@ public static class ContractorActiveExecutionEndpoints
                 acceptedQty = input.AcceptedQty,
                 damagedQty = input.DamagedQty,
                 rejectedQty = input.RejectedQty,
-                materialName = "Delivered Material"
+                materialName = poMatName
             }, Json),
             ConditionStatus = isDisputed ? "Discrepancy" : "Good",
             DeliverySlipPhotoUrl = input.PhotoUrls?.FirstOrDefault() ?? "/assets/images/receipt-proof.png",
@@ -879,16 +1113,8 @@ public static class ContractorActiveExecutionEndpoints
         };
         db.Set<MaterialReceipt>().Add(grn);
 
-        decimal ordered = 1m;
-        try
-        {
-            using var pdoc = JsonDocument.Parse(po.Items);
-            if (pdoc.RootElement.ValueKind == JsonValueKind.Array && pdoc.RootElement.GetArrayLength() > 0 && pdoc.RootElement[0].TryGetProperty("orderedQty", out var oq) && oq.TryGetDecimal(out var oqd))
-                ordered = oqd;
-        }
-        catch (JsonException) { }
-
-        po.Status = input.AcceptedQty >= ordered ? "Delivered" : "PartiallyDelivered";
+        var cumulativeAccepted = previousAccepted + input.AcceptedQty;
+        po.Status = cumulativeAccepted >= ordered ? "Delivered" : "PartiallyDelivered";
         if (po.Status == "Delivered")
         {
             var reqRow = await db.Set<MaterialRequest>().FirstOrDefaultAsync(r => r.Id == po.MaterialRequestId, ct);
@@ -899,6 +1125,351 @@ public static class ContractorActiveExecutionEndpoints
         var users = await db.Users.AsNoTracking().Where(u => u.Id == actor.UserId).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
         return Results.Created($"/v1/contractor/projects/{projectId}/procurement/receipts/{grn.Id}",
             ContractorOperationsEndpoints.MapMaterialReceiptDto(grn, new Dictionary<string, ExternalPurchaseOrder> { [po.Id] = po }, users));
+    }
+
+    private static async Task<IResult> ReviewMaterialRequest(string projectId, string requestId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null || actor is null) return error!;
+        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
+
+        var input = await http.Request.ReadFromJsonAsync<ReviewProcurementRequestInput>(ct);
+        if (input is null || string.IsNullOrWhiteSpace(input.Decision))
+            return Results.BadRequest(new { error = "decision is required (ApproveForQuote or Reject)." });
+
+        var reqRow = await db.Set<MaterialRequest>().FirstOrDefaultAsync(r => r.Id == requestId && r.ProjectId == projectId, ct);
+        if (reqRow is null) return Results.NotFound();
+
+        if (string.Equals(input.Decision, "Reject", StringComparison.OrdinalIgnoreCase))
+        {
+            var reason = (input.RejectionReason ?? input.Notes ?? string.Empty).Trim();
+            if (string.IsNullOrWhiteSpace(reason))
+                return Results.BadRequest(new { error = "Rejection reason is mandatory when rejecting a material requisition." });
+            reqRow.Status = "Rejected";
+            reqRow.PmDecisionNotes = reason;
+            reqRow.ReviewedByPmUserId = actor.UserId;
+        }
+        else if (string.Equals(input.Decision, "Approve", StringComparison.OrdinalIgnoreCase)
+                 || string.Equals(input.Decision, "ApproveForQuote", StringComparison.OrdinalIgnoreCase))
+        {
+            reqRow.Status = "ApprovedForQuote";
+            if (!string.IsNullOrWhiteSpace(input.Notes)) reqRow.PmDecisionNotes = input.Notes.Trim();
+            reqRow.ReviewedByPmUserId = actor.UserId;
+        }
+        else
+        {
+            return Results.BadRequest(new { error = "Unsupported decision. Use ApproveForQuote or Reject." });
+        }
+
+        await db.SaveChangesAsync(ct);
+        var users = await db.Users.AsNoTracking().Where(u => u.Id == reqRow.RequestedByUserId).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+        var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => t.Id == reqRow.TaskId).ToDictionaryAsync(t => t.Id, ct);
+        var milestones = await db.Set<Milestone>().AsNoTracking().Where(m => m.ProjectId == projectId).ToDictionaryAsync(m => m.Id, m => m.Title, ct);
+        return Results.Ok(ContractorOperationsEndpoints.MapMaterialRequestDto(reqRow, users, tasks, milestones));
+    }
+
+    private static async Task<IResult> CreateOwnerBrandDecision(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null || actor is null) return error!;
+        var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct);
+        if (project is null) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
+
+        var input = await http.Request.ReadFromJsonAsync<CreateOwnerBrandDecisionInput>(ct);
+        if (input is null || string.IsNullOrWhiteSpace(input.Title) || input.Options is null || input.Options.Length < 2)
+        {
+            return Results.BadRequest(new { error = "Title and at least 2 brand/finish options are required to create an Owner Decision." });
+        }
+        if (input.Options.Any(o => string.IsNullOrWhiteSpace(o.OptionName) || string.IsNullOrWhiteSpace(o.Brand)))
+        {
+            return Results.BadRequest(new { error = "Each option must include both brand and option name." });
+        }
+
+        MaterialRequest? linkedReq = null;
+        string? milestoneId = !string.IsNullOrWhiteSpace(input.MilestoneId)
+            && await db.Set<Milestone>().AsNoTracking().AnyAsync(m => m.Id == input.MilestoneId && m.ProjectId == projectId, ct)
+            ? input.MilestoneId
+            : null;
+        if (!string.IsNullOrWhiteSpace(input.MaterialRequestId))
+        {
+            linkedReq = await db.Set<MaterialRequest>().FirstOrDefaultAsync(r => r.Id == input.MaterialRequestId && r.ProjectId == projectId, ct);
+            if (linkedReq is not null && milestoneId is null)
+            {
+                milestoneId = await db.Set<ProjectTask>().AsNoTracking()
+                    .Where(t => t.Id == linkedReq.TaskId)
+                    .Select(t => t.MilestoneId)
+                    .FirstOrDefaultAsync(ct);
+            }
+        }
+
+        var seq = await db.Set<OwnerDecisionItem>().CountAsync(d => d.ProjectId == projectId, ct) + 1;
+        var shortProj = projectId.Length >= 4 ? projectId[^4..].ToUpperInvariant() : "PRJ";
+        var code = $"DEC-{shortProj}-{seq:000}";
+        while (await db.Set<OwnerDecisionItem>().AnyAsync(d => d.ProjectId == projectId && d.DecisionCode == code, ct))
+        {
+            seq++;
+            code = $"DEC-{shortProj}-{seq:000}";
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var dueDate = DateOnly.TryParse(input.DueDate, out var parsedDue)
+            ? parsedDue
+            : (linkedReq?.NeedByDate ?? DateOnly.FromDateTime(now.UtcDateTime.AddDays(5)));
+
+        var decision = new OwnerDecisionItem
+        {
+            Id = "dec_" + Guid.NewGuid().ToString("N")[..14],
+            ProjectId = projectId,
+            MilestoneId = milestoneId,
+            DecisionCode = code,
+            Title = input.Title.Trim(),
+            Description = string.IsNullOrWhiteSpace(input.Description)
+                ? $"Select preferred brand & specification for {input.Title.Trim()}. Options with additional cost will be tracked transparently as a milestone variation."
+                : input.Description.Trim(),
+            Category = string.IsNullOrWhiteSpace(input.Category) ? "MaterialSpec" : input.Category.Trim(),
+            DueDate = dueDate,
+            Status = "Pending",
+            CreatedAt = now,
+            RowVersion = 1L
+        };
+        db.Set<OwnerDecisionItem>().Add(decision);
+
+        var createdOpts = input.Options.Select(o => new DecisionOption
+        {
+            Id = "opt_" + Guid.NewGuid().ToString("N")[..14],
+            DecisionItemId = decision.Id,
+            OptionName = o.OptionName.Trim(),
+            Brand = o.Brand.Trim(),
+            SupplierName = string.IsNullOrWhiteSpace(o.SupplierName) ? null : o.SupplierName.Trim(),
+            UnitCostImpactMinorUnits = o.UnitCostImpactLkr * 100L,
+            ImageUrl = string.IsNullOrWhiteSpace(o.ImageUrl) ? "/assets/images/material-sample.jpg" : o.ImageUrl.Trim(),
+            Description = string.IsNullOrWhiteSpace(o.Description) ? null : o.Description.Trim(),
+            IsRecommended = o.IsRecommended,
+            CreatedAt = now
+        }).ToList();
+        db.Set<DecisionOption>().AddRange(createdOpts);
+
+        if (linkedReq is not null)
+        {
+            linkedReq.RequiresOwnerSelection = true;
+            linkedReq.SelectionCategory = decision.Category;
+            linkedReq.LinkedDecisionId = decision.Id;
+            linkedReq.SelectionStatus = "PublishedToOwner";
+            linkedReq.ReviewedByPmUserId = actor.UserId;
+        }
+
+        if (!string.IsNullOrWhiteSpace(project.OwnerUserId))
+        {
+            db.Set<Notification>().Add(new Notification
+            {
+                Id = "ntf_" + Guid.NewGuid().ToString("N")[..14],
+                RecipientUserId = project.OwnerUserId,
+                ProjectId = projectId,
+                Category = "Decisions",
+                Title = $"Brand Selection Needed: {decision.Title}",
+                Body = $"Contractor PM submitted {createdOpts.Count} brand/specification options for your selection.",
+                SourceEntityId = decision.Id,
+                DeepLinkRoute = $"/projects/{projectId}/decisions/{decision.Id}",
+                CreatedAt = now
+            });
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        var msTitle = milestoneId is not null
+            ? await db.Set<Milestone>().AsNoTracking().Where(m => m.Id == milestoneId).Select(m => m.Title).FirstOrDefaultAsync(ct)
+            : null;
+        return Results.Created($"/v1/contractor/projects/{projectId}/decisions/{decision.Id}", new
+        {
+            id = decision.Id,
+            projectId = decision.ProjectId,
+            decisionCode = decision.DecisionCode,
+            title = decision.Title,
+            description = decision.Description,
+            category = decision.Category,
+            milestoneId = decision.MilestoneId,
+            milestoneTitle = msTitle,
+            dueDate = decision.DueDate.ToString("yyyy-MM-dd"),
+            status = decision.Status,
+            selectedOptionId = decision.SelectedOptionId,
+            selectedOptionName = (string?)null,
+            ownerChoiceNote = decision.OwnerChoiceNote,
+            costImpactLkr = 0m,
+            createdAt = decision.CreatedAt.ToString("O"),
+            options = createdOpts.Select(o => new
+            {
+                id = o.Id,
+                optionName = o.OptionName,
+                brand = o.Brand,
+                supplierName = o.SupplierName,
+                unitCostImpactLkr = o.UnitCostImpactMinorUnits / 100m,
+                imageUrl = o.ImageUrl,
+                description = o.Description,
+                isRecommended = o.IsRecommended,
+                isSelected = false
+            }).ToArray()
+        });
+    }
+
+    private static async Task<IResult> CreateMaterialAdvanceClaim(string projectId, string requestId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null || actor is null) return error!;
+        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
+
+        var reqRow = await db.Set<MaterialRequest>().FirstOrDefaultAsync(r => r.Id == requestId && r.ProjectId == projectId, ct);
+        if (reqRow is null) return Results.NotFound();
+        if (!string.IsNullOrWhiteSpace(reqRow.LinkedClaimId))
+            return Results.Conflict(new { error = "A Material Advance claim is already linked to this requisition." });
+
+        var input = await http.Request.ReadFromJsonAsync<CreateMaterialAdvanceInput>(ct);
+        if (input is null || input.AmountLkr <= 0)
+            return Results.BadRequest(new { error = "Positive Material Advance amountLkr is required." });
+
+        var task = await db.Set<ProjectTask>().AsNoTracking().FirstOrDefaultAsync(t => t.Id == reqRow.TaskId, ct);
+        var milestoneId = task?.MilestoneId;
+        var milestoneTitle = milestoneId is not null
+            ? await db.Set<Milestone>().AsNoTracking().Where(m => m.Id == milestoneId).Select(m => m.Title).FirstOrDefaultAsync(ct) ?? "Project Work Stage"
+            : "Project Work Stage";
+
+        var agreed = await db.Set<Agreement>().AsNoTracking()
+            .Where(a => a.ProjectId == projectId && a.Status != "Cancelled" && a.Status != "Superseded")
+            .OrderByDescending(a => a.AgreementVersion)
+            .FirstOrDefaultAsync(ct);
+        var retentionPct = agreed?.RetentionPct ?? RetentionPolicyCalculator.DefaultRetentionPct;
+
+        var seq = await db.Set<MilestoneClaim>().CountAsync(c => c.ProjectId == projectId, ct) + 1;
+        var claimSuffix = (projectId.Length >= 4 ? projectId[^4..] : projectId).ToUpperInvariant();
+        string claimNumber;
+        do
+        {
+            claimNumber = $"CLM-{claimSuffix}-{seq:000}";
+            seq++;
+        }
+        while (await db.Set<MilestoneClaim>().AnyAsync(c => c.ProjectId == projectId && c.ClaimNumber == claimNumber, ct));
+
+        var now = DateTimeOffset.UtcNow;
+        var grossMinor = input.AmountLkr * 100L;
+        var breakdown = RetentionPolicyCalculator.ComputeClaimBreakdown("MaterialAdvance", grossMinor, retentionPct);
+        var claim = new MilestoneClaim
+        {
+            Id = "clm_" + Guid.NewGuid().ToString("N")[..14],
+            ProjectId = projectId,
+            MilestoneId = milestoneId,
+            ClaimNumber = claimNumber,
+            ClaimType = "MaterialAdvance",
+            SourceReferenceId = reqRow.Id,
+            BaseAmountMinorUnits = grossMinor,
+            VariationAmountMinorUnits = 0L,
+            UnforeseenAmountMinorUnits = 0L,
+            TotalClaimedMinorUnits = grossMinor,
+            Status = "Submitted",
+            SubmittedAt = now,
+            CreatedAt = now
+        };
+        db.Set<MilestoneClaim>().Add(claim);
+
+        reqRow.LinkedClaimId = claim.Id;
+        reqRow.Status = reqRow.Status == "PendingPM" ? "ApprovedForQuote" : reqRow.Status;
+        if (!string.IsNullOrWhiteSpace(input.Notes)) reqRow.PmDecisionNotes = input.Notes.Trim();
+        reqRow.ReviewedByPmUserId = actor.UserId;
+
+        await db.SaveChangesAsync(ct);
+        return Results.Created($"/v1/contractor/projects/{projectId}/claims/{claim.Id}", new
+        {
+            id = claim.Id,
+            projectId = claim.ProjectId,
+            milestoneId = claim.MilestoneId ?? "ms-general",
+            milestoneTitle,
+            claimNumber = claim.ClaimNumber,
+            claimCategory = claim.ClaimType,
+            sourceReferenceId = claim.SourceReferenceId,
+            title = string.IsNullOrWhiteSpace(input.Title) ? $"Material Advance: {reqRow.MaterialName}" : input.Title.Trim(),
+            supportingEvidenceTitle = $"{claim.ClaimNumber} Requisition {reqRow.MaterialName} ({reqRow.RequestedQty} {reqRow.Unit})",
+            evidenceFiles = Array.Empty<string>(),
+            claimAmountLkr = grossMinor / 100m,
+            plannedBaseCostLkr = grossMinor / 100m,
+            variationExtraCostLkr = 0m,
+            unforeseenExtraCostLkr = 0m,
+            baseAmountLkr = grossMinor / 100m,
+            variationAmountLkr = 0m,
+            totalAmountLkr = grossMinor / 100m,
+            retentionPct = breakdown.RetentionPct,
+            retentionHoldbackLkr = breakdown.RetentionHoldbackMinorUnits / 100m,
+            netPayableLkr = breakdown.NetPayableMinorUnits / 100m,
+            status = claim.Status,
+            submittedAt = claim.SubmittedAt?.ToString("O"),
+            verifiedAmountLkr = 0m,
+            outstandingBalanceLkr = breakdown.NetPayableMinorUnits / 100m,
+            remittances = Array.Empty<object>()
+        });
+    }
+
+    private static async Task<IResult> DisbursePurchaseOrder(string projectId, string poId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null || actor is null || string.IsNullOrWhiteSpace(orgId)) return error ?? Results.Forbid();
+        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
+
+        var po = await db.Set<ExternalPurchaseOrder>().FirstOrDefaultAsync(p => p.Id == poId && p.ProjectId == projectId, ct);
+        if (po is null) return Results.NotFound();
+        if (string.Equals(po.PaymentStatus, "PaidDisbursed", StringComparison.OrdinalIgnoreCase))
+            return Results.Conflict(new { error = "This Purchase Order has already been disbursed to vendor and posted to stage expenses." });
+
+        var hasReceipts = await db.Set<MaterialReceipt>().AsNoTracking().AnyAsync(r => r.PoId == po.Id && r.ProjectId == projectId, ct);
+        if (!hasReceipts)
+            return Results.Conflict(new { error = "Site Supervisor must verify and attest at least one Gate Delivery Receipt before vendor disbursement." });
+
+        var input = await http.Request.ReadFromJsonAsync<DisbursePoInput>(ct);
+        var vendor = await db.Set<ExternalVendor>().AsNoTracking().FirstOrDefaultAsync(v => v.Id == po.VendorId, ct);
+        var milestoneId = po.MilestoneId;
+        if (milestoneId is null && !string.IsNullOrWhiteSpace(po.MaterialRequestId))
+        {
+            var reqTaskId = await db.Set<MaterialRequest>().AsNoTracking().Where(r => r.Id == po.MaterialRequestId).Select(r => r.TaskId).FirstOrDefaultAsync(ct);
+            if (!string.IsNullOrWhiteSpace(reqTaskId))
+                milestoneId = await db.Set<ProjectTask>().AsNoTracking().Where(t => t.Id == reqTaskId).Select(t => t.MilestoneId).FirstOrDefaultAsync(ct);
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var payDate = DateOnly.TryParse(input?.PaymentDate, out var pd) ? pd : DateOnly.FromDateTime(now.UtcDateTime);
+        var exp = new ContractorExpense
+        {
+            Id = "exp_" + Guid.NewGuid().ToString("N")[..14],
+            ProjectId = projectId,
+            MilestoneId = milestoneId,
+            OrgId = orgId,
+            ExpenseDate = payDate,
+            Category = "Materials",
+            Description = $"PO {po.PoNumber} Vendor Settlement" + (string.IsNullOrWhiteSpace(input?.Notes) ? "" : $" · {input!.Notes!.Trim()}"),
+            AmountMinorUnits = po.TotalAmountMinorUnits,
+            PaymentMode = string.IsNullOrWhiteSpace(input?.PaymentMode) ? "BankTransfer" : input!.PaymentMode!.Trim(),
+            PaidTo = vendor?.VendorName ?? "Approved Vendor",
+            ReceiptUrl = string.IsNullOrWhiteSpace(input?.PaymentRef) ? po.PoNumber : input!.PaymentRef!.Trim(),
+            LoggedByUserId = actor.UserId,
+            CreatedAt = now
+        };
+        db.Set<ContractorExpense>().Add(exp);
+
+        po.MilestoneId ??= milestoneId;
+        po.PaymentStatus = "PaidDisbursed";
+        po.ExpenseId = exp.Id;
+        po.PaidAt = now;
+        if (string.Equals(po.Status, "Delivered", StringComparison.OrdinalIgnoreCase))
+            po.Status = "Closed";
+        po.RowVersion += 1;
+
+        await db.SaveChangesAsync(ct);
+        return Results.Ok(new
+        {
+            poId = po.Id,
+            status = po.Status,
+            paymentStatus = po.PaymentStatus,
+            expense = ContractorOperationsEndpoints.MapExpenseDto(exp, exp.MilestoneId)
+        });
     }
 
     private static async Task<IResult> ResolveGrnDiscrepancy(string projectId, string receiptId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)

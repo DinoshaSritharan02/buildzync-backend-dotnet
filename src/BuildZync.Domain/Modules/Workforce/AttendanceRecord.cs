@@ -29,4 +29,16 @@ public class AttendanceRecord
     public DateTimeOffset? UpdatedAt { get; set; }
 
     public string? CorrectionReason { get; set; }
+
+    public string? MilestoneId { get; set; }
+
+    public string? TaskId { get; set; }
+
+    public decimal OvertimeHours { get; set; } = 0.00m;
+
+    public string? PayrollExpenseId { get; set; }
+
+    public string? SettledByUserId { get; set; }
+
+    public DateTimeOffset? PayrollSettledAt { get; set; }
 }

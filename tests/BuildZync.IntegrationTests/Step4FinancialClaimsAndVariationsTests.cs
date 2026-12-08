@@ -11,6 +11,7 @@ using BuildZync.Domain.Modules.Procurement;
 using BuildZync.Domain.Modules.Projects;
 using BuildZync.Domain.Modules.Shared;
 using BuildZync.Domain.Modules.Tender;
+using BuildZync.Domain.Modules.Workforce;
 using BuildZync.Infrastructure.Identity;
 using BuildZync.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Hosting;
@@ -175,6 +176,192 @@ public sealed class Step4FinancialClaimsAndVariationsTests
         // Base 5,000,000 + VO 200,000 + Finish upgrade 150,000 = 5,350,000 LKR (535,000,000 minor units)
         Assert.Equal(535_000_000L, finalProj.ApprovedContractMinorUnits);
         Assert.Equal(new DateOnly(2027, 6, 6), finalProj.ExpectedCompletionDate);
+    }
+
+    [Fact]
+    public async Task OptionB_attendance_stage_lock_overtime_and_crew_payroll_settlement_work_end_to_end()
+    {
+        var dbName = "step4_payroll_" + Guid.NewGuid().ToString("N");
+        await using var factory = CreateFactory(dbName);
+        await SeedFinancialScenarioAsync(factory.Services);
+
+        using (var seedScope = factory.Services.CreateScope())
+        {
+            var db = seedScope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+            db.Users.Add(new User
+            {
+                Id = "usr_s4_sup",
+                FullName = "Sup Four",
+                Email = "sup4@test.lk",
+                Phone = "+94772000003",
+                PasswordHash = "x",
+                AccountCategory = AccountCategories.SiteSupervisor,
+                AccountState = AccountStates.Active,
+                OrganisationId = "org_s4",
+                RegisteredAt = Now,
+                TokenVersion = 1
+            });
+            db.Set<StaffAssignment>().Add(new StaffAssignment
+            {
+                Id = "sa_s4_sup",
+                OrgId = "org_s4",
+                ProjectId = "prj_s4",
+                UserId = "usr_s4_sup",
+                AssignedRole = "SiteSupervisor",
+                AssignedByUserId = "usr_s4_pm",
+                IsActive = true,
+                AssignedAt = Now
+            });
+            db.Set<WorkPackage>().Add(new WorkPackage
+            {
+                Id = "wp_s4",
+                ProjectId = "prj_s4",
+                Code = "WP-S4",
+                Title = "Main Works",
+                DisplayOrder = 1,
+                CreatedAt = Now
+            });
+            db.Set<Milestone>().AddRange(
+                new Milestone
+                {
+                    Id = "ms_s4_1",
+                    ProjectId = "prj_s4",
+                    WorkPackageId = "wp_s4",
+                    Title = "Foundation",
+                    SequenceOrder = 1,
+                    WeightPercentage = 40,
+                    TargetDate = new DateOnly(2027, 2, 1),
+                    Status = "Completed",
+                    PlannedAmountMinorUnits = 200_000_000L,
+                    TotalClaimableAmountMinorUnits = 200_000_000L,
+                    CreatedAt = Now
+                },
+                new Milestone
+                {
+                    Id = "ms_s4_2",
+                    ProjectId = "prj_s4",
+                    WorkPackageId = "wp_s4",
+                    Title = "Ground Floor Slabs",
+                    SequenceOrder = 2,
+                    WeightPercentage = 60,
+                    TargetDate = new DateOnly(2027, 4, 1),
+                    Status = "InProgress",
+                    PlannedAmountMinorUnits = 300_000_000L,
+                    TotalClaimableAmountMinorUnits = 300_000_000L,
+                    CreatedAt = Now
+                });
+            db.Set<ProjectTask>().Add(new ProjectTask
+            {
+                Id = "tsk_s4_2",
+                ProjectId = "prj_s4",
+                MilestoneId = "ms_s4_2",
+                WorkPackageId = "wp_s4",
+                TaskCode = "WBS-201",
+                Title = "Slab Formwork & Rebar",
+                Status = "InProgress",
+                CompletionPct = 35,
+                AssignedToUserId = "usr_s4_sup",
+                CreatedAt = Now,
+                UpdatedAt = Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var pmToken = await IssueSessionAsync(factory.Services, "usr_s4_pm", AccountCategories.ContractorPm);
+        var supToken = await IssueSessionAsync(factory.Services, "usr_s4_sup", AccountCategories.SiteSupervisor);
+        using var client = factory.CreateClient();
+
+        // 1. PM registers a worker with 4,000 LKR daily rate -> hourly = 500, OT 1.5x = 750/hr
+        var workerResp = await SendJsonAsync(client, HttpMethod.Post, "/v1/supervisor/projects/prj_s4/workers", pmToken, new
+        {
+            fullName = "Nimal Perera",
+            trade = "Mason",
+            dailyRateLkr = 4000L
+        });
+        Assert.Equal(HttpStatusCode.Created, workerResp.StatusCode);
+        var workerId = (await workerResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+
+        // 2. Supervisor marks Present + 2h OT against taskId tsk_s4_2 (auto-resolves ms_s4_2)
+        const string workDate = "2026-12-01";
+        var attResp = await SendJsonAsync(client, HttpMethod.Post, "/v1/supervisor/projects/prj_s4/attendance", supToken, new
+        {
+            workerId,
+            date = workDate,
+            status = "Present",
+            taskId = "tsk_s4_2",
+            overtimeHours = 2m
+        });
+        Assert.Equal(HttpStatusCode.Created, attResp.StatusCode);
+        var attJson = await attResp.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("ms_s4_2", attJson.GetProperty("milestoneId").GetString());
+        Assert.Equal(2d, attJson.GetProperty("overtimeHours").GetDouble());
+        var shiftId = attJson.GetProperty("id").GetString()!;
+
+        // 3. Before muster is verified: finance returns shift with isMusterVerified=false, payroll settle blocked 409
+        var finPre = await (await SendAsync(client, HttpMethod.Get, "/v1/contractor/projects/prj_s4/finance", pmToken))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        var preShift = finPre.GetProperty("salaryPoolShifts").EnumerateArray().Single(s => s.GetProperty("id").GetString() == shiftId);
+        Assert.Equal("ms_s4_2", preShift.GetProperty("milestoneId").GetString());
+        Assert.False(preShift.GetProperty("isMusterVerified").GetBoolean());
+        Assert.Equal(5500m, preShift.GetProperty("calculatedWageLkr").GetDecimal()); // 4000 + (500 * 1.5 * 2 = 1500)
+
+        var unverifiedSettle = await SendJsonAsync(client, HttpMethod.Post, "/v1/contractor/projects/prj_s4/payroll/settle", pmToken, new
+        {
+            shiftIds = new[] { shiftId },
+            paymentMode = "Cash"
+        });
+        Assert.Equal(HttpStatusCode.Conflict, unverifiedSettle.StatusCode);
+
+        // 4. Supervisor uploads muster -> PM verifies & locks -> Attendance edit now rejected with 409 Conflict
+        Assert.Equal(HttpStatusCode.OK, (await SendJsonAsync(client, HttpMethod.Post, "/v1/supervisor/projects/prj_s4/attendance/muster-photo", supToken, new
+        {
+            date = workDate,
+            photoUrl = "https://cdn.buildzync.test/muster-optb.jpg"
+        })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendJsonAsync(client, HttpMethod.Post, "/v1/supervisor/projects/prj_s4/attendance/muster-photo/verify", pmToken, new
+        {
+            date = workDate,
+            approve = true,
+            pmNotes = "Headcount verified"
+        })).StatusCode);
+
+        var lockedEdit = await SendJsonAsync(client, HttpMethod.Post, "/v1/supervisor/projects/prj_s4/attendance", supToken, new
+        {
+            workerId,
+            date = workDate,
+            status = "HalfDay",
+            auditNote = "Late edit attempt"
+        });
+        Assert.Equal(HttpStatusCode.Conflict, lockedEdit.StatusCode);
+
+        // 5. Settle payroll succeeds -> creates Labor ContractorExpense under ms_s4_2 and clears shift from pool
+        var settleOk = await SendJsonAsync(client, HttpMethod.Post, "/v1/contractor/projects/prj_s4/payroll/settle", pmToken, new
+        {
+            shiftIds = new[] { shiftId },
+            paymentMode = "BankTransfer"
+        });
+        Assert.Equal(HttpStatusCode.OK, settleOk.StatusCode);
+        var settleJson = await settleOk.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(5500m, settleJson.GetProperty("totalPaidLkr").GetDecimal());
+        var createdExp = settleJson.GetProperty("expensesCreated").EnumerateArray().Single();
+        Assert.Equal("Labor", createdExp.GetProperty("category").GetString());
+        Assert.Equal("ms_s4_2", createdExp.GetProperty("milestoneId").GetString());
+        Assert.Equal(5500m, createdExp.GetProperty("amountLkr").GetDecimal());
+
+        // 6. Double-settle blocked with 409 Conflict; GET finance no longer lists settled shift
+        var doubleSettle = await SendJsonAsync(client, HttpMethod.Post, "/v1/contractor/projects/prj_s4/payroll/settle", pmToken, new
+        {
+            shiftIds = new[] { shiftId },
+            paymentMode = "Cash"
+        });
+        Assert.Equal(HttpStatusCode.Conflict, doubleSettle.StatusCode);
+
+        var finPost = await (await SendAsync(client, HttpMethod.Get, "/v1/contractor/projects/prj_s4/finance", pmToken))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(0, finPost.GetProperty("salaryPoolShifts").GetArrayLength());
+        var laborExp = finPost.GetProperty("expenses").EnumerateArray().Single(e => e.GetProperty("category").GetString() == "Labor");
+        Assert.Equal("ms_s4_2", laborExp.GetProperty("milestoneId").GetString());
+        Assert.Equal(5500m, laborExp.GetProperty("amountLkr").GetDecimal());
     }
 
     private static async Task SeedFinancialScenarioAsync(IServiceProvider services)

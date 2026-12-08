@@ -9,7 +9,12 @@ using Microsoft.EntityFrameworkCore;
 
 namespace BuildZync.Api.Endpoints.Tender;
 
-public sealed record MarkAllAttendanceInput(string Date, string? AuditNote = null);
+public sealed record MarkAllAttendanceInput(
+    string Date,
+    string? AuditNote = null,
+    string? MilestoneId = null,
+    string? TaskId = null,
+    decimal OvertimeHours = 0m);
 public sealed record SubmitMusterPhotoInput(string Date, string PhotoUrl, string? FileName = null, string? Notes = null);
 public sealed record VerifyMusterInput(string Date, bool Approve, string? PmNotes = null);
 public sealed record DailyReportReviewActionInput(string? Notes = null, string? Reason = null);
@@ -58,11 +63,18 @@ public static class SupervisorOperationsEndpoints
         if (!await ContractorOperationsEndpoints.HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
         var isPm = actor.Role == ActorRole.ContractorPm;
-        var workers = await db.Set<WorkforceMember>().AsNoTracking().Where(w => w.OrgId == orgId).OrderBy(w => w.FullName).ToListAsync(ct);
+        var workers = await db.Set<WorkforceMember>().AsNoTracking()
+            .Where(w => w.OrgId == orgId && (w.AssignedProjectId == null || w.AssignedProjectId == projectId))
+            .OrderBy(w => w.FullName)
+            .ToListAsync(ct);
         var attendance = await db.Set<AttendanceRecord>().AsNoTracking().Where(a => a.ProjectId == projectId).OrderByDescending(a => a.Date).ToListAsync(ct);
         var muster = await db.Set<AttendanceMusterVerification>().AsNoTracking().Where(m => m.ProjectId == projectId).OrderByDescending(m => m.Date).ToListAsync(ct);
         var dailyReports = await db.Set<DailySiteReport>().AsNoTracking().Where(d => d.ProjectId == projectId).OrderByDescending(d => d.ReportDate).ToListAsync(ct);
         var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => t.ProjectId == projectId).OrderBy(t => t.TaskCode).ToListAsync(ct);
+        var milestoneTitles = await db.Set<Milestone>().AsNoTracking()
+            .Where(m => m.ProjectId == projectId)
+            .ToDictionaryAsync(m => m.Id, m => m.Title, ct);
+        var taskLabels = tasks.ToDictionary(t => t.Id, t => string.IsNullOrWhiteSpace(t.TaskCode) ? t.Title : $"{t.TaskCode}: {t.Title}");
 
         var userIds = attendance.Select(a => a.SupervisorUserId)
             .Concat(dailyReports.Select(d => d.SiteSupervisorUserId))
@@ -78,7 +90,7 @@ public static class SupervisorOperationsEndpoints
         var mappedAttendance = attendance.Select(a =>
         {
             workerById.TryGetValue(a.WorkforceMemberId, out var w);
-            return MapAttendanceDto(a, w, users);
+            return MapAttendanceDto(a, w, users, milestoneTitles, taskLabels);
         }).ToArray();
         var mappedMuster = muster.Select(m => MapMusterDto(m, users)).ToArray();
         var mappedReports = dailyReports.Select(d => MapDailyReportDto(d, users)).ToArray();
@@ -104,14 +116,18 @@ public static class SupervisorOperationsEndpoints
         var input = await http.Request.ReadFromJsonAsync<RegisterSiteWorkerInput>(ct);
         if (input is null || string.IsNullOrWhiteSpace(input.FullName) || string.IsNullOrWhiteSpace(input.Trade)) return Results.BadRequest();
 
+        var dailyRateLkr = actor.Role == ActorRole.ContractorPm && input.DailyRateLkr is > 0
+            ? input.DailyRateLkr.Value
+            : 4800L;
         var worker = new WorkforceMember
         {
             Id = "wf_" + Guid.NewGuid().ToString("N")[..14],
             OrgId = orgId,
+            AssignedProjectId = projectId,
             FullName = input.FullName.Trim(),
             TradeType = input.Trade.Trim(),
             SkillLevel = "Skilled",
-            DailyWageMinorUnits = (input.DailyRateLkr ?? 4500L) * 100L,
+            DailyWageMinorUnits = dailyRateLkr * 100L,
             Phone = input.Phone?.Trim(),
             Status = "Active",
             CreatedAt = DateTimeOffset.UtcNow
@@ -139,9 +155,18 @@ public static class SupervisorOperationsEndpoints
         var date = DateOnly.TryParse(input.Date, out var d) ? d : DateOnly.FromDateTime(DateTime.UtcNow);
         var isPresent = !string.Equals(input.Status, "Absent", StringComparison.OrdinalIgnoreCase);
         var hoursWorked = input.Status == "Present" ? 8.0m : input.Status == "HalfDay" ? 4.0m : 0.0m;
+        var overtimeHours = NormalizeOvertimeHours(hoursWorked, input.OvertimeHours);
 
         var existing = await db.Set<AttendanceRecord>().FirstOrDefaultAsync(
             a => a.ProjectId == projectId && a.WorkforceMemberId == input.WorkerId && a.Date == date && a.ShiftType == "Day", ct);
+
+        if (await EnsureAttendanceMutableAsync(db, projectId, date, existing, ct) is { } lockErr)
+        {
+            return lockErr;
+        }
+
+        var (resolvedMilestoneId, resolvedTaskId) = await ResolveAttendanceTargetAsync(
+            db, projectId, input.MilestoneId, input.TaskId, ct);
 
         if (existing is not null)
         {
@@ -153,13 +178,17 @@ public static class SupervisorOperationsEndpoints
 
             existing.IsPresent = isPresent;
             existing.HoursWorked = hoursWorked;
+            existing.OvertimeHours = overtimeHours;
+            existing.MilestoneId = resolvedMilestoneId;
+            existing.TaskId = resolvedTaskId;
             existing.SupervisorUserId = actor.UserId;
             existing.CorrectionReason = input.AuditNote?.Trim() ?? existing.CorrectionReason;
             existing.UpdatedAt = DateTimeOffset.UtcNow;
             await db.SaveChangesAsync(ct);
 
             var users = await db.Users.AsNoTracking().Where(u => u.Id == actor.UserId).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
-            return Results.Ok(MapAttendanceDto(existing, worker, users));
+            var (mDict, tDict) = await LoadStageLabelDictionariesAsync(db, projectId, ct);
+            return Results.Ok(MapAttendanceDto(existing, worker, users, mDict, tDict));
         }
 
         var rec = new AttendanceRecord
@@ -170,6 +199,9 @@ public static class SupervisorOperationsEndpoints
             Date = date,
             IsPresent = isPresent,
             HoursWorked = hoursWorked,
+            OvertimeHours = overtimeHours,
+            MilestoneId = resolvedMilestoneId,
+            TaskId = resolvedTaskId,
             SupervisorUserId = actor.UserId,
             CorrectionReason = input.AuditNote?.Trim(),
             CreatedAt = DateTimeOffset.UtcNow
@@ -178,7 +210,8 @@ public static class SupervisorOperationsEndpoints
         await db.SaveChangesAsync(ct);
 
         var uDict = await db.Users.AsNoTracking().Where(u => u.Id == actor.UserId).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
-        return Results.Created($"/v1/supervisor/projects/{projectId}/attendance/{rec.Id}", MapAttendanceDto(rec, worker, uDict));
+        var (msTitles, tkTitles) = await LoadStageLabelDictionariesAsync(db, projectId, ct);
+        return Results.Created($"/v1/supervisor/projects/{projectId}/attendance/{rec.Id}", MapAttendanceDto(rec, worker, uDict, msTitles, tkTitles));
     }
 
     private static async Task<IResult> MarkAllPresent(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
@@ -190,8 +223,23 @@ public static class SupervisorOperationsEndpoints
 
         var input = await http.Request.ReadFromJsonAsync<MarkAllAttendanceInput>(ct);
         var date = DateOnly.TryParse(input?.Date, out var d) ? d : DateOnly.FromDateTime(DateTime.UtcNow);
-        var workers = await db.Set<WorkforceMember>().AsNoTracking().Where(w => w.OrgId == orgId && w.Status == "Active").ToListAsync(ct);
+        if (await EnsureAttendanceMutableAsync(db, projectId, date, null, ct) is { } lockErr)
+        {
+            return lockErr;
+        }
+
+        var workers = await db.Set<WorkforceMember>().AsNoTracking()
+            .Where(w => w.OrgId == orgId && w.Status == "Active" && (w.AssignedProjectId == null || w.AssignedProjectId == projectId))
+            .ToListAsync(ct);
         var existing = await db.Set<AttendanceRecord>().Where(a => a.ProjectId == projectId && a.Date == date && a.ShiftType == "Day").ToListAsync(ct);
+        if (existing.Any(a => a.PayrollSettledAt is not null))
+        {
+            return Results.Conflict(new { error = "Attendance on this date includes shifts already settled in payroll." });
+        }
+
+        var (resolvedMilestoneId, resolvedTaskId) = await ResolveAttendanceTargetAsync(
+            db, projectId, input?.MilestoneId, input?.TaskId, ct);
+        var overtimeHours = NormalizeOvertimeHours(8.0m, input?.OvertimeHours ?? 0m);
         var existingByWorker = existing.ToDictionary(a => a.WorkforceMemberId);
 
         foreach (var w in workers)
@@ -200,6 +248,9 @@ public static class SupervisorOperationsEndpoints
             {
                 row.IsPresent = true;
                 row.HoursWorked = 8.0m;
+                row.OvertimeHours = overtimeHours;
+                row.MilestoneId = resolvedMilestoneId;
+                row.TaskId = resolvedTaskId;
                 row.SupervisorUserId = actor.UserId;
                 row.CorrectionReason = input?.AuditNote?.Trim() ?? "Mark all present";
                 row.UpdatedAt = DateTimeOffset.UtcNow;
@@ -214,6 +265,9 @@ public static class SupervisorOperationsEndpoints
                     Date = date,
                     IsPresent = true,
                     HoursWorked = 8.0m,
+                    OvertimeHours = overtimeHours,
+                    MilestoneId = resolvedMilestoneId,
+                    TaskId = resolvedTaskId,
                     SupervisorUserId = actor.UserId,
                     CorrectionReason = input?.AuditNote?.Trim() ?? "Mark all present",
                     CreatedAt = DateTimeOffset.UtcNow
@@ -225,10 +279,11 @@ public static class SupervisorOperationsEndpoints
 
         await db.SaveChangesAsync(ct);
         var uDict = await db.Users.AsNoTracking().Where(u => u.Id == actor.UserId).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+        var (mDict, tDict) = await LoadStageLabelDictionariesAsync(db, projectId, ct);
         var wDict = workers.ToDictionary(w => w.Id);
         return Results.Ok(new
         {
-            items = existing.Select(a => MapAttendanceDto(a, wDict.TryGetValue(a.WorkforceMemberId, out var wk) ? wk : null, uDict)).ToArray()
+            items = existing.Select(a => MapAttendanceDto(a, wDict.TryGetValue(a.WorkforceMemberId, out var wk) ? wk : null, uDict, mDict, tDict)).ToArray()
         });
     }
 
@@ -418,6 +473,20 @@ public static class SupervisorOperationsEndpoints
         return Results.Ok(MapDailyReportDto(r, uDict));
     }
 
+    private static async Task MarkParentMilestoneStartedAsync(
+        BuildZyncDbContext db,
+        string projectId,
+        string milestoneId,
+        CancellationToken ct)
+    {
+        var ms = await db.Set<Milestone>().FirstOrDefaultAsync(m => m.Id == milestoneId && m.ProjectId == projectId, ct);
+        if (ms is not null && (string.Equals(ms.Status, "Pending", StringComparison.OrdinalIgnoreCase)
+                               || string.Equals(ms.Status, "Planned", StringComparison.OrdinalIgnoreCase)))
+        {
+            ms.Status = "InProgress";
+        }
+    }
+
     private static async Task<IResult> AcknowledgeTask(string projectId, string taskId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
@@ -431,6 +500,7 @@ public static class SupervisorOperationsEndpoints
         t.Status = "InProgress";
         t.ActualStartDate ??= DateOnly.FromDateTime(DateTime.UtcNow);
         t.UpdatedAt = DateTimeOffset.UtcNow;
+        await MarkParentMilestoneStartedAsync(db, projectId, t.MilestoneId, ct);
         await db.SaveChangesAsync(ct);
         return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(t, new Dictionary<string, string>()));
     }
@@ -449,8 +519,10 @@ public static class SupervisorOperationsEndpoints
         if (t is null) return Results.NotFound();
 
         t.Status = "Blocked";
+        t.ActualStartDate ??= DateOnly.FromDateTime(DateTime.UtcNow);
         t.OwnerIssueNote = $"[{input.Category}] {input.Reason.Trim()}";
         t.UpdatedAt = DateTimeOffset.UtcNow;
+        await MarkParentMilestoneStartedAsync(db, projectId, t.MilestoneId, ct);
         db.Set<TaskStateEvent>().Add(new TaskStateEvent { Id = "tse_" + Guid.NewGuid().ToString("N")[..14], TaskId = t.Id, ProjectId = projectId, EventType = "BlockerFlagged", ToState = "Blocked", ActorUserId = actor.UserId, Reason = t.OwnerIssueNote, OccurredAt = DateTimeOffset.UtcNow });
         await db.SaveChangesAsync(ct);
         return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(t, new Dictionary<string, string>()));
@@ -504,6 +576,7 @@ public static class SupervisorOperationsEndpoints
         t.UpdatedAt = now;
         t.RowVersion += 1;
 
+        await MarkParentMilestoneStartedAsync(db, projectId, t.MilestoneId, ct);
         db.Set<TaskStateEvent>().Add(new TaskStateEvent { Id = "tse_" + Guid.NewGuid().ToString("N")[..14], TaskId = t.Id, ProjectId = projectId, EventType = "CompletionSubmitted", ToState = "ReportedComplete", ActorUserId = actor.UserId, Reason = input.Notes?.Trim(), OccurredAt = now });
         await db.SaveChangesAsync(ct);
         return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(t, new Dictionary<string, string>()));
@@ -550,6 +623,7 @@ public static class SupervisorOperationsEndpoints
         t.PublishedAt = DateTimeOffset.UtcNow;
         t.UpdatedAt = DateTimeOffset.UtcNow;
         t.RowVersion += 1;
+        await MarkParentMilestoneStartedAsync(db, projectId, t.MilestoneId, ct);
         await db.SaveChangesAsync(ct);
         return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(t, new Dictionary<string, string>()));
     }
@@ -558,6 +632,7 @@ public static class SupervisorOperationsEndpoints
     {
         id = w.Id,
         projectId,
+        assignedProjectId = w.AssignedProjectId,
         fullName = w.FullName,
         trade = w.TradeType,
         phone = w.Phone,
@@ -565,7 +640,89 @@ public static class SupervisorOperationsEndpoints
         createdAt = w.CreatedAt.ToString("O")
     };
 
-    private static object MapAttendanceDto(AttendanceRecord a, WorkforceMember? w, Dictionary<string, string> users)
+    private static decimal NormalizeOvertimeHours(decimal hoursWorked, decimal overtimeHours)
+        => hoursWorked > 0m ? Math.Clamp(overtimeHours, 0m, 8m) : 0m;
+
+    private static async Task<IResult?> EnsureAttendanceMutableAsync(
+        BuildZyncDbContext db,
+        string projectId,
+        DateOnly date,
+        AttendanceRecord? existingRecord,
+        CancellationToken ct)
+    {
+        var isLocked = await db.Set<AttendanceMusterVerification>().AsNoTracking()
+            .AnyAsync(m => m.ProjectId == projectId && m.Date == date && m.VerificationStatus == "VerifiedLocked", ct);
+        if (isLocked)
+        {
+            return Results.Conflict(new { error = $"Attendance for {date:yyyy-MM-dd} is verified and locked by Contractor PM." });
+        }
+
+        if (existingRecord?.PayrollSettledAt is not null)
+        {
+            return Results.Conflict(new { error = "This attendance shift has already been settled in payroll and cannot be modified." });
+        }
+
+        return null;
+    }
+
+    private static async Task<(string? MilestoneId, string? TaskId)> ResolveAttendanceTargetAsync(
+        BuildZyncDbContext db,
+        string projectId,
+        string? requestedMilestoneId,
+        string? requestedTaskId,
+        CancellationToken ct)
+    {
+        if (!string.IsNullOrWhiteSpace(requestedTaskId))
+        {
+            var task = await db.Set<ProjectTask>().AsNoTracking()
+                .FirstOrDefaultAsync(t => t.Id == requestedTaskId && t.ProjectId == projectId, ct);
+            if (task is not null)
+            {
+                return (task.MilestoneId, task.Id);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(requestedMilestoneId)
+            && !string.Equals(requestedMilestoneId, "auto", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(requestedMilestoneId, "ms-general", StringComparison.OrdinalIgnoreCase))
+        {
+            var validMs = await db.Set<Milestone>().AsNoTracking()
+                .AnyAsync(m => m.Id == requestedMilestoneId && m.ProjectId == projectId, ct);
+            if (validMs)
+            {
+                return (requestedMilestoneId, null);
+            }
+        }
+
+        var activeMsId = await db.Set<Milestone>().AsNoTracking()
+            .Where(m => m.ProjectId == projectId)
+            .OrderBy(m => m.Status == "InProgress" ? 0 : 1)
+            .ThenBy(m => m.SequenceOrder)
+            .Select(m => m.Id)
+            .FirstOrDefaultAsync(ct);
+        return (activeMsId, null);
+    }
+
+    private static async Task<(Dictionary<string, string> Milestones, Dictionary<string, string> Tasks)> LoadStageLabelDictionariesAsync(
+        BuildZyncDbContext db,
+        string projectId,
+        CancellationToken ct)
+    {
+        var milestones = await db.Set<Milestone>().AsNoTracking()
+            .Where(m => m.ProjectId == projectId)
+            .ToDictionaryAsync(m => m.Id, m => m.Title, ct);
+        var tasks = await db.Set<ProjectTask>().AsNoTracking()
+            .Where(t => t.ProjectId == projectId)
+            .ToDictionaryAsync(t => t.Id, t => string.IsNullOrWhiteSpace(t.TaskCode) ? t.Title : $"{t.TaskCode}: {t.Title}", ct);
+        return (milestones, tasks);
+    }
+
+    private static object MapAttendanceDto(
+        AttendanceRecord a,
+        WorkforceMember? w,
+        Dictionary<string, string> users,
+        Dictionary<string, string> milestones,
+        Dictionary<string, string> tasks)
     {
         var status = !a.IsPresent ? "Absent" : a.HoursWorked >= 6m ? "Present" : "HalfDay";
         return new
@@ -578,6 +735,13 @@ public static class SupervisorOperationsEndpoints
             date = a.Date.ToString("yyyy-MM-dd"),
             status,
             hoursWorked = (double)a.HoursWorked,
+            overtimeHours = (double)a.OvertimeHours,
+            milestoneId = a.MilestoneId,
+            milestoneTitle = a.MilestoneId is not null && milestones.TryGetValue(a.MilestoneId, out var mt) ? mt : null,
+            taskId = a.TaskId,
+            taskTitle = a.TaskId is not null && tasks.TryGetValue(a.TaskId, out var tt) ? tt : null,
+            isPayrollSettled = a.PayrollSettledAt is not null,
+            payrollExpenseId = a.PayrollExpenseId,
             recordedByName = users.TryGetValue(a.SupervisorUserId, out var sn) ? sn : "Site Supervisor",
             recordedAt = (a.UpdatedAt ?? a.CreatedAt).ToString("O"),
             auditNote = a.CorrectionReason

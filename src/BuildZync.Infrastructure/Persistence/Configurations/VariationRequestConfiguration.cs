@@ -17,6 +17,7 @@ public class VariationRequestConfiguration : IEntityTypeConfiguration<VariationR
         builder.Property(row => row.Id).HasColumnName("id").HasMaxLength(64).IsRequired();
         builder.Property(row => row.ProjectId).HasColumnName("project_id").HasMaxLength(64).IsRequired();
         builder.HasOne<Project>().WithMany().HasForeignKey(row => row.ProjectId).IsRequired(true).OnDelete(DeleteBehavior.NoAction);
+        builder.Property(row => row.RelatedMilestoneId).HasColumnName("related_milestone_id").HasMaxLength(64);
         builder.Property(row => row.RequestCode).HasColumnName("request_code").HasMaxLength(32).IsRequired();
         builder.Property(row => row.Title).HasColumnName("title").HasMaxLength(200).IsRequired();
         builder.Property(row => row.Description).HasColumnName("description").HasColumnType("text").IsRequired();

@@ -39,6 +39,7 @@ public static class SessionEndpoints
     public const string AdminRefreshCookie = "buildzync_admin_refresh";
     public const string CsrfCookieName = "buildzync_csrf";
     private const string CsrfHeader = "X-CSRF-Token";
+    private const string PortalHeader = "X-BuildZync-Portal";
 
     public static IEndpointRouteBuilder MapBuildZyncSessionEndpoints(this IEndpointRouteBuilder endpoints)
     {
@@ -121,13 +122,40 @@ public static class SessionEndpoints
         NoStore(context.Response);
         var standardCookie = context.Request.Cookies[StandardRefreshCookie];
         var adminCookie = context.Request.Cookies[AdminRefreshCookie];
-        var browserToken = !string.IsNullOrWhiteSpace(standardCookie) ? standardCookie : adminCookie;
-        var cookieSources = (string.IsNullOrWhiteSpace(standardCookie) ? 0 : 1)
-            + (string.IsNullOrWhiteSpace(adminCookie) ? 0 : 1);
+        var hasStandard = !string.IsNullOrWhiteSpace(standardCookie);
+        var hasAdmin = !string.IsNullOrWhiteSpace(adminCookie);
+        var totalCookieSources = (hasStandard ? 1 : 0) + (hasAdmin ? 1 : 0);
         var bodyToken = request?.RefreshToken;
-        if (cookieSources > 1 || (!string.IsNullOrWhiteSpace(bodyToken) && cookieSources > 0))
+        if (!string.IsNullOrWhiteSpace(bodyToken) && totalCookieSources > 0)
         {
             return Problem(StatusCodes.Status400BadRequest, "Invalid refresh request", "Provide exactly one refresh credential source.");
+        }
+
+        var portalHint = context.Request.Headers[PortalHeader].FirstOrDefault()?.Trim();
+        string? browserToken;
+        bool adminCookieMode;
+        int cookieSources;
+        if (string.Equals(portalHint, "Admin", StringComparison.OrdinalIgnoreCase))
+        {
+            adminCookieMode = true;
+            browserToken = hasAdmin ? adminCookie : null;
+            cookieSources = hasAdmin ? 1 : 0;
+        }
+        else if (string.Equals(portalHint, "Standard", StringComparison.OrdinalIgnoreCase))
+        {
+            adminCookieMode = false;
+            browserToken = hasStandard ? standardCookie : null;
+            cookieSources = hasStandard ? 1 : 0;
+        }
+        else
+        {
+            if (totalCookieSources > 1)
+            {
+                return Problem(StatusCodes.Status400BadRequest, "Invalid refresh request", "Provide exactly one refresh credential source.");
+            }
+            adminCookieMode = hasAdmin;
+            browserToken = hasStandard ? standardCookie : adminCookie;
+            cookieSources = totalCookieSources;
         }
 
         var browserMode = cookieSources == 1;
@@ -168,9 +196,9 @@ public static class SessionEndpoints
         {
             return Problem(StatusCodes.Status401Unauthorized, "Session refresh rejected", "The refresh credential is invalid or unavailable.");
         }
-        var adminCookieMode = !string.IsNullOrWhiteSpace(adminCookie);
-        if ((user.AccountCategory == AccountCategories.PlatformAdmin && (!browserMode || !adminCookieMode))
-            || (user.AccountCategory != AccountCategories.PlatformAdmin && adminCookieMode))
+        var adminCookieModeClaim = adminCookieMode;
+        if ((user.AccountCategory == AccountCategories.PlatformAdmin && (!browserMode || !adminCookieModeClaim))
+            || (user.AccountCategory != AccountCategories.PlatformAdmin && adminCookieModeClaim))
         {
             return Problem(StatusCodes.Status401Unauthorized, "Session refresh rejected", "The refresh credential is invalid or unavailable.");
         }
@@ -274,7 +302,8 @@ public static class SessionEndpoints
         }
 
         await SessionManagementRules.SignOutCurrentSessionAsync(userId, familyId, DateTimeOffset.UtcNow, workspace, cancellationToken);
-        ClearRefreshCookies(context.Response, refreshCookieOptions);
+        var portalHint = context.Request.Headers[PortalHeader].FirstOrDefault()?.Trim();
+        ClearRefreshCookies(context.Response, refreshCookieOptions, portalHint);
         NoStore(context.Response);
         return Results.Ok(new SignOutSessionResponse("LoggedOut"));
     }
@@ -354,26 +383,70 @@ public static class SessionEndpoints
 
     private static bool IsAllowedBrowserOrigin(HttpContext context, IConfiguration configuration)
     {
-        var sessionOrigins = configuration.GetSection("BuildZync:Session:AllowedOrigins").Get<string[]>() ?? [];
-        var envOrigins = (configuration["ALLOWED_ORIGINS"] ?? string.Empty)
-            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
         var origin = context.Request.Headers.Origin.ToString().Trim().TrimEnd('/');
-        if (string.IsNullOrWhiteSpace(origin))
+        if (!string.IsNullOrWhiteSpace(origin))
+        {
+            return IsAllowedOriginCandidate(origin, context, configuration);
+        }
+
+        // Browsers omit Origin on same-origin GETs (such as Angular dev proxy /v1/auth/session/csrf);
+        // validate Referer authority or forbidden Sec-Fetch-Site: same-origin proof instead.
+        var referer = context.Request.Headers.Referer.ToString().Trim();
+        if (!string.IsNullOrWhiteSpace(referer)
+            && Uri.TryCreate(referer, UriKind.Absolute, out var refererUri))
+        {
+            var refererOrigin = refererUri.GetLeftPart(UriPartial.Authority).TrimEnd('/');
+            return IsAllowedOriginCandidate(refererOrigin, context, configuration);
+        }
+
+        var secFetchSite = context.Request.Headers["Sec-Fetch-Site"].ToString().Trim();
+        return string.Equals(secFetchSite, "same-origin", StringComparison.OrdinalIgnoreCase);
+    }
+
+    private static bool IsAllowedOriginCandidate(
+        string? originCandidate,
+        HttpContext context,
+        IConfiguration configuration)
+    {
+        if (string.IsNullOrWhiteSpace(originCandidate))
         {
             return false;
         }
 
+        var normalized = originCandidate.Trim().TrimEnd('/');
+        var sessionOrigins = configuration.GetSection("BuildZync:Session:AllowedOrigins").Get<string[]>() ?? [];
+        var envOrigins = (configuration["ALLOWED_ORIGINS"] ?? string.Empty)
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+
         if (sessionOrigins.Concat(envOrigins)
             .Select(allowed => allowed.Trim().TrimEnd('/'))
-            .Any(allowed => string.Equals(allowed, origin, StringComparison.OrdinalIgnoreCase)))
+            .Any(allowed => string.Equals(allowed, normalized, StringComparison.OrdinalIgnoreCase)))
         {
             return true;
         }
 
-        var env = context.RequestServices.GetService<IHostEnvironment>();
-        if (env?.IsDevelopment() == true && Uri.TryCreate(origin, UriKind.Absolute, out var uri))
+        if (!Uri.TryCreate(normalized, UriKind.Absolute, out var uri))
         {
-            return (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps) && uri.IsLoopback;
+            return false;
+        }
+
+        var env = context.RequestServices.GetService<IHostEnvironment>();
+        if (env?.IsDevelopment() == true
+            && (uri.Scheme == Uri.UriSchemeHttp || uri.Scheme == Uri.UriSchemeHttps)
+            && uri.IsLoopback)
+        {
+            return true;
+        }
+
+        if (context.Request.Host.HasValue
+            && string.Equals(uri.Authority, context.Request.Host.Value, StringComparison.OrdinalIgnoreCase))
+        {
+            var forwardedProto = context.Request.Headers["X-Forwarded-Proto"].FirstOrDefault()?.Trim();
+            var effectiveScheme = !string.IsNullOrWhiteSpace(forwardedProto) ? forwardedProto : context.Request.Scheme;
+            if (string.Equals(uri.Scheme, effectiveScheme, StringComparison.OrdinalIgnoreCase))
+            {
+                return true;
+            }
         }
 
         return false;
@@ -383,9 +456,16 @@ public static class SessionEndpoints
         context.Request.Cookies.ContainsKey(StandardRefreshCookie)
         || context.Request.Cookies.ContainsKey(AdminRefreshCookie);
 
-    private static void ClearRefreshCookies(HttpResponse response, CookieOptions refreshCookieOptions)
+    private static void ClearRefreshCookies(HttpResponse response, CookieOptions refreshCookieOptions, string? portalHint = null)
     {
-        foreach (var cookieName in new[] { StandardRefreshCookie, AdminRefreshCookie })
+        string[] cookiesToClear = portalHint?.ToUpperInvariant() switch
+        {
+            "ADMIN" => [AdminRefreshCookie],
+            "STANDARD" => [StandardRefreshCookie],
+            _ => [StandardRefreshCookie, AdminRefreshCookie]
+        };
+
+        foreach (var cookieName in cookiesToClear)
         {
             var options = new CookieOptions
             {

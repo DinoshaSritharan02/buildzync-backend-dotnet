@@ -120,6 +120,96 @@ public sealed class Step3PlanningProgressAndReportsTests
         Assert.Equal(HttpStatusCode.Conflict, acceptPartial.StatusCode);
     }
 
+    [Fact]
+    public async Task Wbs_pending_milestone_and_task_are_editable_only_before_work_starts()
+    {
+        var dbName = "step3_wbs_edit_" + Guid.NewGuid().ToString("N");
+        await using var factory = CreateFactory(dbName);
+        await SeedWorkspaceAsync(factory.Services);
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+            db.Users.Add(new User
+            {
+                Id = "usr_s3_sup", FullName = "Supervisor Three", Email = "sup3@test.lk", Phone = "+94771000003",
+                PasswordHash = "x", AccountCategory = AccountCategories.SiteSupervisor, AccountState = AccountStates.Active,
+                OrganisationId = "org_s3", RegisteredAt = Now, TokenVersion = 1
+            });
+            db.Set<StaffAssignment>().Add(new StaffAssignment
+            {
+                Id = "sa_s3_1", ProjectId = "prj_s3_main", UserId = "usr_s3_sup", OrgId = "org_s3",
+                AssignedRole = "SiteSupervisor", IsActive = true, AssignedByUserId = "usr_s3_pm", AssignedAt = Now
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var pmToken = await IssueSessionAsync(factory.Services, "usr_s3_pm", AccountCategories.ContractorPm);
+        var supToken = await IssueSessionAsync(factory.Services, "usr_s3_sup", AccountCategories.SiteSupervisor);
+        using var client = factory.CreateClient();
+
+        // 1. Create a Pending milestone and a NotStarted task under it
+        var createMsResp = await SendAsync(client, HttpMethod.Post, "/v1/contractor/projects/prj_s3_main/milestones", pmToken, new
+        {
+            title = "Roof Structure Initial",
+            phaseName = "Roofing",
+            targetCompletionDate = "2027-07-01"
+        });
+        Assert.Equal(HttpStatusCode.Created, createMsResp.StatusCode);
+        var msId = (await createMsResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+
+        var createTaskResp = await SendAsync(client, HttpMethod.Post, "/v1/contractor/projects/prj_s3_main/tasks", pmToken, new
+        {
+            milestoneId = msId,
+            title = "Install Steel Trusses",
+            description = "Initial truss scope",
+            assignedSupervisorId = "usr_s3_sup",
+            dueDate = "2027-06-15"
+        });
+        Assert.Equal(HttpStatusCode.Created, createTaskResp.StatusCode);
+        var taskId = (await createTaskResp.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+
+        // 2. While Pending / NotStarted, PM can edit both milestone and task
+        var patchMsOk = await SendAsync(client, HttpMethod.Patch, $"/v1/contractor/projects/prj_s3_main/milestones/{msId}", pmToken, new
+        {
+            title = "Roof Structure Revised",
+            phaseName = "Roofing",
+            targetCompletionDate = "2027-07-15"
+        });
+        Assert.Equal(HttpStatusCode.OK, patchMsOk.StatusCode);
+        var patchedMsJson = await patchMsOk.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Roof Structure Revised", patchedMsJson.GetProperty("title").GetString());
+        Assert.Equal("2027-07-15", patchedMsJson.GetProperty("targetCompletionDate").GetString());
+
+        var patchTaskOk = await SendAsync(client, HttpMethod.Patch, $"/v1/contractor/projects/prj_s3_main/tasks/{taskId}", pmToken, new
+        {
+            title = "Install Steel Trusses v2",
+            description = "Galvanized C-channel trusses",
+            assignedSupervisorId = "usr_s3_sup",
+            dueDate = "2027-06-20"
+        });
+        Assert.Equal(HttpStatusCode.OK, patchTaskOk.StatusCode);
+        var patchedTaskJson = await patchTaskOk.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Install Steel Trusses v2", patchedTaskJson.GetProperty("title").GetString());
+
+        // 3. Supervisor starts work -> task & parent milestone leave Pending
+        var ackResp = await SendAsync(client, HttpMethod.Post, $"/v1/supervisor/projects/prj_s3_main/tasks/{taskId}/acknowledge", supToken);
+        Assert.Equal(HttpStatusCode.OK, ackResp.StatusCode);
+
+        // 4. Once work has started, editing either the task or milestone is rejected (409 Conflict)
+        var patchTaskLocked = await SendAsync(client, HttpMethod.Patch, $"/v1/contractor/projects/prj_s3_main/tasks/{taskId}", pmToken, new
+        {
+            title = "Should Fail After Work Started"
+        });
+        Assert.Equal(HttpStatusCode.Conflict, patchTaskLocked.StatusCode);
+
+        var patchMsLocked = await SendAsync(client, HttpMethod.Patch, $"/v1/contractor/projects/prj_s3_main/milestones/{msId}", pmToken, new
+        {
+            title = "Should Fail After Task Started"
+        });
+        Assert.Equal(HttpStatusCode.Conflict, patchMsLocked.StatusCode);
+    }
+
     private static async Task SeedWorkspaceAsync(IServiceProvider services)
     {
         using var scope = services.CreateScope();
@@ -203,10 +293,14 @@ public sealed class Step3PlanningProgressAndReportsTests
             });
         });
 
-    private static Task<HttpResponseMessage> SendAsync(HttpClient client, HttpMethod method, string url, string token)
+    private static Task<HttpResponseMessage> SendAsync(HttpClient client, HttpMethod method, string url, string token, object? body = null)
     {
         var req = new HttpRequestMessage(method, url);
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        if (body is not null)
+        {
+            req.Content = JsonContent.Create(body);
+        }
         return client.SendAsync(req);
     }
 }

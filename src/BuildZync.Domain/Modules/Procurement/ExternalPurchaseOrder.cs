@@ -14,6 +14,16 @@ public class ExternalPurchaseOrder
 
     public required string MaterialRequestId { get; set; }
 
+    public string? MilestoneId { get; set; }
+
+    public string? LinkedVariationId { get; set; }
+
+    public string PaymentStatus { get; set; } = "PendingDisbursement";
+
+    public string? ExpenseId { get; set; }
+
+    public DateTimeOffset? PaidAt { get; set; }
+
     public required string Items { get; set; }
 
     public long TotalAmountMinorUnits { get; set; }

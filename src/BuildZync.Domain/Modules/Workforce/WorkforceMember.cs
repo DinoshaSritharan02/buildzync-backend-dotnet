@@ -6,6 +6,8 @@ public class WorkforceMember
 
     public required string OrgId { get; set; }
 
+    public string? AssignedProjectId { get; set; }
+
     public required string FullName { get; set; }
 
     public required string TradeType { get; set; }

@@ -18,6 +18,7 @@ public class ContractorExpenseConfiguration : IEntityTypeConfiguration<Contracto
         builder.Property(row => row.Id).HasColumnName("id").HasMaxLength(64).IsRequired();
         builder.Property(row => row.ProjectId).HasColumnName("project_id").HasMaxLength(64).IsRequired();
         builder.HasOne<Project>().WithMany().HasForeignKey(row => row.ProjectId).IsRequired(true).OnDelete(DeleteBehavior.NoAction);
+        builder.Property(row => row.MilestoneId).HasColumnName("milestone_id").HasMaxLength(64);
         builder.Property(row => row.OrgId).HasColumnName("org_id").HasMaxLength(64).IsRequired();
         builder.HasOne<Organisation>().WithMany().HasForeignKey(row => row.OrgId).IsRequired(true).OnDelete(DeleteBehavior.NoAction);
         builder.Property(row => row.ExpenseDate).HasColumnName("expense_date").HasColumnType("date");
