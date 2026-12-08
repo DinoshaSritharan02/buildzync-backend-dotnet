@@ -29,16 +29,19 @@ public sealed partial class DnsAndApiEmailDeliverabilityValidator(
         ["gamil.com"] = "gmail.com",
         ["gmial.com"] = "gmail.com",
         ["gmal.com"] = "gmail.com",
+        ["gmai.com"] = "gmail.com",
+        ["gmali.com"] = "gmail.com",
+        ["gmaul.com"] = "gmail.com",
         ["gmaill.com"] = "gmail.com",
+        ["gmil.com"] = "gmail.com",
+        ["gimail.com"] = "gmail.com",
+        ["gmeil.com"] = "gmail.com",
         ["gnail.com"] = "gmail.com",
         ["gmail.co"] = "gmail.com",
         ["gmail.cm"] = "gmail.com",
         ["gmail.con"] = "gmail.com",
         ["gmail.om"] = "gmail.com",
-        ["yaho.com"] = "yahoo.com",
-        ["yahoo.cm"] = "yahoo.com",
-        ["hotmal.com"] = "hotmail.com",
-        ["outlok.com"] = "outlook.com"
+        ["gmail.co.uk"] = "gmail.com"
     };
 
     private static readonly HashSet<string> DisposableOrPlaceholderDomains = new(StringComparer.OrdinalIgnoreCase)
@@ -69,20 +72,9 @@ public sealed partial class DnsAndApiEmailDeliverabilityValidator(
     [GeneratedRegex("^[a-z0-9.]+$", RegexOptions.Compiled)]
     private static partial Regex GmailAllowedCharsRegex();
 
-    public async Task<EmailDeliverabilityResult> ValidateAsync(
-        string normalizedEmail,
-        CancellationToken cancellationToken = default)
+    internal static EmailDeliverabilityResult ValidateStrictGmailSyntax(string? rawEmail)
     {
-        var rawStrict = configuration["BuildZync:Email:StrictDeliverabilityCheck"];
-        var strictEnabled = bool.TryParse(rawStrict, out var parsedStrict)
-            ? parsedStrict
-            : environment.IsProduction();
-        if (!strictEnabled)
-        {
-            return EmailDeliverabilityResult.Valid();
-        }
-
-        var email = (normalizedEmail ?? string.Empty).Trim().ToLowerInvariant();
+        var email = (rawEmail ?? string.Empty).Trim().ToLowerInvariant();
         var atIndex = email.IndexOf('@');
         if (atIndex <= 0 || atIndex >= email.Length - 1 || email.IndexOf('@', atIndex + 1) >= 0)
         {
@@ -114,20 +106,49 @@ public sealed partial class DnsAndApiEmailDeliverabilityValidator(
                 "Disposable or test email addresses are not allowed. Please use a real email address.");
         }
 
-        if (domain is "gmail.com" or "googlemail.com")
+        if (!string.Equals(domain, "gmail.com", StringComparison.Ordinal))
         {
-            var plusIndex = localPart.IndexOf('+');
-            var baseLocal = plusIndex >= 0 ? localPart[..plusIndex] : localPart;
-            if (baseLocal.Length is < 6 or > 30
-                || baseLocal.StartsWith('.')
-                || baseLocal.EndsWith('.')
-                || baseLocal.Contains("..", StringComparison.Ordinal)
-                || !GmailAllowedCharsRegex().IsMatch(baseLocal))
-            {
-                return EmailDeliverabilityResult.Invalid(
-                    "This is not a valid Gmail address. Gmail usernames must be 6–30 characters using letters, numbers, or single periods.");
-            }
+            return EmailDeliverabilityResult.Invalid(
+                "Only @gmail.com email addresses are allowed for registration. Please enter a valid @gmail.com address.");
         }
+
+        var plusIndex = localPart.IndexOf('+');
+        var baseLocal = plusIndex >= 0 ? localPart[..plusIndex] : localPart;
+        if (baseLocal.Length is < 6 or > 30
+            || baseLocal.StartsWith('.')
+            || baseLocal.EndsWith('.')
+            || baseLocal.Contains("..", StringComparison.Ordinal)
+            || !GmailAllowedCharsRegex().IsMatch(baseLocal))
+        {
+            return EmailDeliverabilityResult.Invalid(
+                "This is not a valid Gmail address. Gmail usernames must be 6–30 characters using letters, numbers, or single periods.");
+        }
+
+        return EmailDeliverabilityResult.Valid();
+    }
+
+    public async Task<EmailDeliverabilityResult> ValidateAsync(
+        string normalizedEmail,
+        CancellationToken cancellationToken = default)
+    {
+        var rawStrict = configuration["BuildZync:Email:StrictDeliverabilityCheck"];
+        var strictEnabled = bool.TryParse(rawStrict, out var parsedStrict)
+            ? parsedStrict
+            : environment.IsProduction();
+        if (!strictEnabled)
+        {
+            return EmailDeliverabilityResult.Valid();
+        }
+
+        var syntaxResult = ValidateStrictGmailSyntax(normalizedEmail);
+        if (!syntaxResult.IsDeliverable)
+        {
+            return syntaxResult;
+        }
+
+        var email = (normalizedEmail ?? string.Empty).Trim().ToLowerInvariant();
+        var atIndex = email.IndexOf('@');
+        var domain = email[(atIndex + 1)..];
 
         var mxResult = await CheckMxRecordAsync(domain, cancellationToken);
         if (!mxResult.IsDeliverable)

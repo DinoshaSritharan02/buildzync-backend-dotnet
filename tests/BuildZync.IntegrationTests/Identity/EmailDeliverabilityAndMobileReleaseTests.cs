@@ -127,7 +127,8 @@ public sealed class EmailDeliverabilityAndMobileReleaseTests
     [Theory]
     [InlineData("user@gamil.com", "gmail.com")]
     [InlineData("user@gmial.com", "gmail.com")]
-    [InlineData("user@yaho.com", "yahoo.com")]
+    [InlineData("user@gmil.com", "gmail.com")]
+    [InlineData("user@gmali.com", "gmail.com")]
     public async Task Validator_SuggestsCorrection_ForTypoDomains(string email, string expectedSuggestion)
     {
         var validator = CreateValidator();
@@ -163,6 +164,20 @@ public sealed class EmailDeliverabilityAndMobileReleaseTests
         Assert.Contains("Gmail", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
     }
 
+    [Theory]
+    [InlineData("user@yahoo.com")]
+    [InlineData("pm@lankabuild.lk")]
+    [InlineData("owner@googlemail.com")]
+    [InlineData("staff@outlook.com")]
+    public async Task Validator_RejectsNonGmailDomains_WhenGmailOnlyEnforced(string email)
+    {
+        var validator = CreateValidator();
+        var result = await validator.ValidateAsync(email);
+
+        Assert.False(result.IsDeliverable);
+        Assert.Contains("@gmail.com", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+    }
+
     [Fact]
     public async Task Validator_RejectsDomainWithMissingMxOrNxdomainFromDnsOverHttps()
     {
@@ -171,7 +186,7 @@ public sealed class EmailDeliverabilityAndMobileReleaseTests
             Content = new StringContent("""{"Status":3}""", Encoding.UTF8, "application/json")
         });
 
-        var result = await validator.ValidateAsync("owner@nonexistent-domain-xyz123.lk");
+        var result = await validator.ValidateAsync("owner.test123@gmail.com");
         Assert.False(result.IsDeliverable);
         Assert.Contains("does not exist", result.ErrorMessage, StringComparison.OrdinalIgnoreCase);
     }

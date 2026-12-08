@@ -383,7 +383,7 @@ public static class SessionEndpoints
         context.Request.Cookies.ContainsKey(StandardRefreshCookie)
         || context.Request.Cookies.ContainsKey(AdminRefreshCookie);
 
-    private static void ClearRefreshCookies(HttpResponse response, CookieOptions refreshCookieOptions)
+    internal static void ClearRefreshCookies(HttpResponse response, CookieOptions refreshCookieOptions)
     {
         foreach (var cookieName in new[] { StandardRefreshCookie, AdminRefreshCookie })
         {

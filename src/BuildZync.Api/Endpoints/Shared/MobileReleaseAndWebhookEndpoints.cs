@@ -14,7 +14,8 @@ public sealed record AndroidAbiReleaseArtifact(
     string ApkObjectKey,
     string ApkFileName,
     long ApkSizeBytes,
-    string? Sha256);
+    string? Sha256,
+    int? VersionCode = null);
 
 public sealed record AndroidReleaseManifest(
     int VersionCode,
@@ -102,6 +103,7 @@ public static class MobileReleaseAndWebhookEndpoints
 
         var requestedAbi = http.Request.Query["abi"].FirstOrDefault()?.Trim();
         var selectedAbi = "universal";
+        var versionCode = manifest.VersionCode;
         var objectKey = manifest.ApkObjectKey;
         var fileName = string.IsNullOrWhiteSpace(manifest.ApkFileName)
             ? $"buildzync-owner-v{manifest.VersionName}.apk"
@@ -119,6 +121,7 @@ public static class MobileReleaseAndWebhookEndpoints
                 && matched.Value.ApkObjectKey.StartsWith("releases/android/", StringComparison.Ordinal))
             {
                 selectedAbi = matched.Key;
+                versionCode = matched.Value.VersionCode ?? manifest.VersionCode;
                 objectKey = matched.Value.ApkObjectKey;
                 fileName = string.IsNullOrWhiteSpace(matched.Value.ApkFileName)
                     ? $"buildzync-owner-v{manifest.VersionName}-{matched.Key}.apk"
@@ -143,7 +146,7 @@ public static class MobileReleaseAndWebhookEndpoints
             available = true,
             platform = "android",
             abi = selectedAbi,
-            versionCode = manifest.VersionCode,
+            versionCode,
             versionName = manifest.VersionName,
             apkFileName = fileName,
             apkSizeBytes = sizeBytes,
