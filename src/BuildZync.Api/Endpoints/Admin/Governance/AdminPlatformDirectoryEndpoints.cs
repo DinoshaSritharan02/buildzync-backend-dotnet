@@ -11,6 +11,7 @@ using BuildZync.Domain.Modules.Projects;
 using BuildZync.Domain.Modules.ReferenceData;
 using BuildZync.Domain.Modules.Tender.PrivateInvitation;
 using BuildZync.Infrastructure.Persistence;
+using BuildZync.Infrastructure.Workers;
 using Microsoft.EntityFrameworkCore;
 
 namespace BuildZync.Api.Endpoints.AdminGovernance;
@@ -417,6 +418,12 @@ public static class AdminPlatformDirectoryEndpoints
         var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
         if (error is not null || actor is null) return error!;
 
+        var cleanup = httpContext.RequestServices.GetService<ExpiredTenderCleanupService>();
+        if (cleanup is not null)
+        {
+            await cleanup.PurgeExpiredTendersAsync(cancellationToken: ct);
+        }
+
         var pr = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == projectId, ct);
         if (pr is null) return Results.NotFound();
 
@@ -634,6 +641,12 @@ public static class AdminPlatformDirectoryEndpoints
         var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
         if (error is not null || actor is null) return error!;
 
+        var cleanup = httpContext.RequestServices.GetService<ExpiredTenderCleanupService>();
+        if (cleanup is not null)
+        {
+            await cleanup.PurgeExpiredTendersAsync(cancellationToken: ct);
+        }
+
         var q = httpContext.Request.Query;
         var page = Math.Max(1, int.TryParse(q["page"], out var p) ? p : 1);
         var pageSize = Math.Clamp(int.TryParse(q["pageSize"], out var ps) ? ps : 6, 1, 100);
@@ -730,6 +743,12 @@ public static class AdminPlatformDirectoryEndpoints
     {
         var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
         if (error is not null || actor is null) return error!;
+
+        var cleanup = httpContext.RequestServices.GetService<ExpiredTenderCleanupService>();
+        if (cleanup is not null)
+        {
+            await cleanup.PurgeExpiredTendersAsync(cancellationToken: ct);
+        }
 
         var q = httpContext.Request.Query;
         var page = Math.Max(1, int.TryParse(q["page"], out var p) ? p : 1);

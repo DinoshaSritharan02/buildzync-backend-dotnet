@@ -6,6 +6,7 @@ using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Domain.Modules.Tender;
 using BuildZync.Domain.Modules.Tender.PrivateInvitation;
 using BuildZync.Infrastructure.Persistence;
+using BuildZync.Infrastructure.Workers;
 using BuildZync.Application.Features.AdminGovernance;
 using Microsoft.EntityFrameworkCore;
 
@@ -63,6 +64,12 @@ public static class AdminVerificationAndAuditEndpoints
         var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
         if (error is not null || actor is null) return error!;
 
+        var cleanup = httpContext.RequestServices.GetService<ExpiredTenderCleanupService>();
+        if (cleanup is not null)
+        {
+            await cleanup.PurgeExpiredTendersAsync(cancellationToken: cancellationToken);
+        }
+
         var districtFilter = httpContext.Request.Query["district"].FirstOrDefault()?.Trim();
         var statusFilter = httpContext.Request.Query["status"].FirstOrDefault()?.Trim();
 
@@ -113,6 +120,12 @@ public static class AdminVerificationAndAuditEndpoints
         var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
         if (error is not null || actor is null) return error!;
 
+        var cleanup = httpContext.RequestServices.GetService<ExpiredTenderCleanupService>();
+        if (cleanup is not null)
+        {
+            await cleanup.PurgeExpiredTendersAsync(cancellationToken: cancellationToken);
+        }
+
         var requests = await db.Set<VerificationRequest>()
             .AsNoTracking()
             .OrderByDescending(v => v.CreatedAt)
@@ -150,6 +163,12 @@ public static class AdminVerificationAndAuditEndpoints
         var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
         if (error is not null || actor is null) return error!;
 
+        var cleanup = httpContext.RequestServices.GetService<ExpiredTenderCleanupService>();
+        if (cleanup is not null)
+        {
+            await cleanup.PurgeExpiredTendersAsync(cancellationToken: cancellationToken);
+        }
+
         var req = await db.Set<VerificationRequest>().AsNoTracking().SingleOrDefaultAsync(v => v.Id == submissionId, cancellationToken);
         if (req is null) return Results.NotFound();
 
@@ -174,6 +193,12 @@ public static class AdminVerificationAndAuditEndpoints
     {
         var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
         if (error is not null || actor is null) return error!;
+
+        var cleanup = httpContext.RequestServices.GetService<ExpiredTenderCleanupService>();
+        if (cleanup is not null)
+        {
+            await cleanup.PurgeExpiredTendersAsync(cancellationToken: cancellationToken);
+        }
 
         if (input is null || string.IsNullOrWhiteSpace(input.Code))
         {
@@ -265,6 +290,12 @@ public static class AdminVerificationAndAuditEndpoints
     {
         var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
         if (error is not null || actor is null) return error!;
+
+        var cleanup = httpContext.RequestServices.GetService<ExpiredTenderCleanupService>();
+        if (cleanup is not null)
+        {
+            await cleanup.PurgeExpiredTendersAsync(cancellationToken: cancellationToken);
+        }
 
         if (input is null || string.IsNullOrWhiteSpace(input.Decision) || string.IsNullOrWhiteSpace(input.Reason))
         {
@@ -423,6 +454,12 @@ public static class AdminVerificationAndAuditEndpoints
     {
         var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
         if (error is not null || actor is null) return error!;
+
+        var cleanup = httpContext.RequestServices.GetService<ExpiredTenderCleanupService>();
+        if (cleanup is not null)
+        {
+            await cleanup.PurgeExpiredTendersAsync(cancellationToken: cancellationToken);
+        }
 
         var entity = await db.Set<VerificationRequest>().AsNoTracking().SingleOrDefaultAsync(v => v.Id == submissionId, cancellationToken);
         if (entity is null) return Results.NotFound();

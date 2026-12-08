@@ -6,6 +6,7 @@ using BuildZync.Contracts.Modules.Documents;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.AdminGovernance;
 using BuildZync.Infrastructure.Persistence;
+using BuildZync.Infrastructure.Workers;
 using BuildZync.Domain.Modules.Documents;
 using Microsoft.EntityFrameworkCore;
 

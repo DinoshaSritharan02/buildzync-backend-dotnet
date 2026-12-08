@@ -1,5 +1,7 @@
 using System.Security.Claims;
 using System.Security.Cryptography;
+using BuildZync.Api.Endpoints.Tender;
+using BuildZync.Application.Abstractions;
 using BuildZync.Application.Identity.Onboarding;
 using BuildZync.Application.Identity.Sessions;
 using BuildZync.Contracts;
@@ -7,9 +9,11 @@ using BuildZync.Contracts.Modules.Identity;
 using BuildZync.Domain.Modules.Identity;
 using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Infrastructure.Identity;
+using BuildZync.Infrastructure.Persistence;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Routing;
 using Microsoft.AspNetCore.WebUtilities;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -28,7 +32,7 @@ public sealed record ChangeMyPasswordRequest(
     string? CurrentPassword,
     string NewPassword);
 
-public sealed record DeleteMyAccountRequest(
+public sealed record DeactivateMyAccountRequest(
     string? CurrentPassword = null,
     string? ConfirmationText = null);
 
@@ -98,11 +102,11 @@ internal static class IdentityAuthEndpointHelpers
             .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
             .RequireCors("BuildZyncSessionBrowser");
 
-        endpoints.MapPost("/v1/me/delete-account", DeleteMyAccount)
+        endpoints.MapPost("/v1/me/deactivate-account", DeactivateMyAccount)
             .RequireAuthorization()
             .WithTags("Shared - Auth & Profile")
-            .WithName("DeleteMyAccount")
-            .WithSummary("Permanently deactivate and anonymize the authenticated account if no active projects are in progress")
+            .WithName("DeactivateMyAccount")
+            .WithSummary("Deactivate the authenticated account when no active projects are in progress")
             .Produces(StatusCodes.Status200OK)
             .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
             .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
@@ -191,7 +195,9 @@ internal static class IdentityAuthEndpointHelpers
             return SessionEndpoints.Problem(StatusCodes.Status401Unauthorized, "Account unavailable", "Canonical account could not be resolved.");
         }
 
-        return Results.Ok(MapAuthUserDto(summary.Value.User, summary.Value.Organisation, summary.Value.ProjectIds));
+        var avatarUrl = await IdentityAuthEndpointHelpers.ResolveAvatarDisplayUrlAsync(
+            summary.Value.User.AvatarUrl, context, cancellationToken);
+        return Results.Ok(MapAuthUserDto(summary.Value.User, summary.Value.Organisation, summary.Value.ProjectIds, avatarUrl));
     }
 
     private static async Task<IResult> UpdateCurrentUserProfile(
@@ -229,7 +235,8 @@ internal static class IdentityAuthEndpointHelpers
             return SessionEndpoints.Problem(StatusCodes.Status401Unauthorized, "Account unavailable", "Canonical account could not be resolved.");
         }
 
-        return Results.Ok(MapAuthUserDto(updated.Value.User, updated.Value.Organisation, updated.Value.ProjectIds));
+        var displayAvatarUrl = await ResolveAvatarDisplayUrlAsync(updated.Value.User.AvatarUrl, context, cancellationToken);
+        return Results.Ok(MapAuthUserDto(updated.Value.User, updated.Value.Organisation, updated.Value.ProjectIds, displayAvatarUrl));
     }
 
     private static async Task<IResult> GetMyLinkedIdentities(
@@ -316,9 +323,9 @@ internal static class IdentityAuthEndpointHelpers
             : MapLifecycleFailure(result);
     }
 
-    private static async Task<IResult> DeleteMyAccount(
+    private static async Task<IResult> DeactivateMyAccount(
         HttpContext context,
-        DeleteMyAccountRequest? request,
+        DeactivateMyAccountRequest? request,
         IConfiguration configuration,
         IActiveSessionStateResolver stateResolver,
         AccountLifecycleService lifecycleService,
@@ -331,11 +338,10 @@ internal static class IdentityAuthEndpointHelpers
             return SessionEndpoints.Problem(StatusCodes.Status401Unauthorized, "Authentication required", "A valid BuildZync session is required.");
         }
 
-        var result = await lifecycleService.DeleteAccountAsync(
+        var result = await lifecycleService.DeactivateAccountAsync(
             userId,
             request?.CurrentPassword,
             request?.ConfirmationText,
-            isSystemAutoDelete: false,
             DateTimeOffset.UtcNow,
             cancellationToken);
 
@@ -345,7 +351,7 @@ internal static class IdentityAuthEndpointHelpers
         }
 
         SessionEndpoints.ClearRefreshCookies(context.Response, SessionEndpoints.CreateRefreshCookieOptions(configuration));
-        return Results.Ok(new { ok = true, deleted = true });
+        return Results.Ok(new { ok = true, deactivated = true });
     }
 
     private static IResult MapLifecycleFailure(AccountLifecycleResult result)
@@ -680,8 +686,9 @@ internal static class IdentityAuthEndpointHelpers
         var projectIds = regService is not null
             ? (await regService.FindCurrentUserSummaryAsync(user.Id, cancellationToken))?.ProjectIds ?? Array.Empty<string>()
             : Array.Empty<string>();
+        var displayAvatarUrl = await ResolveAvatarDisplayUrlAsync(user.AvatarUrl, context, cancellationToken);
 
-        return Results.Ok(BuildSuccessSignInResponse(user, organisation, projectIds, createdSession, clientPlatform, activated));
+        return Results.Ok(BuildSuccessSignInResponse(user, organisation, projectIds, createdSession, clientPlatform, activated, displayAvatarUrl));
     }
 
     internal static void AppendBrowserCookies(
@@ -703,10 +710,71 @@ internal static class IdentityAuthEndpointHelpers
         }
     }
 
+    internal static async Task<string?> ResolveAvatarDisplayUrlAsync(
+        string? rawAvatarUrl,
+        HttpContext http,
+        CancellationToken cancellationToken)
+    {
+        var trimmed = rawAvatarUrl?.Trim();
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            return null;
+        }
+
+        const string downloadSuffix = "/download-url";
+        const string filesPrefix = "/v1/files/";
+        if (!trimmed.StartsWith(filesPrefix, StringComparison.OrdinalIgnoreCase)
+            || !trimmed.EndsWith(downloadSuffix, StringComparison.OrdinalIgnoreCase))
+        {
+            return trimmed;
+        }
+
+        var assetId = trimmed[filesPrefix.Length..^downloadSuffix.Length].Trim();
+        if (string.IsNullOrWhiteSpace(assetId))
+        {
+            return null;
+        }
+
+        var db = http.RequestServices.GetService<BuildZyncDbContext>();
+        var storage = http.RequestServices.GetService<IObjectStorageService>();
+        if (db is null || storage is null)
+        {
+            return trimmed;
+        }
+
+        var asset = await db.Set<BuildZync.Domain.Modules.Administration.FileAsset>()
+            .AsNoTracking()
+            .FirstOrDefaultAsync(f => f.Id == assetId && (f.StorageState == "Active" || f.StorageState == "Stored"), cancellationToken);
+        if (asset is null)
+        {
+            return null;
+        }
+
+        try
+        {
+            var fileName = asset.ObjectKey.Split('/').LastOrDefault() ?? "avatar";
+            var presigned = await storage.CreatePresignedDownloadAsync(
+                new PresignedDownloadRequest(asset.Id, asset.ObjectKey, fileName, asset.MimeType, Inline: true, TimeSpan.FromMinutes(30)),
+                cancellationToken);
+            if (!string.IsNullOrWhiteSpace(presigned.DownloadUrl))
+            {
+                var origin = $"{http.Request.Scheme}://{http.Request.Host}";
+                return presigned.DownloadUrl.StartsWith('/') ? $"{origin}{presigned.DownloadUrl}" : presigned.DownloadUrl;
+            }
+        }
+        catch
+        {
+            // Keep stored reference if presigning is temporarily unavailable
+        }
+
+        return trimmed;
+    }
+
     internal static ContractorAuthUserDto MapAuthUserDto(
         User user,
         Organisation? organisation,
-        IReadOnlyList<string> projectIds) =>
+        IReadOnlyList<string> projectIds,
+        string? resolvedAvatarUrl = null) =>
         new(
             Id: user.Id,
             Email: user.Email,
@@ -720,7 +788,7 @@ internal static class IdentityAuthEndpointHelpers
             District: user.Address,
             PreferredLanguage: user.PreferredLocale,
             UserCategory: string.Equals(user.AccountCategory, AccountCategories.ProjectOwner, StringComparison.Ordinal) ? "OWNER" : user.AccountCategory,
-            AvatarUrl: user.AvatarUrl);
+            AvatarUrl: resolvedAvatarUrl ?? user.AvatarUrl);
 
     private static ContractorSignInResponse BuildSuccessSignInResponse(
         User user,
@@ -728,7 +796,8 @@ internal static class IdentityAuthEndpointHelpers
         IReadOnlyList<string> projectIds,
         TrustedSessionCreationResult session,
         string clientPlatform,
-        bool activated)
+        bool activated,
+        string? resolvedAvatarUrl = null)
     {
         var redirect = user.AccountCategory switch
         {
@@ -745,7 +814,7 @@ internal static class IdentityAuthEndpointHelpers
                 AccessToken: session.AccessToken!,
                 RefreshToken: exposeRefreshInBody ? (session.RawRefreshToken ?? string.Empty) : string.Empty,
                 ExpiresAt: session.IdleExpiresAt ?? DateTimeOffset.UtcNow.AddMinutes(15),
-                User: MapAuthUserDto(user, organisation, projectIds)),
+                User: MapAuthUserDto(user, organisation, projectIds, resolvedAvatarUrl)),
             RequiresOtp: false,
             RequiresPasswordChange: false,
             UserId: user.Id,

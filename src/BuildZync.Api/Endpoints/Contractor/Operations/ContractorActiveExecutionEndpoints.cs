@@ -205,6 +205,7 @@ public static class ContractorActiveExecutionEndpoints
             UpdatedAt = now
         };
         db.Set<ProjectTask>().Add(task);
+        await EnsureSupervisorProjectAccessForTaskAsync(db, orgId!, projectId, actor.UserId, assigneeId, now, ct);
         await db.SaveChangesAsync(ct);
 
         var users = new Dictionary<string, string>();
@@ -259,6 +260,65 @@ public static class ContractorActiveExecutionEndpoints
             .Select(inv => inv.AcceptedUserId)
             .FirstOrDefaultAsync(ct);
         return !string.IsNullOrWhiteSpace(acceptedUserId) ? acceptedUserId : null;
+    }
+
+    private static async Task EnsureSupervisorProjectAccessForTaskAsync(
+        BuildZyncDbContext db,
+        string orgId,
+        string projectId,
+        string pmUserId,
+        string? assigneeUserId,
+        DateTimeOffset now,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(assigneeUserId))
+        {
+            return;
+        }
+
+        var assignee = await db.Users.AsNoTracking()
+            .FirstOrDefaultAsync(u => u.Id == assigneeUserId, ct);
+        if (assignee is null
+            || (assignee.AccountCategory != AccountCategories.SiteSupervisor
+                && !string.Equals(assignee.AccountCategory, "SiteEngineer", StringComparison.Ordinal)))
+        {
+            return;
+        }
+
+        var hasStaffGrant = await db.Set<StaffAssignment>()
+            .AnyAsync(a => a.ProjectId == projectId && a.UserId == assignee.Id && a.IsActive && a.RevokedAt == null, ct);
+        if (!hasStaffGrant)
+        {
+            db.Set<StaffAssignment>().Add(new StaffAssignment
+            {
+                Id = "asg_" + Guid.NewGuid().ToString("N")[..14],
+                OrgId = orgId,
+                UserId = assignee.Id,
+                ProjectId = projectId,
+                AssignedRole = assignee.AccountCategory,
+                AssignedByUserId = pmUserId,
+                IsActive = true,
+                AssignedAt = now
+            });
+        }
+
+        var hasMembership = await db.Set<BuildZync.Domain.Modules.Projects.ProjectMembership>()
+            .AnyAsync(m => m.ProjectId == projectId && m.UserId == assignee.Id && m.Status == "Active", ct);
+        if (!hasMembership)
+        {
+            db.Set<BuildZync.Domain.Modules.Projects.ProjectMembership>().Add(
+                new BuildZync.Domain.Modules.Projects.ProjectMembership
+                {
+                    Id = "pmm_" + Guid.NewGuid().ToString("N")[..14],
+                    ProjectId = projectId,
+                    UserId = assignee.Id,
+                    OrgId = orgId,
+                    Role = assignee.AccountCategory,
+                    Status = "Active",
+                    StartsAt = now,
+                    CreatedAt = now
+                });
+        }
     }
 
     private static async Task<IResult> UpdateMilestone(
@@ -375,6 +435,7 @@ public static class ContractorActiveExecutionEndpoints
         }
         task.UpdatedAt = DateTimeOffset.UtcNow;
         task.RowVersion += 1;
+        await EnsureSupervisorProjectAccessForTaskAsync(db, orgId, projectId, actor.UserId, task.AssignedToUserId, task.UpdatedAt, ct);
         await db.SaveChangesAsync(ct);
 
         var users = new Dictionary<string, string>();

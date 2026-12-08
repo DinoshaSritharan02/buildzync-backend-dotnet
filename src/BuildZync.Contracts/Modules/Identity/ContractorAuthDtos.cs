@@ -206,7 +206,8 @@ public sealed record CreateStaffInvitationRequest(
     string? PhoneNumber = null,
     string Role = "SiteSupervisor",
     IReadOnlyList<string>? AssignedProjectIds = null,
-    string? ScopePreset = null);
+    string? ScopePreset = null,
+    string? AvatarUrl = null);
 
 public sealed record RevokeStaffAccessRequest(string Reason);
 
@@ -223,7 +224,8 @@ public sealed record ContractorSupervisorDto(
     DateTimeOffset? LastLoginAt,
     IReadOnlyList<string> AssignedProjectIds,
     IReadOnlyList<string> AssignedProjectNames,
-    string? UserId = null);
+    string? UserId = null,
+    string? AvatarUrl = null);
 
 public sealed record ContractorStaffAssignmentDto(
     string Id,

@@ -94,7 +94,8 @@ public static class BuildZyncPersistenceRegistration
         services.AddHostedService<ProjectActivationOutboxDispatcher>();
         services.AddHostedService<NotificationOutboxDispatcher>();
         services.AddHostedService<FileDeletionWorker>();
-        services.AddHostedService<InactiveAccountCleanupWorker>();
+        services.AddScoped<ExpiredTenderCleanupService>();
+        services.AddHostedService<ExpiredTenderCleanupWorker>();
         services.AddSingleton<IActivationTransactionHook, NoOpActivationTransactionHook>();
         services.AddSingleton<IAdminMfaChallengeDispatcher, RedactingAdminMfaChallengeDispatcher>();
 

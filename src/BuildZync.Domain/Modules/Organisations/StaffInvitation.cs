@@ -32,6 +32,8 @@ public class StaffInvitation
 
     public DateTimeOffset? RevokedAt { get; set; }
 
+    public string? AvatarUrl { get; set; }
+
     public string AssignedProjectIdsJson { get; set; } = "[]";
 
     public static IReadOnlyList<string> ParseAssignedProjectIds(string? json)
