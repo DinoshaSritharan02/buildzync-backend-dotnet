@@ -20,7 +20,7 @@ namespace BuildZync.Api.Endpoints.Tender;
 public sealed record CreateWbsMilestoneInput(string Title, string? PhaseName = null, string? TargetCompletionDate = null);
 public sealed record UpdateWbsMilestoneInput(string Title, string? PhaseName = null, string? TargetCompletionDate = null);
 public sealed record CreateWbsTaskInput(string MilestoneId, string Title, string? Description = null, string? AssignedSupervisorId = null, string? AssigneeName = null, string? DueDate = null, string? InstructionText = null, bool IsRectificationTask = false, string? ParentTaskId = null);
-public sealed record UpdateWbsTaskInput(string Title, string? Description = null, string? AssignedSupervisorId = null, string? DueDate = null);
+public sealed record UpdateWbsTaskInput(string Title, string? Description = null, string? AssignedSupervisorId = null, string? DueDate = null, string? InstructionText = null);
 public sealed record TaskReturnInput(string Reason);
 public sealed record TaskRectifyInput(string Title, string InstructionText);
 public sealed record UploadProjectDocumentInput(string? DocId = null, string? Title = null, string Category = "Architectural", string Revision = "v1.0", string FileName = "document.pdf", long? FileSizeBytes = null, string? FileMimeType = null, string? FileUrl = null, bool RequiresAcknowledgement = false, bool PublishImmediately = false, string? FileAssetId = null);
@@ -182,7 +182,7 @@ public static class ContractorActiveExecutionEndpoints
             db.Set<Milestone>().Add(ms);
         }
 
-        string? assigneeId = await ResolveAssigneeIdAsync(db, orgId!, input.AssignedSupervisorId, ct);
+        string? assigneeId = await ResolveAssigneeIdAsync(db, orgId!, projectId, input.AssignedSupervisorId, ct);
 
         var count = await db.Set<ProjectTask>().CountAsync(t => t.ProjectId == projectId, ct);
         var now = DateTimeOffset.UtcNow;
@@ -206,6 +206,25 @@ public static class ContractorActiveExecutionEndpoints
         };
         db.Set<ProjectTask>().Add(task);
         await EnsureSupervisorProjectAccessForTaskAsync(db, orgId!, projectId, actor.UserId, assigneeId, now, ct);
+
+        var directiveText = string.IsNullOrWhiteSpace(input.InstructionText) ? null : input.InstructionText.Trim();
+        var directivesByTaskId = new Dictionary<string, string>(StringComparer.Ordinal);
+        if (directiveText is not null)
+        {
+            db.Set<TaskStateEvent>().Add(new TaskStateEvent
+            {
+                Id = "tse_" + Guid.NewGuid().ToString("N")[..14],
+                TaskId = task.Id,
+                ProjectId = projectId,
+                EventType = "DirectiveIssued",
+                FromState = task.Status,
+                ToState = task.Status,
+                ActorUserId = actor.UserId,
+                Reason = directiveText,
+                OccurredAt = now
+            });
+            directivesByTaskId[task.Id] = directiveText;
+        }
         await db.SaveChangesAsync(ct);
 
         var users = new Dictionary<string, string>();
@@ -214,7 +233,7 @@ public static class ContractorActiveExecutionEndpoints
             var nm = await db.Users.Where(u => u.Id == assigneeId).Select(u => u.FullName).FirstOrDefaultAsync(ct);
             if (nm is not null) users[assigneeId] = nm;
         }
-        return Results.Created($"/v1/contractor/projects/{projectId}/tasks/{task.Id}", ContractorOperationsEndpoints.MapProjectTaskPublic(task, users));
+        return Results.Created($"/v1/contractor/projects/{projectId}/tasks/{task.Id}", ContractorOperationsEndpoints.MapProjectTaskPublic(task, users, directivesByTaskId));
     }
 
     private static bool IsMilestonePendingForEdit(Milestone ms) =>
@@ -234,6 +253,7 @@ public static class ContractorActiveExecutionEndpoints
     private static async Task<string?> ResolveAssigneeIdAsync(
         BuildZyncDbContext db,
         string orgId,
+        string projectId,
         string? assignedSupervisorId,
         CancellationToken ct)
     {
@@ -254,12 +274,41 @@ public static class ContractorActiveExecutionEndpoints
             return candidateId;
         }
 
-        var acceptedUserId = await db.Set<StaffInvitation>()
-            .AsNoTracking()
-            .Where(inv => inv.Id == candidateId && inv.OrgId == orgId && inv.AcceptedUserId != null)
-            .Select(inv => inv.AcceptedUserId)
-            .FirstOrDefaultAsync(ct);
-        return !string.IsNullOrWhiteSpace(acceptedUserId) ? acceptedUserId : null;
+        var invitation = await db.Set<StaffInvitation>()
+            .FirstOrDefaultAsync(inv => inv.Id == candidateId && inv.OrgId == orgId, ct);
+        if (invitation is null)
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(invitation.AcceptedUserId))
+        {
+            return invitation.AcceptedUserId;
+        }
+
+        var normalizedEmail = (invitation.Email ?? string.Empty).Trim().ToLowerInvariant();
+        if (!string.IsNullOrWhiteSpace(normalizedEmail))
+        {
+            var matchingUserId = await db.Users.AsNoTracking()
+                .Where(u => u.Email.ToLower() == normalizedEmail && u.OrganisationId == orgId)
+                .Select(u => u.Id)
+                .FirstOrDefaultAsync(ct);
+            if (!string.IsNullOrWhiteSpace(matchingUserId))
+            {
+                invitation.AcceptedUserId = matchingUserId;
+                invitation.Status = "Accepted";
+                invitation.AcceptedAt ??= DateTimeOffset.UtcNow;
+                return matchingUserId;
+            }
+        }
+
+        var pendingProjectIds = StaffInvitation.ParseAssignedProjectIds(invitation.AssignedProjectIdsJson).ToList();
+        if (!pendingProjectIds.Contains(projectId, StringComparer.Ordinal))
+        {
+            pendingProjectIds.Add(projectId);
+            invitation.AssignedProjectIdsJson = StaffInvitation.SerializeAssignedProjectIds(pendingProjectIds);
+        }
+        return null;
     }
 
     private static async Task EnsureSupervisorProjectAccessForTaskAsync(
@@ -427,7 +476,7 @@ public static class ContractorActiveExecutionEndpoints
         {
             task.AssignedToUserId = string.IsNullOrWhiteSpace(input.AssignedSupervisorId)
                 ? null
-                : await ResolveAssigneeIdAsync(db, orgId, input.AssignedSupervisorId, ct) ?? task.AssignedToUserId;
+                : await ResolveAssigneeIdAsync(db, orgId, projectId, input.AssignedSupervisorId, ct) ?? task.AssignedToUserId;
         }
         if (!string.IsNullOrWhiteSpace(input.DueDate) && DateOnly.TryParse(input.DueDate, out var dd))
         {
@@ -436,6 +485,21 @@ public static class ContractorActiveExecutionEndpoints
         task.UpdatedAt = DateTimeOffset.UtcNow;
         task.RowVersion += 1;
         await EnsureSupervisorProjectAccessForTaskAsync(db, orgId, projectId, actor.UserId, task.AssignedToUserId, task.UpdatedAt, ct);
+        if (!string.IsNullOrWhiteSpace(input.InstructionText))
+        {
+            db.Set<TaskStateEvent>().Add(new TaskStateEvent
+            {
+                Id = "tse_" + Guid.NewGuid().ToString("N")[..14],
+                TaskId = task.Id,
+                ProjectId = projectId,
+                EventType = "DirectiveIssued",
+                FromState = task.Status,
+                ToState = task.Status,
+                ActorUserId = actor.UserId,
+                Reason = input.InstructionText.Trim(),
+                OccurredAt = task.UpdatedAt
+            });
+        }
         await db.SaveChangesAsync(ct);
 
         var users = new Dictionary<string, string>();
@@ -444,7 +508,8 @@ public static class ContractorActiveExecutionEndpoints
             var nm = await db.Users.Where(u => u.Id == task.AssignedToUserId).Select(u => u.FullName).FirstOrDefaultAsync(ct);
             if (nm is not null) users[task.AssignedToUserId] = nm;
         }
-        return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(task, users));
+        var directivesByTaskId = await ContractorOperationsEndpoints.LoadTaskDirectivesAsync(db, projectId, ct);
+        return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(task, users, directivesByTaskId));
     }
 
     private static async Task<IResult> PublishTaskToOwner(string projectId, string taskId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
@@ -644,6 +709,7 @@ public static class ContractorActiveExecutionEndpoints
         db.Set<ProjectTask>().Add(rect);
         parent.RectificationSubtaskId = rect.Id;
         parent.UpdatedAt = now;
+        await EnsureSupervisorProjectAccessForTaskAsync(db, orgId!, projectId, actor.UserId, rect.AssignedToUserId, now, ct);
 
         db.Set<TaskDefectEvent>().Add(new TaskDefectEvent
         {
@@ -657,6 +723,22 @@ public static class ContractorActiveExecutionEndpoints
             RectificationTaskId = rect.Id,
             CreatedAt = now
         });
+
+        if (!string.IsNullOrWhiteSpace(input.InstructionText))
+        {
+            db.Set<TaskStateEvent>().Add(new TaskStateEvent
+            {
+                Id = "tse_" + Guid.NewGuid().ToString("N")[..14],
+                TaskId = rect.Id,
+                ProjectId = projectId,
+                EventType = "DirectiveIssued",
+                FromState = rect.Status,
+                ToState = rect.Status,
+                ActorUserId = actor.UserId,
+                Reason = input.InstructionText.Trim(),
+                OccurredAt = now
+            });
+        }
 
         if (!string.IsNullOrWhiteSpace(rect.AssignedToUserId))
         {

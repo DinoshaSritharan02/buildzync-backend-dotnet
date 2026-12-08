@@ -88,6 +88,7 @@ public static class SupervisorOperationsEndpoints
             ? new Dictionary<string, string>()
             : await db.Users.AsNoTracking().Where(u => userIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
         var workerById = workers.ToDictionary(w => w.Id);
+        var taskDirectives = await ContractorOperationsEndpoints.LoadTaskDirectivesAsync(db, projectId, ct);
 
         var mappedWorkers = workers.Select(w => MapSiteWorkerDto(w, projectId, isPm)).ToArray();
         var mappedAttendance = attendance.Select(a =>
@@ -97,7 +98,7 @@ public static class SupervisorOperationsEndpoints
         }).ToArray();
         var mappedMuster = muster.Select(m => MapMusterDto(m, users)).ToArray();
         var mappedReports = dailyReports.Select(d => MapDailyReportDto(d, users)).ToArray();
-        var mappedTasks = tasks.Select(t => ContractorOperationsEndpoints.MapProjectTaskPublic(t, users)).ToArray();
+        var mappedTasks = tasks.Select(t => ContractorOperationsEndpoints.MapProjectTaskPublic(t, users, taskDirectives)).ToArray();
 
         return Results.Ok(new
         {

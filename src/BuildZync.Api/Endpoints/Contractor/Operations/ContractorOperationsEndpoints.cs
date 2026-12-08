@@ -397,14 +397,21 @@ public static class ContractorOperationsEndpoints
 
         var owner = project.OwnerUserId is not null ? await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == project.OwnerUserId, ct) : null;
         var milestones = await db.Set<Milestone>().AsNoTracking().Where(m => m.ProjectId == projectId).OrderBy(m => m.SequenceOrder).ToListAsync(ct);
-        var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => t.ProjectId == projectId).OrderBy(t => t.TaskCode).ToListAsync(ct);
+        var tasksQuery = db.Set<ProjectTask>().AsNoTracking().Where(t => t.ProjectId == projectId);
+        if (actor.Role == ActorRole.SiteSupervisor)
+        {
+            tasksQuery = tasksQuery.Where(t => t.AssignedToUserId == actor.UserId);
+        }
+        var tasks = await tasksQuery.OrderBy(t => t.TaskCode).ToListAsync(ct);
         var supervisorIds = tasks.Where(t => t.AssignedToUserId is not null).Select(t => t.AssignedToUserId!).Distinct().ToArray();
         var users = await db.Users.AsNoTracking().Where(u => supervisorIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+
+        var taskDirectives = await LoadTaskDirectivesAsync(db, projectId, ct);
 
         var projectProgress = ProjectProgressCalculator.Compute(project.Status, milestones, tasks);
         var milestoneDtos = milestones.Select(m =>
         {
-            var mTasks = tasks.Where(t => t.MilestoneId == m.Id).Select(t => MapProjectTask(t, users)).ToArray();
+            var mTasks = tasks.Where(t => t.MilestoneId == m.Id).Select(t => MapProjectTask(t, users, taskDirectives)).ToArray();
             projectProgress.ByMilestone.TryGetValue(m.Id, out var msProg);
             var pct = msProg is not null
                 ? (int)Math.Round(msProg.ReportedProgress)
@@ -448,7 +455,7 @@ public static class ContractorOperationsEndpoints
                 coverImageUrl = wsCoverUrl
             },
             milestones = milestoneDtos,
-            tasks = tasks.Select(t => MapProjectTask(t, users)).ToArray()
+            tasks = tasks.Select(t => MapProjectTask(t, users, taskDirectives)).ToArray()
         });
     }
 
@@ -570,14 +577,25 @@ public static class ContractorOperationsEndpoints
             };
         }).ToList();
 
-        foreach (var inv in invitations.Where(i => i.Status == "Pending"))
+        var seenEmails = new HashSet<string>(
+            staffUsers.Select(u => (u.Email ?? string.Empty).Trim()).Where(e => !string.IsNullOrWhiteSpace(e)),
+            StringComparer.OrdinalIgnoreCase);
+
+        foreach (var inv in invitations
+            .Where(i => i.Status == "Pending" && i.RevokedAt == null)
+            .OrderByDescending(i => i.CreatedAt))
         {
+            var invEmail = (inv.Email ?? string.Empty).Trim();
+            if (!string.IsNullOrWhiteSpace(invEmail) && !seenEmails.Add(invEmail))
+            {
+                continue;
+            }
             var invProjIds = StaffInvitation.ParseAssignedProjectIds(inv.AssignedProjectIdsJson).ToArray();
             supervisors.Add(new
             {
                 id = inv.Id,
                 fullName = inv.FullName,
-                email = inv.Email,
+                email = inv.Email ?? string.Empty,
                 phoneNumber = (string?)inv.Phone,
                 role = inv.Role,
                 status = "InvitationPending",
@@ -635,6 +653,18 @@ public static class ContractorOperationsEndpoints
         }
 
         var now = DateTimeOffset.UtcNow;
+        var existingInvites = await db.Set<StaffInvitation>()
+            .Where(i => i.OrgId == orgId && i.Email.ToLower() == email && i.Status == "Pending" && i.RevokedAt == null)
+            .ToListAsync(ct);
+        if (existingInvites.Any(i => i.ExpiresAt > now))
+        {
+            return Results.Conflict(new { ok = false, error = "A pending invitation already exists for this work email. Use Resend Invitation if needed." });
+        }
+        foreach (var staleInvite in existingInvites)
+        {
+            staleInvite.Status = "Expired";
+        }
+
         var rawToken = Guid.NewGuid().ToString("N") + Guid.NewGuid().ToString("N")[..16];
         var invite = new StaffInvitation
         {
@@ -2167,12 +2197,44 @@ public static class ContractorOperationsEndpoints
         });
     }
 
-    internal static object MapProjectTaskPublic(ProjectTask t, Dictionary<string, string> users) => MapProjectTask(t, users);
+    internal static async Task<Dictionary<string, string>> LoadTaskDirectivesAsync(
+        BuildZyncDbContext db,
+        string projectId,
+        CancellationToken ct)
+    {
+        var events = await db.Set<TaskStateEvent>()
+            .AsNoTracking()
+            .Where(e => e.ProjectId == projectId && e.EventType == "DirectiveIssued" && e.Reason != null)
+            .OrderByDescending(e => e.OccurredAt)
+            .ToListAsync(ct);
 
-    private static object MapProjectTask(ProjectTask t, Dictionary<string, string> users)
+        var directives = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var evt in events)
+        {
+            if (!directives.ContainsKey(evt.TaskId) && !string.IsNullOrWhiteSpace(evt.Reason))
+            {
+                directives[evt.TaskId] = evt.Reason.Trim();
+            }
+        }
+        return directives;
+    }
+
+    internal static object MapProjectTaskPublic(
+        ProjectTask t,
+        Dictionary<string, string> users,
+        Dictionary<string, string>? directivesByTaskId = null) =>
+        MapProjectTask(t, users, directivesByTaskId);
+
+    private static object MapProjectTask(
+        ProjectTask t,
+        Dictionary<string, string> users,
+        Dictionary<string, string>? directivesByTaskId = null)
     {
         string[] evidencePhotos = [];
         try { evidencePhotos = JsonSerializer.Deserialize<string[]>(t.EvidencePhotos, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? []; } catch (JsonException) { }
+        var directiveText = directivesByTaskId is not null && directivesByTaskId.TryGetValue(t.Id, out var dir)
+            ? dir
+            : null;
         var status = t.OwnerAccepted
             ? "Accepted"
             : t.OwnerIssueStatus == "Flagged"
@@ -2192,8 +2254,10 @@ public static class ContractorOperationsEndpoints
             id = t.Id,
             projectId = t.ProjectId,
             milestoneId = t.MilestoneId,
+            taskCode = t.TaskCode,
             title = t.Title,
             description = t.Description ?? string.Empty,
+            instructionText = directiveText,
             reportedPercentage = t.CompletionPct,
             publishedPercentage = t.PublishedToOwner ? t.CompletionPct : 0,
             acceptedPercentage = t.OwnerAccepted ? 100 : 0,
