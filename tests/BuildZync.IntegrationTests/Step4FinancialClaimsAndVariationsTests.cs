@@ -363,7 +363,6 @@ public sealed class Step4FinancialClaimsAndVariationsTests
         Assert.Equal("ms_s4_2", laborExp.GetProperty("milestoneId").GetString());
         Assert.Equal(5500m, laborExp.GetProperty("amountLkr").GetDecimal());
     }
-
     private static async Task SeedFinancialScenarioAsync(IServiceProvider services)
     {
         using var scope = services.CreateScope();

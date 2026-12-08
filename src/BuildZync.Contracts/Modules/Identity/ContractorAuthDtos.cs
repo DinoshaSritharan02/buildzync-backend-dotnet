@@ -130,7 +130,8 @@ public sealed record GoogleCompleteOnboardingRequest(
     string? ClientPlatform = null,
     string? UserCategory = null,
     GoogleOnboardingProfileDto? Profile = null,
-    string? ConsentVersion = null);
+    string? ConsentVersion = null,
+    string? Password = null);
 
 public sealed record MobileOwnerSessionResponse(
     string UserId,

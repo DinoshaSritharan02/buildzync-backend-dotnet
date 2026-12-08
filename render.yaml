@@ -35,6 +35,12 @@ services:
         sync: false
       - key: BuildZync__Email__FromAddress
         sync: false
+      - key: BuildZync__Email__VerificationProvider
+        sync: false
+      - key: BuildZync__Email__VerificationApiKey
+        sync: false
+      - key: BuildZync__Email__BrevoWebhookToken
+        sync: false
       - key: Gemini__ApiKey
         sync: false
       - key: BuildZync__Storage__R2__AccountId

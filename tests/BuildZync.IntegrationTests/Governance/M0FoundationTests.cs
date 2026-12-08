@@ -109,10 +109,16 @@ public class M0FoundationTests
                 "agreements" => table.Columns.Count + 4,
                 "staff_invitations" => table.Columns.Count + 1,
                 "daily_site_reports" => table.Columns.Count + 1,
-                "variation_requests" => table.Columns.Count + 2,
+                "variation_requests" => table.Columns.Count + 3,
                 "external_payment_records" => table.Columns.Count + 1,
                 "digital_handovers" => table.Columns.Count + 5,
                 "project_chat_messages" => table.Columns.Count + 1,
+                "workforce_members" => table.Columns.Count + 1,
+                "attendance_records" => table.Columns.Count + 6,
+                "material_requests" => table.Columns.Count + 2,
+                "external_purchase_orders" => table.Columns.Count + 5,
+                "contractor_expenses" => table.Columns.Count + 1,
+                "owner_decision_items" => table.Columns.Count + 1,
                 _ => table.Columns.Count
             };
             Assert.Equal(expectedCount, entityType.GetProperties().Count());
@@ -362,7 +368,7 @@ public class M0FoundationTests
             98 => "ABE75D24D7BCDD888F00B1262BEA1D42C77FF244EFF8D148ED6EBD5E3761AE14",
             99 => "7A858A5B8429CCF28038D03DED6E4C71312F28AE4D8371D6B209BBD68AF18D1C",
             100 => "428E80310679B03440A30980EE47E74E2ACACD1022675A5C2C51785DD60252CF",
-            101 => "B293A467D07B32A6A9ED006D006BEF21847881297CDB2564C86809B79C3E8EE3",
+            101 => "41419D524E19EC3E563DEF7EECA016701A7C478F936B91EB1E2F6CCCD542DB6A",
             _ => "66F63E19569AAB3A1972864F47154BBD5B664BFA82F0FD84DB5E6A9E486B2FA8"
         };
         Assert.Equal(expectedHash, HashFile(snapshotPath));

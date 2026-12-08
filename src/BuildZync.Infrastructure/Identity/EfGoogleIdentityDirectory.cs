@@ -87,11 +87,11 @@ public sealed class EfGoogleIdentityDirectory : IGoogleIdentityDirectory
     {
         var normalized = email.Trim().ToLowerInvariant();
         var existingUser = _dbContext.Users
-            .AsNoTracking()
             .FirstOrDefault(u => u.Email.ToLower() == normalized);
 
         if (existingUser is null
-            || existingUser.AccountState != AccountStates.Active)
+            || (existingUser.AccountState != AccountStates.Active
+                && existingUser.AccountState != AccountStates.Pending))
         {
             return null;
         }
@@ -116,6 +116,14 @@ public sealed class EfGoogleIdentityDirectory : IGoogleIdentityDirectory
         if (alreadyHasActiveGoogleLink)
         {
             return null;
+        }
+
+        if (existingUser.AccountState == AccountStates.Pending)
+        {
+            // Google cryptographically verified email ownership (email_verified=true),
+            // which satisfies email verification for self-registered Owner/Contractor accounts.
+            existingUser.AccountState = AccountStates.Active;
+            existingUser.LastLoginAt = now;
         }
 
         var link = new UserExternalIdentity

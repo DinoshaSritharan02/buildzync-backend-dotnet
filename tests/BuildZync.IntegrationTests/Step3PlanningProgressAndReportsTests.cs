@@ -209,7 +209,6 @@ public sealed class Step3PlanningProgressAndReportsTests
         });
         Assert.Equal(HttpStatusCode.Conflict, patchMsLocked.StatusCode);
     }
-
     private static async Task SeedWorkspaceAsync(IServiceProvider services)
     {
         using var scope = services.CreateScope();

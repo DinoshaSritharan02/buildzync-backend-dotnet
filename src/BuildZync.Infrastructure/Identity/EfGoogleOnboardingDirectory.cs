@@ -195,7 +195,8 @@ public sealed class EfGoogleOnboardingDirectory(
         string? district,
         string? preferredLanguage,
         DateTimeOffset now,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        string? passwordHash = null)
     {
         var user = await dbContext.Users.SingleOrDefaultAsync(u => u.Id == userId, cancellationToken);
         if (user is null)
@@ -205,6 +206,13 @@ public sealed class EfGoogleOnboardingDirectory(
 
         user.AccountState = AccountStates.Active;
         user.LastLoginAt = now;
+        if (!string.IsNullOrWhiteSpace(passwordHash))
+        {
+            user.PasswordHash = passwordHash;
+            user.MustChangePassword = false;
+            user.FailedLoginAttempts = 0;
+        }
+
         if (!string.IsNullOrWhiteSpace(district))
         {
             user.Address = district.Trim();

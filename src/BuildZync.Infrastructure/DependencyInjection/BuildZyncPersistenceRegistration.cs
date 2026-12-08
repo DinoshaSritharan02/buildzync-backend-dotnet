@@ -81,8 +81,10 @@ public static class BuildZyncPersistenceRegistration
         services.AddHostedService(sp => sp.GetRequiredService<OtpEmailBackgroundDispatcher>());
         services.AddScoped<DevLoggingOtpNotificationSink>();
         services.AddScoped<IOtpNotificationSink>(sp => sp.GetRequiredService<DevLoggingOtpNotificationSink>());
+        services.AddSingleton<IEmailDeliverabilityValidator, DnsAndApiEmailDeliverabilityValidator>();
         services.AddScoped<IContractorRegistrationWorkspace, EfContractorRegistrationWorkspace>();
         services.AddScoped<ContractorRegistrationService>();
+        services.AddScoped<AccountLifecycleService>();
         services.AddScoped<EfGoogleOnboardingDirectory>();
         services.AddScoped<IOnboardingDirectory>(sp => sp.GetRequiredService<EfGoogleOnboardingDirectory>());
         services.AddScoped<EfGoogleOnboardingService>();
@@ -92,6 +94,7 @@ public static class BuildZyncPersistenceRegistration
         services.AddHostedService<ProjectActivationOutboxDispatcher>();
         services.AddHostedService<NotificationOutboxDispatcher>();
         services.AddHostedService<FileDeletionWorker>();
+        services.AddHostedService<InactiveAccountCleanupWorker>();
         services.AddSingleton<IActivationTransactionHook, NoOpActivationTransactionHook>();
         services.AddSingleton<IAdminMfaChallengeDispatcher, RedactingAdminMfaChallengeDispatcher>();
 

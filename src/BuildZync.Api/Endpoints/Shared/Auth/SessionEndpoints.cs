@@ -456,7 +456,7 @@ public static class SessionEndpoints
         context.Request.Cookies.ContainsKey(StandardRefreshCookie)
         || context.Request.Cookies.ContainsKey(AdminRefreshCookie);
 
-    private static void ClearRefreshCookies(HttpResponse response, CookieOptions refreshCookieOptions, string? portalHint = null)
+    internal static void ClearRefreshCookies(HttpResponse response, CookieOptions refreshCookieOptions, string? portalHint = null)
     {
         string[] cookiesToClear = portalHint?.ToUpperInvariant() switch
         {

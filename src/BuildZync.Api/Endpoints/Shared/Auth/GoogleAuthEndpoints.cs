@@ -365,6 +365,24 @@ public static class GoogleAuthEndpoints
         resolvedDistrict = string.IsNullOrWhiteSpace(resolvedDistrict) ? "Colombo" : resolvedDistrict.Trim();
         var now = DateTimeOffset.UtcNow;
 
+        string? passwordHash = null;
+        if (!string.IsNullOrWhiteSpace(request.Password))
+        {
+            if (request.Password.Trim().Length < 8)
+            {
+                return SessionEndpoints.Problem(
+                    StatusCodes.Status400BadRequest,
+                    "Invalid password",
+                    "Password must be at least 8 characters long.");
+            }
+
+            var passwordHasher = services.GetService<IContractorPasswordHasher>();
+            if (passwordHasher is not null)
+            {
+                passwordHash = passwordHasher.HashPassword(request.Password);
+            }
+        }
+
         OnboardingResult onboardingResult;
         if (string.Equals(ticket.RequestedCategory, GoogleWireCategories.Owner, StringComparison.Ordinal)
             || string.Equals(request.UserCategory, GoogleWireCategories.Owner, StringComparison.OrdinalIgnoreCase))
@@ -416,7 +434,8 @@ public static class GoogleAuthEndpoints
             resolvedDistrict,
             request.Profile?.PreferredLanguage,
             DateTimeOffset.UtcNow,
-            cancellationToken);
+            cancellationToken,
+            passwordHash);
 
         var clientPlatform = request.ClientPlatform ?? platform;
         var createdSession = await sessionService.CreateSessionAsync(

@@ -26,7 +26,7 @@ public class M0SchemaGovernanceTests
         var inventory = SchemaChangeGovernance.InspectRepository(FindRepositoryRoot(), expectedTableCount: 101);
 
         Assert.True(inventory.Accepted, inventory.Reason);
-        Assert.Equal(24, inventory.MigrationIds.Count);
+        Assert.Equal(25, inventory.MigrationIds.Count);
         Assert.EndsWith("_AddOidcLoginAttempts", inventory.MigrationIds[16], StringComparison.Ordinal);
         Assert.EndsWith("_AddM102SessionFamilySecurityState", inventory.MigrationIds[17], StringComparison.Ordinal);
         Assert.EndsWith("_AddM3ActivationOutboxAndConfirmationState", inventory.MigrationIds[18], StringComparison.Ordinal);
@@ -35,6 +35,7 @@ public class M0SchemaGovernanceTests
         Assert.EndsWith("_AddStaffInvitationAssignedProjectIds", inventory.MigrationIds[21], StringComparison.Ordinal);
         Assert.EndsWith("_AddOrganisationFeaturedOnLanding", inventory.MigrationIds[22], StringComparison.Ordinal);
         Assert.EndsWith("_AddStep1SchemaHardening", inventory.MigrationIds[23], StringComparison.Ordinal);
+        Assert.EndsWith("_AddPayrollAndProcurementStageLifecycle", inventory.MigrationIds[24], StringComparison.Ordinal);
     }
 
     [Fact]

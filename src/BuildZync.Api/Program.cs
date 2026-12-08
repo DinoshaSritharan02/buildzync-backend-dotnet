@@ -277,6 +277,7 @@ app.UseAuthorization();
 // Infrastructure, Object Storage & Health
 app.MapBuildZyncHealth();
 app.MapFileStorageEndpoints();
+app.MapMobileReleaseAndWebhookEndpoints();
 
 // Shared Identity & Session Endpoints
 app.MapGoogleAuthEndpoints();

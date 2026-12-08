@@ -25,7 +25,8 @@ public sealed record CompleteGoogleOnboardingCommand(
     string? HeadOfficeAddress,
     string? ClientSuppliedRole,
     string? ConsentVersion,
-    DateTimeOffset Now);
+    DateTimeOffset Now,
+    string? Password = null);
 
 public sealed record CompleteGoogleOnboardingOutcome(
     bool Succeeded,
@@ -43,7 +44,8 @@ public sealed record CompleteGoogleOnboardingOutcome(
 public sealed class EfGoogleOnboardingService(
     BuildZyncDbContext dbContext,
     IOidcLoginAttemptStore attemptStore,
-    ITrustedSessionCreationService sessionCreator)
+    ITrustedSessionCreationService sessionCreator,
+    IContractorPasswordHasher? passwordHasher = null)
 {
     public async Task<CompleteGoogleOnboardingOutcome> CompleteAsync(
         CompleteGoogleOnboardingCommand command,
@@ -64,6 +66,20 @@ public sealed class EfGoogleOnboardingService(
             || string.IsNullOrWhiteSpace(command.Phone))
         {
             return Fail(OnboardingRejection.MissingFields, "FullName, Email, and Phone are required.");
+        }
+
+        string? passwordHash = null;
+        if (!string.IsNullOrWhiteSpace(command.Password))
+        {
+            if (command.Password.Trim().Length < 8)
+            {
+                return Fail(OnboardingRejection.MissingFields, "Password must be at least 8 characters long.");
+            }
+
+            if (passwordHasher is not null)
+            {
+                passwordHash = passwordHasher.HashPassword(command.Password);
+            }
         }
 
         var normalizedEmail = command.Email.Trim();
@@ -209,6 +225,8 @@ public sealed class EfGoogleOnboardingService(
             FullName = command.FullName.Trim(),
             Email = normalizedEmail,
             Phone = command.Phone.Trim(),
+            PasswordHash = passwordHash,
+            MustChangePassword = false,
             AccountCategory = canonicalCategory,
             AccountState = AccountStates.Active,
             OrganisationId = null,

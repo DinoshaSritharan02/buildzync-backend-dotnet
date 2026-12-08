@@ -749,7 +749,6 @@ public static class OwnerWorkspaceEndpoints
                 ? option.OptionName
                 : $"{option.Brand} · {option.OptionName}";
         }
-
         VariationRequest? linkedVariation = null;
         if (option.UnitCostImpactMinorUnits != 0L)
         {
