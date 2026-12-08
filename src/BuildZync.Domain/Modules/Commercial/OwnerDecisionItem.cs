@@ -6,6 +6,8 @@ public class OwnerDecisionItem
 
     public required string ProjectId { get; set; }
 
+    public string? MilestoneId { get; set; }
+
     public required string DecisionCode { get; set; }
 
     public required string Title { get; set; }

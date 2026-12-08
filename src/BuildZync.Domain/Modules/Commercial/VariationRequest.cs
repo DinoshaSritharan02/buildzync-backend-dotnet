@@ -6,6 +6,8 @@ public class VariationRequest
 
     public required string ProjectId { get; set; }
 
+    public string? RelatedMilestoneId { get; set; }
+
     public required string RequestCode { get; set; }
 
     public required string Title { get; set; }

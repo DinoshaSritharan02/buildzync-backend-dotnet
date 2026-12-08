@@ -32,6 +32,10 @@ public class MaterialRequest
 
     public string? SelectedOptionName { get; set; }
 
+    public string? PmDecisionNotes { get; set; }
+
+    public string? LinkedClaimId { get; set; }
+
     public DateTimeOffset CreatedAt { get; set; }
 
     public string? ReviewedByPmUserId { get; set; }

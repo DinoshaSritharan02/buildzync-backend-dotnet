@@ -30,7 +30,8 @@ public static class RetentionPolicyCalculator
         decimal projectRetentionPct)
     {
         var gross = Math.Max(0L, totalClaimedMinorUnits);
-        if (string.Equals(claimType, "RetentionRelease", StringComparison.OrdinalIgnoreCase))
+        if (string.Equals(claimType, "RetentionRelease", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(claimType, "MaterialAdvance", StringComparison.OrdinalIgnoreCase))
         {
             return new ClaimRetentionBreakdown(gross, 0m, 0L, gross);
         }

@@ -29,7 +29,8 @@ public sealed record VerifyPaymentInput(long? AmountAcknowledgedLkr = null, long
 public sealed record CreateVariationInput(string Title, string? Description = null, long? CostImpactLkr = null, int? TimeImpactDays = null, int? ScheduleDays = null, string? Category = null, string? Justification = null, string? RelatedMilestoneId = null, string? SupportingDocumentRef = null, bool IsDraft = false);
 public sealed record ContractorChatSendInput(string? BodyText = null, string? Text = null, string? Channel = null, string? ThreadId = null);
 public sealed record RegisterSiteWorkerInput(string FullName, string Trade, string? Phone = null, long? DailyRateLkr = null);
-public sealed record MarkWorkerAttendanceInput(string WorkerId, string Date, string Status, string? AuditNote = null);
+public sealed record MarkWorkerAttendanceInput(string WorkerId, string Date, string Status, string? AuditNote = null, string? MilestoneId = null, string? TaskId = null, decimal OvertimeHours = 0m);
+public sealed record SettlePayrollInput(string[] ShiftIds, string? PaymentMode = "Cash", string? PaymentDate = null, string? Notes = null);
 public sealed record SubmitDailySiteReportInput(string ReportDate, string WeatherCondition, string SummaryOfWork, int LabourHeadcount, string? MachineryOnSite = null, string? DeliveriesReceived = null, string? DelaysOrStoppages = null, string? SafetyIncidents = null, string[]? Photos = null, string? SubmittedByName = null);
 
 /// <summary>
@@ -63,6 +64,7 @@ public static class ContractorOperationsEndpoints
 
         ops.MapGet("/v1/contractor/projects/{projectId}/finance", GetProjectFinance);
         ops.MapPost("/v1/contractor/projects/{projectId}/expenses", LogContractorExpense);
+        ops.MapPost("/v1/contractor/projects/{projectId}/payroll/settle", SettleCrewPayroll);
         ops.MapPost("/v1/contractor/payments/{paymentId}/verify", VerifyExternalPayment);
 
         ops.MapGet("/v1/contractor/projects/{projectId}/variations", ListProjectVariations);
@@ -757,7 +759,11 @@ public static class ContractorOperationsEndpoints
         var project = await db.Projects.AsNoTracking().FirstOrDefaultAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct);
         if (project is null) return Results.Forbid();
 
-        var milestones = await db.Set<Milestone>().AsNoTracking().Where(m => m.ProjectId == projectId).ToDictionaryAsync(m => m.Id, m => m.Title, ct);
+        var milestoneRows = await db.Set<Milestone>().AsNoTracking()
+            .Where(m => m.ProjectId == projectId)
+            .OrderBy(m => m.SequenceOrder)
+            .ToListAsync(ct);
+        var milestones = milestoneRows.ToDictionary(m => m.Id, m => m.Title);
         var claims = await db.Set<MilestoneClaim>().AsNoTracking().Where(c => c.ProjectId == projectId).OrderByDescending(c => c.CreatedAt).ToListAsync(ct);
         var payments = await db.Set<ExternalPaymentRecord>().AsNoTracking().Where(p => p.ProjectId == projectId).OrderByDescending(p => p.CreatedAt).ToListAsync(ct);
         var expenses = await db.Set<ContractorExpense>().AsNoTracking().Where(e => e.ProjectId == projectId).OrderByDescending(e => e.CreatedAt).ToListAsync(ct);
@@ -765,30 +771,61 @@ public static class ContractorOperationsEndpoints
             .Where(v => v.ProjectId == projectId && v.Status == "Approved" && v.AppliedToContract)
             .SumAsync(v => v.CostImpactMinorUnits, ct);
         var openPosMinor = await db.Set<ExternalPurchaseOrder>().AsNoTracking()
-            .Where(po => po.ProjectId == projectId && po.Status != "Closed" && po.Status != "Cancelled")
+            .Where(po => po.ProjectId == projectId
+                         && po.Status != "Closed"
+                         && po.Status != "Cancelled"
+                         && po.PaymentStatus != "PaidDisbursed")
             .SumAsync(po => po.TotalAmountMinorUnits, ct);
         var attendance = await db.Set<AttendanceRecord>().AsNoTracking()
-            .Where(a => a.ProjectId == projectId && a.IsPresent)
+            .Where(a => a.ProjectId == projectId && a.IsPresent && a.PayrollSettledAt == null)
             .OrderByDescending(a => a.Date)
-            .Take(50)
+            .ThenByDescending(a => a.CreatedAt)
             .ToListAsync(ct);
         var workers = await db.Set<WorkforceMember>().AsNoTracking().Where(w => w.OrgId == orgId).ToDictionaryAsync(w => w.Id, ct);
-        var defaultMilestoneId = milestones.Keys.FirstOrDefault() ?? "ms-general";
+        var taskLabels = await db.Set<ProjectTask>().AsNoTracking()
+            .Where(t => t.ProjectId == projectId)
+            .ToDictionaryAsync(t => t.Id, t => string.IsNullOrWhiteSpace(t.TaskCode) ? t.Title : $"{t.TaskCode}: {t.Title}", ct);
+        var musters = await db.Set<AttendanceMusterVerification>().AsNoTracking()
+            .Where(m => m.ProjectId == projectId)
+            .ToListAsync(ct);
+        var musterByDate = musters
+            .GroupBy(m => m.Date)
+            .ToDictionary(g => g.Key, g => g.OrderByDescending(x => x.VerifiedAt ?? x.CreatedAt).First().VerificationStatus);
+        var defaultMilestoneId = milestoneRows
+            .OrderBy(m => m.Status == "InProgress" ? 0 : 1)
+            .ThenBy(m => m.SequenceOrder)
+            .Select(m => m.Id)
+            .FirstOrDefault() ?? "ms-general";
 
         var salaryPoolShifts = attendance.Select(a =>
         {
             workers.TryGetValue(a.WorkforceMemberId, out var w);
-            var dayRate = (w?.DailyWageMinorUnits ?? 450000L) / 100m;
-            var factor = a.HoursWorked >= 8m ? 1m : a.HoursWorked > 0m ? 0.5m : 0m;
+            var (_, overtimePayLkr, calculatedWageLkr) = ComputeAttendanceWage(w, a.HoursWorked, a.OvertimeHours);
+            var effectiveMsId = !string.IsNullOrWhiteSpace(a.MilestoneId) && milestones.ContainsKey(a.MilestoneId)
+                ? a.MilestoneId
+                : defaultMilestoneId;
+            var effectiveMsTitle = milestones.TryGetValue(effectiveMsId, out var mt) ? mt : "General Site Work";
+            var musterStatus = musterByDate.TryGetValue(a.Date, out var mStat) ? mStat : "NotSubmitted";
+            var normalizedMusterStatus = musterStatus == "VerifiedLocked" ? "VerifiedLocked"
+                : musterStatus == "FlaggedDiscrepancy" ? "FlaggedDiscrepancy"
+                : musterStatus == "Pending" ? "PendingVerification"
+                : musterStatus;
             return new
             {
                 id = a.Id,
                 date = a.Date.ToString("yyyy-MM-dd"),
                 workerName = w?.FullName ?? "Site Worker",
                 trade = w?.TradeType ?? "General",
-                milestoneId = defaultMilestoneId,
+                milestoneId = effectiveMsId,
+                milestoneTitle = effectiveMsTitle,
+                taskId = a.TaskId,
+                taskTitle = a.TaskId is not null && taskLabels.TryGetValue(a.TaskId, out var tt) ? tt : null,
                 shiftHours = (double)a.HoursWorked,
-                calculatedWageLkr = Math.Round(dayRate * factor, 2)
+                overtimeHours = (double)a.OvertimeHours,
+                overtimePayLkr,
+                calculatedWageLkr,
+                isMusterVerified = string.Equals(musterStatus, "VerifiedLocked", StringComparison.OrdinalIgnoreCase),
+                musterStatus = normalizedMusterStatus
             };
         }).ToArray();
 
@@ -862,7 +899,7 @@ public static class ContractorOperationsEndpoints
                     remittances = claimPayments.Select(MapRemittanceDto).ToArray()
                 };
             }).ToArray(),
-            expenses = expenses.Select(e => MapExpenseDto(e)).ToArray()
+            expenses = expenses.Select(e => MapExpenseDto(e, e.MilestoneId)).ToArray()
         });
     }
 
@@ -1049,10 +1086,15 @@ public static class ContractorOperationsEndpoints
         if (input is null || input.AmountLkr <= 0) return Results.BadRequest();
 
         var vendor = !string.IsNullOrWhiteSpace(input.VendorOrRecipient) ? input.VendorOrRecipient : input.PaidTo;
+        var resolvedMsId = !string.IsNullOrWhiteSpace(input.MilestoneId)
+            && await db.Set<Milestone>().AsNoTracking().AnyAsync(m => m.Id == input.MilestoneId && m.ProjectId == projectId, ct)
+            ? input.MilestoneId
+            : null;
         var row = new ContractorExpense
         {
             Id = "exp_" + Guid.NewGuid().ToString("N")[..14],
             ProjectId = projectId,
+            MilestoneId = resolvedMsId,
             OrgId = orgId,
             ExpenseDate = DateOnly.TryParse(input.ExpenseDate, out var ed) ? ed : DateOnly.FromDateTime(DateTime.UtcNow),
             Category = string.IsNullOrWhiteSpace(input.Category) ? "Equipment" : input.Category,
@@ -1066,7 +1108,173 @@ public static class ContractorOperationsEndpoints
         };
         db.Set<ContractorExpense>().Add(row);
         await db.SaveChangesAsync(ct);
-        return Results.Created($"/v1/contractor/projects/{projectId}/expenses/{row.Id}", MapExpenseDto(row, input.MilestoneId));
+        return Results.Created($"/v1/contractor/projects/{projectId}/expenses/{row.Id}", MapExpenseDto(row, row.MilestoneId));
+    }
+
+    private const long DefaultDailyWageMinorUnits = 480000L;
+
+    private static (long TotalWageMinorUnits, decimal OvertimePayLkr, decimal CalculatedWageLkr) ComputeAttendanceWage(
+        WorkforceMember? worker,
+        decimal hoursWorked,
+        decimal overtimeHours)
+    {
+        var dayWageMinor = worker is { DailyWageMinorUnits: > 0 }
+            ? worker.DailyWageMinorUnits
+            : DefaultDailyWageMinorUnits;
+        var factor = hoursWorked >= 8m ? 1m : hoursWorked > 0m ? 0.5m : 0m;
+        if (factor <= 0m)
+        {
+            return (0L, 0m, 0m);
+        }
+
+        var baseMinor = (long)Math.Round(dayWageMinor * factor, MidpointRounding.AwayFromZero);
+        var clampedOt = Math.Clamp(overtimeHours, 0m, 8m);
+        var otMinor = clampedOt > 0m
+            ? (long)Math.Round((dayWageMinor / 8m) * 1.5m * clampedOt, MidpointRounding.AwayFromZero)
+            : 0L;
+        var totalMinor = baseMinor + otMinor;
+        return (totalMinor, Math.Round(otMinor / 100m, 2), Math.Round(totalMinor / 100m, 2));
+    }
+
+    private static async Task<IResult> SettleCrewPayroll(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null || actor is null || string.IsNullOrWhiteSpace(orgId)) return error ?? Results.Forbid();
+        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
+
+        var input = await http.Request.ReadFromJsonAsync<SettlePayrollInput>(ct);
+        var requestedIds = (input?.ShiftIds ?? []).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct().ToArray();
+        if (requestedIds.Length == 0)
+        {
+            return Results.BadRequest(new { error = "Select at least one attendance shift to settle payroll." });
+        }
+
+        var shifts = await db.Set<AttendanceRecord>()
+            .Where(a => a.ProjectId == projectId && requestedIds.Contains(a.Id))
+            .ToListAsync(ct);
+        if (shifts.Count != requestedIds.Length)
+        {
+            return Results.NotFound(new { error = "One or more selected attendance shifts were not found for this project." });
+        }
+        if (shifts.Any(s => !s.IsPresent || s.HoursWorked <= 0m))
+        {
+            return Results.BadRequest(new { error = "Only present or half-day attendance shifts can be settled in payroll." });
+        }
+        if (shifts.Any(s => s.PayrollSettledAt is not null))
+        {
+            return Results.Conflict(new { error = "One or more selected attendance shifts have already been settled in payroll." });
+        }
+
+        var distinctDates = shifts.Select(s => s.Date).Distinct().ToArray();
+        var verifiedDates = await db.Set<AttendanceMusterVerification>().AsNoTracking()
+            .Where(m => m.ProjectId == projectId && distinctDates.Contains(m.Date) && m.VerificationStatus == "VerifiedLocked")
+            .Select(m => m.Date)
+            .ToListAsync(ct);
+        var verifiedSet = verifiedDates.ToHashSet();
+        var unverifiedDates = distinctDates.Where(d => !verifiedSet.Contains(d)).OrderBy(d => d).ToArray();
+        if (unverifiedDates.Length > 0)
+        {
+            var dateList = string.Join(", ", unverifiedDates.Select(d => d.ToString("yyyy-MM-dd")));
+            return Results.Conflict(new
+            {
+                error = $"Morning muster verification (VerifiedLocked) is required before payroll settlement for: {dateList}."
+            });
+        }
+
+        var workers = await db.Set<WorkforceMember>().AsNoTracking()
+            .Where(w => w.OrgId == orgId)
+            .ToDictionaryAsync(w => w.Id, ct);
+        var milestones = await db.Set<Milestone>().AsNoTracking()
+            .Where(m => m.ProjectId == projectId)
+            .OrderBy(m => m.SequenceOrder)
+            .ToListAsync(ct);
+        var milestoneMap = milestones.ToDictionary(m => m.Id, m => m.Title);
+        var fallbackMilestoneId = milestones
+            .OrderBy(m => m.Status == "InProgress" ? 0 : 1)
+            .ThenBy(m => m.SequenceOrder)
+            .Select(m => m.Id)
+            .FirstOrDefault();
+
+        var payDate = DateOnly.TryParse(input?.PaymentDate, out var parsedDate)
+            ? parsedDate
+            : DateOnly.FromDateTime(DateTime.UtcNow);
+        var paymentMode = string.IsNullOrWhiteSpace(input?.PaymentMode) ? "Cash" : input!.PaymentMode!.Trim();
+        var now = DateTimeOffset.UtcNow;
+
+        var grouped = shifts.GroupBy(s =>
+            !string.IsNullOrWhiteSpace(s.MilestoneId) && milestoneMap.ContainsKey(s.MilestoneId)
+                ? s.MilestoneId
+                : fallbackMilestoneId);
+
+        var createdExpenses = new List<ContractorExpense>();
+        var totalPaidMinor = 0L;
+        var settledIds = new List<string>(shifts.Count);
+
+        foreach (var grp in grouped)
+        {
+            var groupShifts = grp.ToList();
+            var groupTotalMinor = 0L;
+            foreach (var shift in groupShifts)
+            {
+                workers.TryGetValue(shift.WorkforceMemberId, out var w);
+                var (wageMinor, _, _) = ComputeAttendanceWage(w, shift.HoursWorked, shift.OvertimeHours);
+                groupTotalMinor += wageMinor;
+            }
+            if (groupTotalMinor <= 0L) continue;
+
+            var msTitle = grp.Key is not null && milestoneMap.TryGetValue(grp.Key, out var title)
+                ? title
+                : "General Site Work";
+            var workerCount = groupShifts.Select(s => s.WorkforceMemberId).Distinct().Count();
+            var minDate = groupShifts.Min(s => s.Date).ToString("yyyy-MM-dd");
+            var maxDate = groupShifts.Max(s => s.Date).ToString("yyyy-MM-dd");
+            var dateSpan = minDate == maxDate ? minDate : $"{minDate} to {maxDate}";
+
+            var exp = new ContractorExpense
+            {
+                Id = "exp_" + Guid.NewGuid().ToString("N")[..14],
+                ProjectId = projectId,
+                MilestoneId = grp.Key,
+                OrgId = orgId,
+                ExpenseDate = payDate,
+                Category = "Labor",
+                Description = $"Crew Payroll ({groupShifts.Count} shifts · {msTitle})",
+                AmountMinorUnits = groupTotalMinor,
+                PaymentMode = paymentMode,
+                PaidTo = $"{workerCount} Site Crew ({dateSpan})",
+                ReceiptUrl = string.IsNullOrWhiteSpace(input?.Notes) ? null : input!.Notes!.Trim(),
+                LoggedByUserId = actor.UserId,
+                CreatedAt = now
+            };
+            db.Set<ContractorExpense>().Add(exp);
+            createdExpenses.Add(exp);
+            totalPaidMinor += groupTotalMinor;
+
+            foreach (var shift in groupShifts)
+            {
+                shift.MilestoneId ??= grp.Key;
+                shift.PayrollExpenseId = exp.Id;
+                shift.PayrollSettledAt = now;
+                shift.SettledByUserId = actor.UserId;
+                shift.UpdatedAt = now;
+                settledIds.Add(shift.Id);
+            }
+        }
+
+        if (createdExpenses.Count == 0)
+        {
+            return Results.BadRequest(new { error = "Calculated payroll amount for selected shifts must exceed zero." });
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        return Results.Ok(new
+        {
+            settledShiftIds = settledIds.ToArray(),
+            expensesCreated = createdExpenses.Select(e => MapExpenseDto(e, e.MilestoneId)).ToArray(),
+            totalPaidLkr = totalPaidMinor / 100m
+        });
     }
 
     private static async Task<IResult> VerifyExternalPayment(string paymentId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
@@ -1200,6 +1408,7 @@ public static class ContractorOperationsEndpoints
         {
             Id = "var_" + Guid.NewGuid().ToString("N")[..14],
             ProjectId = projectId,
+            RelatedMilestoneId = string.IsNullOrWhiteSpace(input.RelatedMilestoneId) ? null : input.RelatedMilestoneId.Trim(),
             RequestCode = requestCode,
             Title = input.Title.Trim(),
             Description = desc.Trim(),
@@ -1239,15 +1448,61 @@ public static class ContractorOperationsEndpoints
         var requests = await db.Set<MaterialRequest>().AsNoTracking().Where(r => r.ProjectId == projectId).OrderByDescending(r => r.CreatedAt).ToListAsync(ct);
         var pos = await db.Set<ExternalPurchaseOrder>().AsNoTracking().Where(p => p.ProjectId == projectId).OrderByDescending(p => p.CreatedAt).ToListAsync(ct);
         var receipts = await db.Set<MaterialReceipt>().AsNoTracking().Where(r => r.ProjectId == projectId).OrderByDescending(r => r.CreatedAt).ToListAsync(ct);
+        var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => t.ProjectId == projectId).ToDictionaryAsync(t => t.Id, ct);
+        var milestones = await db.Set<Milestone>().AsNoTracking().Where(m => m.ProjectId == projectId).ToDictionaryAsync(m => m.Id, m => m.Title, ct);
+        var claimStatuses = await db.Set<MilestoneClaim>().AsNoTracking().Where(c => c.ProjectId == projectId).ToDictionaryAsync(c => c.Id, c => c.Status, ct);
+        var decisions = await db.Set<OwnerDecisionItem>().AsNoTracking().Where(d => d.ProjectId == projectId).OrderByDescending(d => d.CreatedAt).ToListAsync(ct);
+        var decisionIds = decisions.Select(d => d.Id).ToArray();
+        var decisionOptions = decisionIds.Length == 0
+            ? new List<DecisionOption>()
+            : await db.Set<DecisionOption>().AsNoTracking().Where(o => decisionIds.Contains(o.DecisionItemId)).OrderBy(o => o.CreatedAt).ToListAsync(ct);
 
         var userIds = requests.Select(r => r.RequestedByUserId).Concat(pos.Select(p => p.IssuedByUserId)).Concat(receipts.Select(rc => rc.GateKeeperUserId)).Distinct().ToArray();
-        var users = await db.Users.AsNoTracking().Where(u => userIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+        var users = userIds.Length == 0
+            ? new Dictionary<string, string>()
+            : await db.Users.AsNoTracking().Where(u => userIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
         var vendorLookup = vendors.ToDictionary(v => v.Id, v => v.VendorName);
         var poLookup = pos.ToDictionary(p => p.Id);
 
-        var mappedRequests = requests.Select(r => MapMaterialRequestDto(r, users)).ToArray();
-        var mappedPos = pos.Select(po => MapPurchaseOrderDto(po, vendorLookup, users, receipts, isSupervisor)).ToArray();
+        var mappedRequests = requests.Select(r => MapMaterialRequestDto(r, users, tasks, milestones, claimStatuses)).ToArray();
+        var mappedPos = pos.Select(po => MapPurchaseOrderDto(po, vendorLookup, users, receipts, isSupervisor, milestones)).ToArray();
         var mappedReceipts = receipts.Select(rc => MapMaterialReceiptDto(rc, poLookup, users)).ToArray();
+        var mappedDecisions = decisions.Select(d =>
+        {
+            var opts = decisionOptions.Where(o => o.DecisionItemId == d.Id).ToList();
+            var chosen = opts.FirstOrDefault(o => o.Id == d.SelectedOptionId || o.IsSelected);
+            return new
+            {
+                id = d.Id,
+                projectId = d.ProjectId,
+                decisionCode = d.DecisionCode,
+                title = d.Title,
+                description = d.Description,
+                category = d.Category,
+                milestoneId = d.MilestoneId,
+                milestoneTitle = d.MilestoneId is not null && milestones.TryGetValue(d.MilestoneId, out var mt) ? mt : null,
+                dueDate = d.DueDate.ToString("yyyy-MM-dd"),
+                status = d.Status,
+                selectedOptionId = d.SelectedOptionId,
+                selectedOptionName = chosen is not null ? $"{chosen.Brand} · {chosen.OptionName}" : null,
+                ownerChoiceNote = d.OwnerChoiceNote,
+                costImpactLkr = isSupervisor ? 0m : d.CostImpactMinorUnits / 100m,
+                decisionMadeAt = d.DecisionMadeAt?.ToString("O"),
+                createdAt = d.CreatedAt.ToString("O"),
+                options = opts.Select(o => new
+                {
+                    id = o.Id,
+                    optionName = o.OptionName,
+                    brand = o.Brand,
+                    supplierName = isSupervisor ? null : o.SupplierName,
+                    unitCostImpactLkr = isSupervisor ? 0m : o.UnitCostImpactMinorUnits / 100m,
+                    imageUrl = o.ImageUrl,
+                    description = o.Description,
+                    isRecommended = o.IsRecommended,
+                    isSelected = o.IsSelected || o.Id == d.SelectedOptionId
+                }).ToArray()
+            };
+        }).ToArray();
         var mappedVendors = vendors.Select(v => new
         {
             id = v.Id,
@@ -1267,7 +1522,8 @@ public static class ContractorOperationsEndpoints
             requests = mappedRequests,
             materialRequests = mappedRequests,
             purchaseOrders = mappedPos,
-            materialReceipts = mappedReceipts
+            materialReceipts = mappedReceipts,
+            decisions = mappedDecisions
         });
     }
 
@@ -1465,7 +1721,7 @@ public static class ContractorOperationsEndpoints
     {
         id = e.Id,
         projectId = e.ProjectId,
-        milestoneId = milestoneId ?? "ms-general",
+        milestoneId = e.MilestoneId ?? milestoneId ?? "ms-general",
         date = e.ExpenseDate.ToString("yyyy-MM-dd"),
         category = e.Category,
         description = e.Description,
@@ -1491,6 +1747,7 @@ public static class ContractorOperationsEndpoints
         {
             id = v.Id,
             projectId = v.ProjectId,
+            relatedMilestoneId = v.RelatedMilestoneId,
             voNumber = v.RequestCode,
             title = v.Title,
             description = v.Description,
@@ -1622,28 +1879,55 @@ public static class ContractorOperationsEndpoints
         }).ToArray();
     }
 
-    internal static object MapMaterialRequestDto(MaterialRequest r, Dictionary<string, string> users) => new
+    internal static object MapMaterialRequestDto(
+        MaterialRequest r,
+        Dictionary<string, string> users,
+        Dictionary<string, ProjectTask>? tasks = null,
+        Dictionary<string, string>? milestones = null,
+        Dictionary<string, string>? claimStatuses = null)
     {
-        id = r.Id,
-        projectId = r.ProjectId,
-        taskId = r.TaskId,
-        materialName = r.MaterialName,
-        specification = r.Specification,
-        unit = r.Unit,
-        requestedQty = r.RequestedQty,
-        needByDate = r.NeedByDate.ToString("yyyy-MM-dd"),
-        requestedByUserId = r.RequestedByUserId,
-        requestedByName = users.TryGetValue(r.RequestedByUserId, out var n) ? n : "Site Team",
-        status = r.Status,
-        createdAt = r.CreatedAt.ToString("O"),
-        requiresOwnerSelection = r.RequiresOwnerSelection,
-        selectionCategory = r.SelectionCategory,
-        linkedDecisionId = r.LinkedDecisionId,
-        selectionStatus = r.SelectionStatus,
-        selectedOptionName = r.SelectedOptionName
-    };
+        ProjectTask? task = null;
+        if (tasks is not null) tasks.TryGetValue(r.TaskId, out task);
+        var milestoneId = task?.MilestoneId;
+        var milestoneTitle = milestoneId is not null && milestones is not null && milestones.TryGetValue(milestoneId, out var mt) ? mt : null;
+        var advanceClaimStatus = !string.IsNullOrWhiteSpace(r.LinkedClaimId) && claimStatuses is not null && claimStatuses.TryGetValue(r.LinkedClaimId, out var cs)
+            ? cs
+            : null;
+        return new
+        {
+            id = r.Id,
+            projectId = r.ProjectId,
+            taskId = r.TaskId,
+            taskTitle = task is not null ? (string.IsNullOrWhiteSpace(task.TaskCode) ? task.Title : $"{task.TaskCode}: {task.Title}") : null,
+            milestoneId,
+            milestoneTitle,
+            materialName = r.MaterialName,
+            specification = r.Specification,
+            unit = r.Unit,
+            requestedQty = r.RequestedQty,
+            needByDate = r.NeedByDate.ToString("yyyy-MM-dd"),
+            requestedByUserId = r.RequestedByUserId,
+            requestedByName = users.TryGetValue(r.RequestedByUserId, out var n) ? n : "Site Team",
+            status = r.Status,
+            pmDecisionNotes = r.PmDecisionNotes,
+            createdAt = r.CreatedAt.ToString("O"),
+            requiresOwnerSelection = r.RequiresOwnerSelection,
+            selectionCategory = r.SelectionCategory,
+            linkedDecisionId = r.LinkedDecisionId,
+            selectionStatus = r.SelectionStatus,
+            selectedOptionName = r.SelectedOptionName,
+            linkedClaimId = r.LinkedClaimId,
+            advanceClaimStatus
+        };
+    }
 
-    internal static object MapPurchaseOrderDto(ExternalPurchaseOrder po, Dictionary<string, string> vendorLookup, Dictionary<string, string> users, List<MaterialReceipt> receipts, bool isSupervisor)
+    internal static object MapPurchaseOrderDto(
+        ExternalPurchaseOrder po,
+        Dictionary<string, string> vendorLookup,
+        Dictionary<string, string> users,
+        List<MaterialReceipt> receipts,
+        bool isSupervisor,
+        Dictionary<string, string>? milestones = null)
     {
         string matName = "Construction Material";
         string unit = "Units";
@@ -1676,12 +1960,16 @@ public static class ContractorOperationsEndpoints
 
         var totalLkr = po.TotalAmountMinorUnits / 100m;
         var unitPriceLkr = qty > 0 ? Math.Round(totalLkr / qty, 2) : totalLkr;
+        var msTitle = po.MilestoneId is not null && milestones is not null && milestones.TryGetValue(po.MilestoneId, out var mt) ? mt : null;
 
         return new
         {
             id = po.Id,
             projectId = po.ProjectId,
             materialRequestId = po.MaterialRequestId,
+            milestoneId = po.MilestoneId,
+            milestoneTitle = msTitle,
+            linkedVariationId = po.LinkedVariationId,
             vendorId = po.VendorId,
             vendorName = vendorLookup.TryGetValue(po.VendorId, out var vn) ? vn : "Vendor",
             poNumber = po.PoNumber,
@@ -1694,6 +1982,9 @@ public static class ContractorOperationsEndpoints
             totalPoLkr = isSupervisor ? 0m : totalLkr,
             expectedDeliveryDate = po.ExpectedDeliveryDate.ToString("yyyy-MM-dd"),
             status = po.Status,
+            paymentStatus = isSupervisor ? null : po.PaymentStatus,
+            expenseId = isSupervisor ? null : po.ExpenseId,
+            paidAt = isSupervisor ? null : po.PaidAt?.ToString("O"),
             approvedByPmName = users.TryGetValue(po.IssuedByUserId, out var pn) ? pn : "Contractor PM",
             createdAt = po.CreatedAt.ToString("O")
         };

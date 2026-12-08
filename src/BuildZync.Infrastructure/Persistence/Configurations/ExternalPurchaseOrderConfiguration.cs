@@ -25,6 +25,11 @@ public class ExternalPurchaseOrderConfiguration : IEntityTypeConfiguration<Exter
         builder.Property(row => row.PoNumber).HasColumnName("po_number").HasMaxLength(64).IsRequired();
         builder.Property(row => row.MaterialRequestId).HasColumnName("material_request_id").HasMaxLength(64).IsRequired();
         builder.HasOne<MaterialRequest>().WithMany().HasForeignKey(row => row.MaterialRequestId).IsRequired(true).OnDelete(DeleteBehavior.NoAction);
+        builder.Property(row => row.MilestoneId).HasColumnName("milestone_id").HasMaxLength(64);
+        builder.Property(row => row.LinkedVariationId).HasColumnName("linked_variation_id").HasMaxLength(64);
+        builder.Property(row => row.PaymentStatus).HasColumnName("payment_status").HasMaxLength(32).HasDefaultValue("PendingDisbursement").IsRequired();
+        builder.Property(row => row.ExpenseId).HasColumnName("expense_id").HasMaxLength(64);
+        builder.Property(row => row.PaidAt).HasColumnName("paid_at").HasColumnType("timestamptz");
         builder.Property(row => row.Items).HasColumnName("items").HasColumnType("jsonb").IsRequired();
         builder.Property(row => row.TotalAmountMinorUnits).HasColumnName("total_amount_minor_units").HasColumnType("bigint");
         builder.Property(row => row.Currency).HasColumnName("currency").HasMaxLength(8).HasDefaultValue("LKR").IsRequired();

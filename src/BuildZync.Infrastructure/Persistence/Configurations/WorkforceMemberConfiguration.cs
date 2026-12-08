@@ -16,6 +16,7 @@ public class WorkforceMemberConfiguration : IEntityTypeConfiguration<WorkforceMe
         builder.Property(row => row.Id).HasColumnName("id").HasMaxLength(64).IsRequired();
         builder.Property(row => row.OrgId).HasColumnName("org_id").HasMaxLength(64).IsRequired();
         builder.HasOne<Organisation>().WithMany().HasForeignKey(row => row.OrgId).IsRequired(true).OnDelete(DeleteBehavior.NoAction);
+        builder.Property(row => row.AssignedProjectId).HasColumnName("assigned_project_id").HasMaxLength(64);
         builder.Property(row => row.FullName).HasColumnName("full_name").HasMaxLength(150).IsRequired();
         builder.Property(row => row.TradeType).HasColumnName("trade_type").HasMaxLength(64).IsRequired();
         builder.Property(row => row.SkillLevel).HasColumnName("skill_level").HasMaxLength(24).IsRequired();

@@ -913,7 +913,7 @@ public static class TenderCoreEndpoints
             {
                 InvitationStatuses.Awarded or InvitationStatuses.NotSelected or "Cancelled" or "Declined" or "Expired" => inv.Status,
                 _ when quote is not null => "QuoteSubmitted",
-                InvitationStatuses.Invited when nowUtc > timing.ExpiresAt => "Expired",
+                InvitationStatuses.Invited or "Accepted" when nowUtc > timing.ExpiresAt || inv.SubmissionDeadline < DateOnly.FromDateTime(nowUtc.UtcDateTime) => "Expired",
                 InvitationStatuses.Invited => "PendingResponse",
                 _ => inv.Status
             };
@@ -1237,15 +1237,32 @@ public static class TenderCoreEndpoints
             .ToListAsync(cancellationToken);
 
         var nowUtc = DateTimeOffset.UtcNow;
+        var todayUtc = DateOnly.FromDateTime(nowUtc.UtcDateTime);
+        var submittedInvIds = (await db.Set<Quotation>().AsNoTracking()
+            .Where(q => invIds.Contains(q.TenderInvitationId) && q.Status == QuotationStatuses.Submitted)
+            .Select(q => q.TenderInvitationId)
+            .Distinct()
+            .ToListAsync(cancellationToken))
+            .ToHashSet(StringComparer.Ordinal);
+
         var enriched = invitations.Select(inv =>
         {
             projects.TryGetValue(inv.ProjectId, out var proj);
             rounds.TryGetValue(inv.TenderRoundId, out var rnd);
             orgs.TryGetValue(inv.OrgId, out var org);
             var timing = TenderResponseMaps.ResolveTimingWindows(inv, rnd);
-            var effectiveInboxStatus = inv.Status == "Invited"
-                ? (nowUtc > timing.ExpiresAt ? "Expired" : "PendingResponse")
-                : inv.Status;
+            var hasSubmittedQuote = submittedInvIds.Contains(inv.Id)
+                || string.Equals(inv.Status, "Submitted", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(inv.Status, "QuoteSubmitted", StringComparison.OrdinalIgnoreCase);
+            var isSubmissionClosed = inv.SubmissionDeadline < todayUtc || nowUtc > timing.ExpiresAt;
+            var effectiveInboxStatus = inv.Status switch
+            {
+                "Awarded" or "NotSelected" or "Cancelled" or "Declined" or "Expired" => inv.Status,
+                _ when hasSubmittedQuote => "QuoteSubmitted",
+                "Invited" => isSubmissionClosed ? "Expired" : "PendingResponse",
+                "Accepted" when isSubmissionClosed => "Expired",
+                _ => inv.Status
+            };
             User? owner = proj?.OwnerUserId != null && owners.TryGetValue(proj.OwnerUserId, out var ow) ? ow : null;
             var scopeVer = rnd?.ScopeVersion ?? 1;
             var roundAddenda = addenda.Where(a => a.TenderRoundId == inv.TenderRoundId).ToList();

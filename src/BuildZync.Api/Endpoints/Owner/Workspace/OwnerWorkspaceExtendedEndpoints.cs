@@ -1060,6 +1060,15 @@ public static class OwnerWorkspaceExtendedEndpoints
         decision.OwnerChoiceNote = reason;
         decision.DecisionMadeAt = DateTimeOffset.UtcNow;
         decision.RowVersion += 1;
+
+        var linkedReqs = await db.Set<MaterialRequest>()
+            .Where(r => r.ProjectId == project.Id && r.LinkedDecisionId == decision.Id)
+            .ToListAsync(ct);
+        foreach (var mr in linkedReqs)
+        {
+            mr.SelectionStatus = "RejectedByOwner";
+            mr.PmDecisionNotes = reason;
+        }
         await db.SaveChangesAsync(ct);
 
         return Results.Ok(decision);
@@ -1129,6 +1138,84 @@ public static class OwnerWorkspaceExtendedEndpoints
             : $"{decision.OwnerChoiceNote} ({remittanceNote})";
         decision.DecisionMadeAt ??= DateTimeOffset.UtcNow;
         decision.RowVersion += 1;
+
+        var linkedReqs = await db.Set<MaterialRequest>()
+            .Where(r => r.ProjectId == project.Id && r.LinkedDecisionId == decision.Id)
+            .ToListAsync(ct);
+        var linkedClaimIds = linkedReqs
+            .Where(r => !string.IsNullOrWhiteSpace(r.LinkedClaimId))
+            .Select(r => r.LinkedClaimId!)
+            .Distinct()
+            .ToList();
+        if (input.AmountMinorUnits is > 0)
+        {
+            var trimmedRef = input.ReferenceNumber.Trim();
+            MilestoneClaim? claim = null;
+            if (linkedClaimIds.Count > 0)
+            {
+                claim = await db.Set<MilestoneClaim>().FirstOrDefaultAsync(c => linkedClaimIds.Contains(c.Id) && c.ProjectId == project.Id, ct);
+            }
+            if (claim is null)
+            {
+                var seq = await db.Set<MilestoneClaim>().CountAsync(c => c.ProjectId == project.Id, ct) + 1;
+                var claimSuffix = (project.Id.Length >= 4 ? project.Id[^4..] : project.Id).ToUpperInvariant();
+                string claimNumber;
+                do
+                {
+                    claimNumber = $"CLM-{claimSuffix}-{seq:000}";
+                    seq++;
+                }
+                while (await db.Set<MilestoneClaim>().AnyAsync(c => c.ProjectId == project.Id && c.ClaimNumber == claimNumber, ct));
+
+                var now = DateTimeOffset.UtcNow;
+                var primaryReq = linkedReqs.FirstOrDefault();
+                claim = new MilestoneClaim
+                {
+                    Id = "clm_" + Guid.NewGuid().ToString("N")[..14],
+                    ProjectId = project.Id,
+                    MilestoneId = decision.MilestoneId,
+                    ClaimNumber = claimNumber,
+                    ClaimType = "MaterialAdvance",
+                    SourceReferenceId = primaryReq?.Id ?? decision.Id,
+                    BaseAmountMinorUnits = input.AmountMinorUnits.Value,
+                    VariationAmountMinorUnits = 0L,
+                    UnforeseenAmountMinorUnits = 0L,
+                    TotalClaimedMinorUnits = input.AmountMinorUnits.Value,
+                    Status = "PaidSent",
+                    SubmittedAt = now,
+                    ApprovedAt = now,
+                    CreatedAt = now
+                };
+                db.Set<MilestoneClaim>().Add(claim);
+                if (primaryReq is not null)
+                {
+                    primaryReq.LinkedClaimId = claim.Id;
+                }
+            }
+
+            var duplicateRef = await db.Set<ExternalPaymentRecord>().AsNoTracking()
+                .AnyAsync(p => p.ClaimId == claim.Id && p.PaymentRef == trimmedRef, ct);
+            if (!duplicateRef)
+            {
+                db.Set<ExternalPaymentRecord>().Add(new ExternalPaymentRecord
+                {
+                    Id = "pay_" + Guid.NewGuid().ToString("N")[..14],
+                    ClaimId = claim.Id,
+                    ProjectId = project.Id,
+                    PaymentRef = trimmedRef,
+                    PaymentMethod = "BankTransfer",
+                    BankName = "Owner External Bank",
+                    AmountPaidMinorUnits = input.AmountMinorUnits.Value,
+                    PaymentDate = DateOnly.FromDateTime(DateTime.UtcNow),
+                    SlipImageUrl = input.ReceiptName?.Trim(),
+                    PmVerificationStatus = "PendingPM",
+                    Notes = "Material Advance Remittance",
+                    CreatedAt = DateTimeOffset.UtcNow
+                });
+                claim.Status = "PaidSent";
+                claim.RowVersion += 1;
+            }
+        }
         await db.SaveChangesAsync(ct);
 
         return Results.Ok(decision);
