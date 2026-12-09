@@ -1,5 +1,6 @@
 using System.Text.Json;
 using BuildZync.Application.Features.AiServices;
+using BuildZync.Contracts.Modules.AiServices;
 using BuildZync.Application.TestSupport;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.Administration;
@@ -300,6 +301,78 @@ public class EfTrilingualAiStore : ITrilingualAiStore
             StagePhase: milestone.WorkPackageId ?? "Execution",
             PhotoCount: photos.Count,
             PhotoAssetIds: photos);
+    }
+
+    public async Task<VisualMilestonePrecheckResponse?> FindSavedTaskVisualPrecheckAsync(
+        string projectId,
+        string taskId,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(projectId) || string.IsNullOrWhiteSpace(taskId))
+        {
+            return null;
+        }
+
+        var resolvedProject = await FindDatabaseProjectAsync(projectId, cancellationToken);
+        var targetProjectId = resolvedProject?.Id ?? projectId;
+
+        var existing = await _db.Set<AiGeneratedOutput>().AsNoTracking()
+            .Where(o => o.ProjectId == targetProjectId
+                && o.OutputKind == "TaskVisualPrecheck"
+                && o.SourceEntityId == taskId)
+            .OrderBy(o => o.CreatedAt)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (existing is null || string.IsNullOrWhiteSpace(existing.OutputJson))
+        {
+            return null;
+        }
+
+        try
+        {
+            using var doc = JsonDocument.Parse(existing.OutputJson);
+            var root = doc.RootElement;
+            var milestoneId = root.TryGetProperty("milestoneId", out var mId) ? mId.GetString() ?? string.Empty : string.Empty;
+            var readinessScore = root.TryGetProperty("readinessScore", out var rs) && rs.TryGetInt32(out var score) ? score : 75;
+            var summary = root.TryGetProperty("summaryText", out var st) ? st.GetString() ?? existing.SummaryText ?? string.Empty : existing.SummaryText ?? string.Empty;
+            var stageAlignment = root.TryGetProperty("stageContextAlignment", out var sa) ? sa.GetString() ?? summary : summary;
+            var disclaimer = root.TryGetProperty("disclaimer", out var disc)
+                ? disc.GetString() ?? "Visual photo aid only — not structural certification. Final acceptance remains with Project Owner."
+                : "Visual photo aid only — not structural certification. Final acceptance remains with Project Owner.";
+
+            var checkItems = new List<VisualCheckPointDto>();
+            if (root.TryGetProperty("checkItems", out var items) && items.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var item in items.EnumerateArray())
+                {
+                    var category = item.TryGetProperty("category", out var c) ? c.GetString()
+                        : item.TryGetProperty("Category", out var c2) ? c2.GetString() : "Visual Check";
+                    var obs = item.TryGetProperty("observation", out var o) ? o.GetString()
+                        : item.TryGetProperty("Observation", out var o2) ? o2.GetString() : string.Empty;
+                    var passed = item.TryGetProperty("passed", out var p) ? p.GetBoolean()
+                        : item.TryGetProperty("Passed", out var p2) && p2.GetBoolean();
+                    checkItems.Add(new VisualCheckPointDto(category ?? "Visual Check", obs ?? string.Empty, passed));
+                }
+            }
+
+            return new VisualMilestonePrecheckResponse(
+                JobId: existing.JobId,
+                OutputId: existing.Id,
+                ProjectId: targetProjectId,
+                MilestoneId: milestoneId,
+                ReadinessScore: readinessScore,
+                Summary: summary,
+                StageContextAlignment: stageAlignment,
+                CheckItems: checkItems,
+                Disclaimer: disclaimer,
+                HumanReviewRequired: existing.ReviewRequired,
+                AutoApproved: false,
+                CreatedAt: existing.CreatedAt);
+        }
+        catch (JsonException)
+        {
+            return null;
+        }
     }
 
     public async Task SaveVoiceTranscriptAsync(AiJobRun job, AiVoiceTranscript transcript, CancellationToken cancellationToken)

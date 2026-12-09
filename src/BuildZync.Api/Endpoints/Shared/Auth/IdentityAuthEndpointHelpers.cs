@@ -161,10 +161,20 @@ internal static class IdentityAuthEndpointHelpers
             .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
             .RequireCors("BuildZyncSessionBrowser");
 
+        auth.MapPost("/recovery/verify", VerifyPasswordRecovery)
+            .AllowAnonymous()
+            .WithName("VerifyPasswordRecovery")
+            .WithSummary("Validate the 6-digit recovery code before the client unlocks new-password fields")
+            .Produces<PasswordRecoveryVerifyResponse>(StatusCodes.Status200OK)
+            .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
+            .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
+            .Produces<ApiProblem>(StatusCodes.Status429TooManyRequests)
+            .RequireCors("BuildZyncSessionBrowser");
+
         auth.MapPost("/recovery/complete", CompletePasswordRecovery)
             .AllowAnonymous()
             .WithName("CompletePasswordRecovery")
-            .WithSummary("Verify 6-digit recovery code, update password, and revoke active sessions")
+            .WithSummary("Re-verify recovery code, reject reused current password, update password, and revoke sessions")
             .Produces<PasswordRecoveryCompleteResponse>(StatusCodes.Status200OK)
             .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
             .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
@@ -619,6 +629,33 @@ internal static class IdentityAuthEndpointHelpers
         return Results.Ok(new PasswordRecoveryStartResponse(true));
     }
 
+    private static async Task<IResult> VerifyPasswordRecovery(
+        HttpContext context,
+        PasswordRecoveryVerifyRequest? request,
+        ContractorRegistrationService service,
+        CancellationToken cancellationToken)
+    {
+        SessionEndpoints.NoStore(context.Response);
+        if (request is null)
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Invalid request", "Recovery verification payload is required.");
+        }
+
+        var otpCode = !string.IsNullOrWhiteSpace(request.Code) ? request.Code : (request.RecoveryCode ?? string.Empty);
+        var result = await service.VerifyPasswordRecoveryAsync(
+            request.Email,
+            otpCode,
+            DateTimeOffset.UtcNow,
+            cancellationToken);
+
+        if (!result.Success)
+        {
+            return MapOperationFailure(result);
+        }
+
+        return Results.Ok(new PasswordRecoveryVerifyResponse(true));
+    }
+
     private static async Task<IResult> CompletePasswordRecovery(
         HttpContext context,
         PasswordRecoveryCompleteRequest? request,
@@ -884,6 +921,8 @@ internal static class IdentityAuthEndpointHelpers
                 StatusCodes.Status403Forbidden,
             ContractorRegistrationRejection.InvalidCredentials or ContractorRegistrationRejection.InvalidOtp =>
                 StatusCodes.Status401Unauthorized,
+            ContractorRegistrationRejection.PasswordReuseNotAllowed =>
+                StatusCodes.Status400BadRequest,
             _ => StatusCodes.Status400BadRequest
         };
 

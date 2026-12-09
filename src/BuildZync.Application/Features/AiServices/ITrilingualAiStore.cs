@@ -1,3 +1,4 @@
+using BuildZync.Contracts.Modules.AiServices;
 using BuildZync.Domain.Common;
 using BuildZync.Domain.Modules.Administration;
 using BuildZync.Domain.Modules.Projects;
@@ -67,6 +68,9 @@ public interface ITrilingualAiStore
     }
 
     Task<MilestoneEvidenceSummary?> FindMilestoneEvidenceAsync(string projectId, string milestoneId, bool publishedOnly, CancellationToken cancellationToken);
+
+    Task<VisualMilestonePrecheckResponse?> FindSavedTaskVisualPrecheckAsync(string projectId, string taskId, CancellationToken cancellationToken) =>
+        Task.FromResult<VisualMilestonePrecheckResponse?>(null);
 
     Task SaveVoiceTranscriptAsync(AiJobRun job, AiVoiceTranscript transcript, CancellationToken cancellationToken);
 

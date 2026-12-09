@@ -149,6 +149,9 @@ public static class OwnerWorkspaceEndpoints
             .OrderByDescending(c => c.CreatedAt)
             .ToListAsync(ct);
         var payments = await db.Set<ExternalPaymentRecord>().AsNoTracking().Where(p => p.ProjectId == projectId).OrderByDescending(p => p.CreatedAt).ToListAsync(ct);
+        var expenses = await db.Set<ContractorExpense>().AsNoTracking()
+            .Where(e => e.ProjectId == projectId)
+            .ToListAsync(ct);
         var variations = await db.Set<VariationRequest>().AsNoTracking()
             .Where(v => v.ProjectId == projectId && v.Status != "Draft")
             .OrderByDescending(v => v.CreatedAt)
@@ -247,6 +250,61 @@ public static class OwnerWorkspaceEndpoints
             milestones = milestones.Select(m =>
             {
                 progress.ByMilestone.TryGetValue(m.Id, out var msProg);
+                var msClaims = claims.Where(c => string.Equals(c.MilestoneId, m.Id, StringComparison.Ordinal)).ToList();
+                var acceptedMsClaims = msClaims
+                    .Where(c => c.Status is "Approved" or "PaidSent" or "PaidAcknowledged" or "PartiallyPaid")
+                    .ToList();
+                var pendingMsClaims = msClaims
+                    .Where(c => c.Status is "Submitted" or "ClarificationRequested")
+                    .ToList();
+                var approvedMsVars = variations
+                    .Where(v => string.Equals(v.RelatedMilestoneId, m.Id, StringComparison.Ordinal)
+                                && (v.AppliedToContract || string.Equals(v.Status, "Approved", StringComparison.OrdinalIgnoreCase)))
+                    .ToList();
+                var msExpenses = expenses
+                    .Where(e => string.Equals(e.MilestoneId, m.Id, StringComparison.Ordinal))
+                    .ToList();
+
+                var acceptedLabourBase = acceptedMsClaims
+                    .Where(c => string.Equals(c.ClaimType, "LabourDraw", StringComparison.OrdinalIgnoreCase))
+                    .Sum(c => c.BaseAmountMinorUnits);
+                var settledLaborMinor = msExpenses
+                    .Where(e => string.Equals(e.Category, "Labor", StringComparison.OrdinalIgnoreCase))
+                    .Sum(e => e.AmountMinorUnits);
+                var baseSalaryMinorUnits = Math.Max(
+                    acceptedLabourBase,
+                    m.PlannedAmountMinorUnits > 0 ? Math.Min(settledLaborMinor, m.PlannedAmountMinorUnits) : settledLaborMinor);
+
+                var acceptedMaterialBase = acceptedMsClaims
+                    .Where(c => string.Equals(c.ClaimType, "MaterialAdvance", StringComparison.OrdinalIgnoreCase))
+                    .Sum(c => c.BaseAmountMinorUnits);
+                var settledMaterialMinor = msExpenses
+                    .Where(e => string.Equals(e.Category, "Materials", StringComparison.OrdinalIgnoreCase)
+                                || string.Equals(e.Category, "VendorInvoice", StringComparison.OrdinalIgnoreCase))
+                    .Sum(e => e.AmountMinorUnits);
+                var baseMaterialMinorUnits = Math.Max(
+                    acceptedMaterialBase,
+                    m.PlannedAmountMinorUnits > 0 ? Math.Min(settledMaterialMinor, m.PlannedAmountMinorUnits) : settledMaterialMinor);
+
+                var extraSalaryMinorUnits = acceptedMsClaims
+                    .Where(c => string.Equals(c.ClaimType, "LabourDraw", StringComparison.OrdinalIgnoreCase))
+                    .Sum(c => c.VariationAmountMinorUnits + c.UnforeseenAmountMinorUnits);
+                var extraMaterialMinorUnits = acceptedMsClaims
+                    .Where(c => string.Equals(c.ClaimType, "MaterialAdvance", StringComparison.OrdinalIgnoreCase))
+                    .Sum(c => c.VariationAmountMinorUnits + c.UnforeseenAmountMinorUnits);
+                var nonCatAcceptedClaims = acceptedMsClaims
+                    .Where(c => !string.Equals(c.ClaimType, "LabourDraw", StringComparison.OrdinalIgnoreCase)
+                                && !string.Equals(c.ClaimType, "MaterialAdvance", StringComparison.OrdinalIgnoreCase))
+                    .ToList();
+                var extraVariationMinorUnits = Math.Max(
+                    approvedMsVars.Sum(v => v.CostImpactMinorUnits),
+                    nonCatAcceptedClaims.Sum(c => c.VariationAmountMinorUnits));
+                var extraUnforeseenMinorUnits = nonCatAcceptedClaims.Sum(c => c.UnforeseenAmountMinorUnits);
+                var totalExtraMinorUnits = extraVariationMinorUnits + extraUnforeseenMinorUnits + extraSalaryMinorUnits + extraMaterialMinorUnits;
+                var acceptedClaimsTotalMinorUnits = acceptedMsClaims.Sum(c => c.TotalClaimedMinorUnits);
+                var acceptedClaimsBaseMinorUnits = acceptedMsClaims.Sum(c => c.BaseAmountMinorUnits);
+                var pendingExtraMinorUnits = pendingMsClaims.Sum(c => c.VariationAmountMinorUnits + c.UnforeseenAmountMinorUnits);
+
                 return new
                 {
                     id = m.Id,
@@ -254,6 +312,20 @@ public static class OwnerWorkspaceEndpoints
                     order = m.SequenceOrder,
                     status = m.Status,
                     plannedAmountMinorUnits = m.PlannedAmountMinorUnits,
+                    financeBreakdown = new
+                    {
+                        plannedBaseMinorUnits = m.PlannedAmountMinorUnits,
+                        baseSalaryMinorUnits,
+                        baseMaterialMinorUnits,
+                        acceptedClaimsBaseMinorUnits,
+                        extraVariationMinorUnits,
+                        extraUnforeseenMinorUnits,
+                        extraSalaryMinorUnits,
+                        extraMaterialMinorUnits,
+                        totalExtraMinorUnits,
+                        acceptedClaimsTotalMinorUnits,
+                        pendingExtraMinorUnits
+                    },
                     reportedProgress = msProg?.ReportedProgress ?? 0.0,
                     acceptedProgress = msProg?.AcceptedProgress ?? 0.0,
                     reportedProgressFraction = msProg?.ReportedFraction ?? 0.0,

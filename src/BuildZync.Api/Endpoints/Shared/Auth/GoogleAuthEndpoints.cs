@@ -178,10 +178,14 @@ public static class GoogleAuthEndpoints
         if (decision.Outcome == GoogleBindingOutcome.Rejected)
         {
             var statusCode = MapRejectionStatus(decision.Rejection);
+            var detail = decision.Rejection is GoogleBindingRejection.AccountSuspended
+                or GoogleBindingRejection.AccountDeactivated
+                ? "Account is not active."
+                : decision.Rejection.ToString();
             return Results.Problem(
                 statusCode: statusCode,
                 title: "Google authentication rejected",
-                detail: decision.Rejection.ToString());
+                detail: detail);
         }
 
         if (decision.Outcome == GoogleBindingOutcome.OnboardingRequired)

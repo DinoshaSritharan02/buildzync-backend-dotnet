@@ -72,6 +72,13 @@ public sealed record PasswordRecoveryStartRequest(string Email);
 
 public sealed record PasswordRecoveryStartResponse(bool Ok, string? Error = null);
 
+public sealed record PasswordRecoveryVerifyRequest(
+    string Email,
+    string? Code,
+    string? RecoveryCode = null);
+
+public sealed record PasswordRecoveryVerifyResponse(bool Ok, string? Error = null);
+
 public sealed record PasswordRecoveryCompleteRequest(
     string Email,
     string? Code,

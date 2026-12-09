@@ -173,6 +173,40 @@ public class TrilingualFieldAndChatAiServiceTests
     }
 
     [Fact]
+    public async Task Visual_task_precheck_persists_once_and_does_not_rerun_existing_task_analysis()
+    {
+        var req = new VisualMilestonePrecheckRequest(
+            StageHint: "Roof Full Work — Column Rebur",
+            PhotoAssetIds: new() { "photo_01" },
+            TaskId: "tsk_column_rebur_01");
+
+        var first = await _service.InspectMilestoneVisualPrecheckAsync(
+            _contractorPm, _projectId, "ms-02-roof", req, CancellationToken.None);
+
+        Assert.True(first.Succeeded);
+        var firstResp = first.Value!;
+        Assert.Single(_store.JobRuns, j => j.SourceEntityId == "tsk_column_rebur_01");
+        Assert.Single(_store.GeneratedOutputs, o => o.OutputKind == "TaskVisualPrecheck" && o.SourceEntityId == "tsk_column_rebur_01");
+
+        var secondReq = new VisualMilestonePrecheckRequest(
+            StageHint: "Different Hint Should Not Overwrite",
+            PhotoAssetIds: new() { "photo_01", "photo_02", "photo_03" },
+            TaskId: "tsk_column_rebur_01");
+
+        var second = await _service.InspectMilestoneVisualPrecheckAsync(
+            _contractorPm, _projectId, "ms-02-roof", secondReq, CancellationToken.None);
+
+        Assert.True(second.Succeeded);
+        var secondResp = second.Value!;
+        Assert.Equal(firstResp.OutputId, secondResp.OutputId);
+        Assert.Equal(firstResp.JobId, secondResp.JobId);
+        Assert.Equal(firstResp.ReadinessScore, secondResp.ReadinessScore);
+        Assert.Equal(firstResp.StageContextAlignment, secondResp.StageContextAlignment);
+        Assert.Single(_store.JobRuns, j => j.SourceEntityId == "tsk_column_rebur_01");
+        Assert.Single(_store.GeneratedOutputs, o => o.OutputKind == "TaskVisualPrecheck" && o.SourceEntityId == "tsk_column_rebur_01");
+    }
+
+    [Fact]
     public async Task Visual_milestone_precheck_rejects_unauthorized_role()
     {
         var unauthorized = new ActorContext(Guid.NewGuid(), (ActorRole)99, null, Array.Empty<Guid>(), false);
@@ -209,6 +243,37 @@ public class TrilingualFieldAndChatAiServiceTests
                 StagePhase: "Substructure",
                 PhotoCount: 3,
                 PhotoAssetIds: new[] { "asset_photo_01", "asset_photo_02", "asset_photo_03" }));
+        }
+
+        public Task<VisualMilestonePrecheckResponse?> FindSavedTaskVisualPrecheckAsync(string projectId, string taskId, CancellationToken cancellationToken)
+        {
+            var existing = GeneratedOutputs.FirstOrDefault(o =>
+                o.ProjectId == projectId && o.OutputKind == "TaskVisualPrecheck" && o.SourceEntityId == taskId);
+            if (existing is null) return Task.FromResult<VisualMilestonePrecheckResponse?>(null);
+
+            using var doc = System.Text.Json.JsonDocument.Parse(existing.OutputJson);
+            var root = doc.RootElement;
+            var checks = new List<VisualCheckPointDto>();
+            foreach (var item in root.GetProperty("checkItems").EnumerateArray())
+            {
+                checks.Add(new VisualCheckPointDto(
+                    item.GetProperty("Category").GetString() ?? string.Empty,
+                    item.GetProperty("Observation").GetString() ?? string.Empty,
+                    item.GetProperty("Passed").GetBoolean()));
+            }
+            return Task.FromResult<VisualMilestonePrecheckResponse?>(new VisualMilestonePrecheckResponse(
+                existing.JobId,
+                existing.Id,
+                projectId,
+                root.GetProperty("milestoneId").GetString() ?? string.Empty,
+                root.GetProperty("readinessScore").GetInt32(),
+                root.GetProperty("summaryText").GetString() ?? string.Empty,
+                root.GetProperty("stageContextAlignment").GetString() ?? string.Empty,
+                checks,
+                root.GetProperty("disclaimer").GetString() ?? string.Empty,
+                existing.ReviewRequired,
+                false,
+                existing.CreatedAt));
         }
 
         public Task SaveVoiceTranscriptAsync(AiJobRun job, AiVoiceTranscript transcript, CancellationToken cancellationToken)

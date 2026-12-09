@@ -177,7 +177,8 @@ public enum ContractorRegistrationRejection
     RequiresOtpVerification,
     RequiresPasswordChange,
     AccountSuspendedOrInactive,
-    AccountLocked
+    AccountLocked,
+    PasswordReuseNotAllowed
 }
 
 public sealed record ContractorRegistrationOperationResult(
@@ -649,6 +650,25 @@ public sealed class ContractorRegistrationService(
         return true;
     }
 
+    /// <summary>
+    /// Step 1 of recovery UI: validate the 6-digit OTP without changing the password.
+    /// Challenge stays unconsumed so <see cref="CompletePasswordRecoveryAsync"/> can finish the reset.
+    /// </summary>
+    public async Task<ContractorRegistrationOperationResult> VerifyPasswordRecoveryAsync(
+        string rawEmail,
+        string rawCode,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        var gate = await ValidatePasswordRecoveryOtpAsync(rawEmail, rawCode, now, consumeOnSuccess: false, cancellationToken);
+        if (!gate.Success)
+        {
+            return gate.Failure!;
+        }
+
+        return new ContractorRegistrationOperationResult(true, ContractorRegistrationRejection.None, gate.User);
+    }
+
     public async Task<ContractorRegistrationOperationResult> CompletePasswordRecoveryAsync(
         string rawEmail,
         string rawCode,
@@ -656,55 +676,31 @@ public sealed class ContractorRegistrationService(
         DateTimeOffset now,
         CancellationToken cancellationToken = default)
     {
-        var email = (rawEmail ?? string.Empty).Trim().ToLowerInvariant();
-        var code = (rawCode ?? string.Empty).Trim();
-        if (!IsValidEmail(email) || code.Length != 6 || !code.All(char.IsDigit))
-        {
-            return Reject(ContractorRegistrationRejection.InvalidOtp, "Provide your work email and a valid 6-digit recovery code.");
-        }
-
         if (string.IsNullOrWhiteSpace(rawNewPassword) || rawNewPassword.Trim().Length < 8)
         {
             return Reject(ContractorRegistrationRejection.InvalidInput, "New password must be at least 8 characters long.");
         }
 
-        var user = await workspace.FindUserByEmailAsync(email, cancellationToken);
-        if (user is null || user.AccountState != AccountStates.Active)
+        // Do not consume OTP until password policy checks pass (reuse rejection must leave OTP usable).
+        var gate = await ValidatePasswordRecoveryOtpAsync(rawEmail, rawCode, now, consumeOnSuccess: false, cancellationToken);
+        if (!gate.Success)
         {
-            return Reject(ContractorRegistrationRejection.InvalidOtp, "Invalid recovery code or account.");
+            return gate.Failure!;
         }
 
-        var challenge = await workspace.FindLatestUnconsumedChallengeAsync(user.Id, PasswordResetOtpPurpose, cancellationToken);
-        if (challenge is null)
+        var user = gate.User!;
+        var newPassword = rawNewPassword.Trim();
+
+        if (!string.IsNullOrWhiteSpace(user.PasswordHash)
+            && passwordHasher.VerifyPassword(newPassword, user.PasswordHash))
         {
-            return Reject(ContractorRegistrationRejection.InvalidOtp, "No active recovery code was found. Request a fresh code.");
+            return Reject(
+                ContractorRegistrationRejection.PasswordReuseNotAllowed,
+                "New password must be different from your current password.");
         }
 
-        if (challenge.AttemptCount >= MaxOtpAttempts)
-        {
-            return Reject(ContractorRegistrationRejection.TooManyOtpAttempts, "Maximum verification attempts exceeded. Request a fresh code.");
-        }
-
-        if (challenge.ExpiresAt <= now)
-        {
-            return Reject(ContractorRegistrationRejection.ExpiredOtp, "Recovery code has expired. Request a fresh code.");
-        }
-
-        var presentedHash = SecretDigest.Sha256Hex(code);
-        if (!SecretDigest.FixedEquals(presentedHash, challenge.SecretHash))
-        {
-            challenge.AttemptCount++;
-            await workspace.SaveChangesAsync(cancellationToken);
-            if (challenge.AttemptCount >= MaxOtpAttempts)
-            {
-                return Reject(ContractorRegistrationRejection.TooManyOtpAttempts, "Maximum verification attempts exceeded. Request a fresh code.");
-            }
-
-            return Reject(ContractorRegistrationRejection.InvalidOtp, "Incorrect 6-digit recovery code.");
-        }
-
-        challenge.ConsumedAt = now;
-        user.PasswordHash = passwordHasher.HashPassword(rawNewPassword);
+        gate.Challenge!.ConsumedAt = now;
+        user.PasswordHash = passwordHasher.HashPassword(newPassword);
         user.MustChangePassword = false;
         user.FailedLoginAttempts = 0;
         user.TokenVersion++;
@@ -716,6 +712,99 @@ public sealed class ContractorRegistrationService(
             : await workspace.FindOrganisationByIdAsync(user.OrganisationId, cancellationToken);
 
         return new ContractorRegistrationOperationResult(true, ContractorRegistrationRejection.None, user, org);
+    }
+
+    private sealed record PasswordRecoveryOtpGate(
+        bool Success,
+        ContractorRegistrationOperationResult? Failure,
+        User? User,
+        AuthChallenge? Challenge);
+
+    private async Task<PasswordRecoveryOtpGate> ValidatePasswordRecoveryOtpAsync(
+        string rawEmail,
+        string rawCode,
+        DateTimeOffset now,
+        bool consumeOnSuccess,
+        CancellationToken cancellationToken)
+    {
+        var email = (rawEmail ?? string.Empty).Trim().ToLowerInvariant();
+        var code = (rawCode ?? string.Empty).Trim();
+        if (!IsValidEmail(email) || code.Length != 6 || !code.All(char.IsDigit))
+        {
+            return new PasswordRecoveryOtpGate(
+                false,
+                Reject(ContractorRegistrationRejection.InvalidOtp, "Provide your work email and a valid 6-digit recovery code."),
+                null,
+                null);
+        }
+
+        var user = await workspace.FindUserByEmailAsync(email, cancellationToken);
+        if (user is null || user.AccountState != AccountStates.Active)
+        {
+            return new PasswordRecoveryOtpGate(
+                false,
+                Reject(ContractorRegistrationRejection.InvalidOtp, "Invalid recovery code or account."),
+                null,
+                null);
+        }
+
+        var challenge = await workspace.FindLatestUnconsumedChallengeAsync(user.Id, PasswordResetOtpPurpose, cancellationToken);
+        if (challenge is null)
+        {
+            return new PasswordRecoveryOtpGate(
+                false,
+                Reject(ContractorRegistrationRejection.InvalidOtp, "No active recovery code was found. Request a fresh code."),
+                null,
+                null);
+        }
+
+        if (challenge.AttemptCount >= MaxOtpAttempts)
+        {
+            return new PasswordRecoveryOtpGate(
+                false,
+                Reject(ContractorRegistrationRejection.TooManyOtpAttempts, "Maximum verification attempts exceeded. Request a fresh code."),
+                null,
+                null);
+        }
+
+        if (challenge.ExpiresAt <= now)
+        {
+            return new PasswordRecoveryOtpGate(
+                false,
+                Reject(ContractorRegistrationRejection.ExpiredOtp, "Recovery code has expired. Request a fresh code."),
+                null,
+                null);
+        }
+
+        var presentedHash = SecretDigest.Sha256Hex(code);
+        if (!SecretDigest.FixedEquals(presentedHash, challenge.SecretHash))
+        {
+            challenge.AttemptCount++;
+            await workspace.SaveChangesAsync(cancellationToken);
+            if (challenge.AttemptCount >= MaxOtpAttempts)
+            {
+                return new PasswordRecoveryOtpGate(
+                    false,
+                    Reject(ContractorRegistrationRejection.TooManyOtpAttempts, "Maximum verification attempts exceeded. Request a fresh code."),
+                    null,
+                    null);
+            }
+
+            return new PasswordRecoveryOtpGate(
+                false,
+                Reject(ContractorRegistrationRejection.InvalidOtp, "Incorrect 6-digit recovery code."),
+                null,
+                null);
+        }
+
+        if (consumeOnSuccess)
+        {
+            // Caller must set ConsumedAt after additional password policy checks succeed.
+            return new PasswordRecoveryOtpGate(true, null, user, challenge);
+        }
+
+        await workspace.SaveChangesAsync(cancellationToken);
+        return new PasswordRecoveryOtpGate(true, null, user, challenge);
     }
 
     public async Task<ContractorRegistrationOperationResult> CompleteFirstLoginPasswordChangeAsync(

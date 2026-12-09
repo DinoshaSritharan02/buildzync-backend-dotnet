@@ -76,7 +76,8 @@ public sealed record FormalizeChatDraftResponse(
 
 public sealed record VisualMilestonePrecheckRequest(
     string? StageHint = null,
-    List<string>? PhotoAssetIds = null);
+    List<string>? PhotoAssetIds = null,
+    string? TaskId = null);
 
 public sealed record VisualCheckPointDto(
     string Category,

@@ -422,6 +422,17 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
             return AiOperationResult<VisualMilestonePrecheckResponse>.NotFound("Milestone not found.");
         }
 
+        // 3b. Task-level visual pre-checks are write-once per task: return existing saved result if already analyzed
+        var normalizedTaskId = string.IsNullOrWhiteSpace(request.TaskId) ? null : request.TaskId.Trim();
+        if (normalizedTaskId is not null)
+        {
+            var existing = await _store.FindSavedTaskVisualPrecheckAsync(proj.Id, normalizedTaskId, cancellationToken);
+            if (existing is not null)
+            {
+                return AiOperationResult<VisualMilestonePrecheckResponse>.Success(existing);
+            }
+        }
+
         var photoCount = request.PhotoAssetIds?.Count ?? summary.PhotoCount;
         var stageContext = request.StageHint ?? summary.StagePhase ?? summary.MilestoneTitle;
 
@@ -435,6 +446,7 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
         var now = DateTimeOffset.UtcNow;
         var jobId = "job_" + Guid.NewGuid().ToString("N");
         var outputId = "out_" + Guid.NewGuid().ToString("N");
+        var isTaskScoped = normalizedTaskId is not null;
 
         var jobRun = new AiJobRun
         {
@@ -447,9 +459,9 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
             PromptVersion = "v1.0-milestone-visual-precheck",
             Status = "Succeeded",
             CompletedAt = now,
-            SourceEntityType = "Milestone",
-            SourceEntityId = milestoneId,
-            UsageJson = JsonSerializer.Serialize(new { photoCount, stageContext, model = _gemini.ModelId }),
+            SourceEntityType = isTaskScoped ? "ProjectTask" : "Milestone",
+            SourceEntityId = isTaskScoped ? normalizedTaskId : milestoneId,
+            UsageJson = JsonSerializer.Serialize(new { photoCount, stageContext, milestoneId, taskId = normalizedTaskId, model = _gemini.ModelId }),
             CreatedAt = now
         };
 
@@ -461,10 +473,10 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
             ProjectId = projectId,
             RequestedByUserId = actor.UserId.ToString(),
             FeatureCode = FieldAiFeatures.VisualMilestonePrecheck,
-            SourceEntityType = "Milestone",
-            SourceEntityId = milestoneId,
-            OutputKind = "MilestoneVisualPrecheck",
-            OutputJson = JsonSerializer.Serialize(new { readinessScore, summaryText, checkItems, disclaimer }),
+            SourceEntityType = isTaskScoped ? "ProjectTask" : "Milestone",
+            SourceEntityId = isTaskScoped ? normalizedTaskId : milestoneId,
+            OutputKind = isTaskScoped ? "TaskVisualPrecheck" : "MilestoneVisualPrecheck",
+            OutputJson = JsonSerializer.Serialize(new { milestoneId, taskId = normalizedTaskId, readinessScore, summaryText, stageContextAlignment = stageContext, checkItems, disclaimer }),
             SummaryText = summaryText,
             ModelId = _gemini.ModelId,
             PromptVersion = "v1.0-milestone-visual-precheck",
