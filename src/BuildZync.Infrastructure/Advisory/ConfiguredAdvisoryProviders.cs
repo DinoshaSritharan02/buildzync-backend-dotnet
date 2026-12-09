@@ -66,7 +66,7 @@ public sealed class ConfiguredHttpAdvisoryModelProvider(
         }
 
         var defaultModel = string.Equals(endpoint, GeminiOpenAiCompatibleEndpoint, StringComparison.OrdinalIgnoreCase)
-            ? "gemini-2.5-flash"
+            ? "gemini-3.5-flash-lite"
             : "gpt-4o-mini";
         var model = string.IsNullOrWhiteSpace(configuration["BuildZync:Ai:Model"])
             ? defaultModel

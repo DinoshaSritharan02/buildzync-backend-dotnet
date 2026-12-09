@@ -152,11 +152,16 @@ public class TrilingualFieldAndChatAiServiceTests
     [Fact]
     public async Task Visual_milestone_precheck_returns_four_advisory_checks_and_never_auto_approves()
     {
+        var visionService = new TrilingualFieldAndChatAiService(
+            _store,
+            MockGeminiApiClient.ConfiguredVision(),
+            NullLogger<TrilingualFieldAndChatAiService>.Instance);
+
         var req = new VisualMilestonePrecheckRequest(
             StageHint: "Foundation & Earthworks",
             PhotoAssetIds: new() { "photo_01", "photo_02" });
 
-        var result = await _service.InspectMilestoneVisualPrecheckAsync(
+        var result = await visionService.InspectMilestoneVisualPrecheckAsync(
             _projectOwner, _projectId, "ms-01-foundation", req, CancellationToken.None);
 
         Assert.True(result.Succeeded);
@@ -168,19 +173,24 @@ public class TrilingualFieldAndChatAiServiceTests
         Assert.Contains("Visual photo aid only", resp.Disclaimer);
         Assert.Contains("not structural certification", resp.Disclaimer);
         Assert.Equal(4, resp.CheckItems.Count);
-        Assert.True(resp.ReadinessScore > 0);
+        Assert.Equal(82, resp.ReadinessScore);
         Assert.Contains(_store.JobRuns, j => j.JobKind == FieldAiFeatures.VisualMilestonePrecheck);
     }
 
     [Fact]
     public async Task Visual_task_precheck_persists_once_and_does_not_rerun_existing_task_analysis()
     {
+        var visionService = new TrilingualFieldAndChatAiService(
+            _store,
+            MockGeminiApiClient.ConfiguredVision(),
+            NullLogger<TrilingualFieldAndChatAiService>.Instance);
+
         var req = new VisualMilestonePrecheckRequest(
             StageHint: "Roof Full Work — Column Rebur",
             PhotoAssetIds: new() { "photo_01" },
             TaskId: "tsk_column_rebur_01");
 
-        var first = await _service.InspectMilestoneVisualPrecheckAsync(
+        var first = await visionService.InspectMilestoneVisualPrecheckAsync(
             _contractorPm, _projectId, "ms-02-roof", req, CancellationToken.None);
 
         Assert.True(first.Succeeded);
@@ -193,7 +203,7 @@ public class TrilingualFieldAndChatAiServiceTests
             PhotoAssetIds: new() { "photo_01", "photo_02", "photo_03" },
             TaskId: "tsk_column_rebur_01");
 
-        var second = await _service.InspectMilestoneVisualPrecheckAsync(
+        var second = await visionService.InspectMilestoneVisualPrecheckAsync(
             _contractorPm, _projectId, "ms-02-roof", secondReq, CancellationToken.None);
 
         Assert.True(second.Succeeded);
@@ -204,6 +214,38 @@ public class TrilingualFieldAndChatAiServiceTests
         Assert.Equal(firstResp.StageContextAlignment, secondResp.StageContextAlignment);
         Assert.Single(_store.JobRuns, j => j.SourceEntityId == "tsk_column_rebur_01");
         Assert.Single(_store.GeneratedOutputs, o => o.OutputKind == "TaskVisualPrecheck" && o.SourceEntityId == "tsk_column_rebur_01");
+    }
+
+    [Fact]
+    public async Task Visual_milestone_precheck_fails_closed_when_gemini_is_unconfigured_or_errors()
+    {
+        var req = new VisualMilestonePrecheckRequest(
+            StageHint: "Columns",
+            PhotoAssetIds: new() { "photo_01" },
+            TaskId: "tsk_fail_closed");
+
+        // Unconfigured Gemini must NOT return hardcoded PASS data
+        var unconfiguredResult = await _service.InspectMilestoneVisualPrecheckAsync(
+            _contractorPm, _projectId, "ms-02-roof", req, CancellationToken.None);
+
+        Assert.False(unconfiguredResult.Succeeded);
+        Assert.Equal("ai-unavailable", unconfiguredResult.FailureCode);
+        Assert.Empty(_store.GeneratedOutputs);
+
+        // Failing Gemini API call must fail closed and persist nothing
+        var failingGemini = new MockGeminiApiClient(isConfigured: true, responseJson: null, lastError: "Gemini API returned 403 (Forbidden).");
+        var failingService = new TrilingualFieldAndChatAiService(
+            _store,
+            failingGemini,
+            NullLogger<TrilingualFieldAndChatAiService>.Instance);
+
+        var failedResult = await failingService.InspectMilestoneVisualPrecheckAsync(
+            _contractorPm, _projectId, "ms-02-roof", req, CancellationToken.None);
+
+        Assert.False(failedResult.Succeeded);
+        Assert.Equal("ai-provider-failed", failedResult.FailureCode);
+        Assert.Contains("403", failedResult.ErrorMessage);
+        Assert.Empty(_store.GeneratedOutputs);
     }
 
     [Fact]
@@ -244,6 +286,13 @@ public class TrilingualFieldAndChatAiServiceTests
                 PhotoCount: 3,
                 PhotoAssetIds: new[] { "asset_photo_01", "asset_photo_02", "asset_photo_03" }));
         }
+
+        public Task<IReadOnlyList<GeminiInlineMedia>> ResolveEvidenceImagesAsync(string projectId, IReadOnlyList<string> photoRefs, CancellationToken cancellationToken) =>
+            Task.FromResult<IReadOnlyList<GeminiInlineMedia>>(
+                photoRefs
+                    .Where(p => !string.IsNullOrWhiteSpace(p))
+                    .Select(_ => new GeminiInlineMedia("image/png", "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
+                    .ToList());
 
         public Task<VisualMilestonePrecheckResponse?> FindSavedTaskVisualPrecheckAsync(string projectId, string taskId, CancellationToken cancellationToken)
         {
@@ -291,11 +340,32 @@ public class TrilingualFieldAndChatAiServiceTests
         }
     }
 
-    private sealed class MockGeminiApiClient : IGeminiApiClient
+    private sealed class MockGeminiApiClient(
+        bool isConfigured = false,
+        string? responseJson = null,
+        string? lastError = null) : IGeminiApiClient
     {
-        public bool IsConfigured => false;
+        public bool IsConfigured => isConfigured;
 
-        public string ModelId => "gemini-1.5-flash";
+        public string ModelId => "gemini-2.5-flash";
+
+        public string? LastErrorMessage => lastError;
+
+        public static MockGeminiApiClient ConfiguredVision() => new(
+            isConfigured: true,
+            responseJson: """
+            {
+              "readinessScore": 82,
+              "stageContextAlignment": "Foundation reinforcement steel and excavation formwork match expected stage.",
+              "summary": "Reinforcement steel tying and trench formwork are clearly visible with adequate lighting.",
+              "checkItems": [
+                { "category": "Site & Stage Authenticity", "observation": "Image matches structural foundation stage.", "passed": true },
+                { "category": "Workmanship & Structural Detail", "observation": "Rebar bars tied at uniform grid spacing.", "passed": true },
+                { "category": "Photographic Clarity", "observation": "Good contrast and resolution.", "passed": true },
+                { "category": "Site Safety & Housekeeping", "observation": "Edge barricades partially obscured.", "passed": false }
+              ]
+            }
+            """);
 
         public Task<string?> GenerateContentAsync(
             string prompt,
@@ -303,6 +373,15 @@ public class TrilingualFieldAndChatAiServiceTests
             string? audioBase64 = null,
             string? audioMimeType = null,
             CancellationToken cancellationToken = default) =>
-            Task.FromResult<string?>(null);
+            Task.FromResult(responseJson);
+
+        public Task<string?> GenerateContentAsync(
+            string prompt,
+            string? systemInstruction,
+            string? audioBase64,
+            string? audioMimeType,
+            IReadOnlyList<GeminiInlineMedia>? mediaAttachments,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult(responseJson);
     }
 }

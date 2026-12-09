@@ -27,6 +27,7 @@ public class GeminiApiClient : IGeminiApiClient
     private readonly HttpClient _httpClient;
     private readonly GeminiOptions _options;
     private readonly ILogger<GeminiApiClient> _logger;
+    private string? _lastErrorMessage;
 
     public GeminiApiClient(
         HttpClient httpClient,
@@ -46,24 +47,57 @@ public class GeminiApiClient : IGeminiApiClient
 
     public string ModelId => _options.Model;
 
-    public async Task<string?> GenerateContentAsync(
+    public string? LastErrorMessage => _lastErrorMessage;
+
+    public Task<string?> GenerateContentAsync(
         string prompt,
         string? systemInstruction = null,
         string? audioBase64 = null,
         string? audioMimeType = null,
+        CancellationToken cancellationToken = default) =>
+        GenerateContentAsync(
+            prompt,
+            systemInstruction,
+            audioBase64,
+            audioMimeType,
+            mediaAttachments: null,
+            cancellationToken);
+
+    public async Task<string?> GenerateContentAsync(
+        string prompt,
+        string? systemInstruction,
+        string? audioBase64,
+        string? audioMimeType,
+        IReadOnlyList<GeminiInlineMedia>? mediaAttachments,
         CancellationToken cancellationToken = default)
     {
+        _lastErrorMessage = null;
         if (!IsConfigured)
         {
+            _lastErrorMessage = "Gemini API key is not configured or disabled.";
             _logger.LogDebug("Gemini API key is not configured or disabled; proceeding with fallback provider.");
             return null;
         }
 
         try
         {
-            var url = $"{_options.Endpoint.TrimEnd('/')}/models/{_options.Model}:generateContent";
-
             var parts = new List<object>();
+
+            if (mediaAttachments is { Count: > 0 })
+            {
+                foreach (var media in mediaAttachments)
+                {
+                    if (string.IsNullOrWhiteSpace(media.Base64Data)) continue;
+                    parts.Add(new
+                    {
+                        inlineData = new
+                        {
+                            mimeType = string.IsNullOrWhiteSpace(media.MimeType) ? "image/jpeg" : media.MimeType,
+                            data = media.Base64Data
+                        }
+                    });
+                }
+            }
 
             if (!string.IsNullOrWhiteSpace(audioBase64))
             {
@@ -116,39 +150,113 @@ public class GeminiApiClient : IGeminiApiClient
                 };
             }
 
-            using var request = new HttpRequestMessage(HttpMethod.Post, url)
+            var candidateModels = new[] { _options.Model, "gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.5-flash" }
+                .Where(m => !string.IsNullOrWhiteSpace(m))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToArray();
+
+            var attemptErrors = new List<string>(candidateModels.Length);
+
+            for (var i = 0; i < candidateModels.Length; i++)
             {
-                Content = JsonContent.Create(payload)
-            };
-            request.Headers.Add("x-goog-api-key", _options.ApiKey);
-            using var response = await _httpClient.SendAsync(request, cancellationToken);
-            if (!response.IsSuccessStatusCode)
-            {
-                var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
-                _logger.LogWarning("Gemini API returned status code {StatusCode}: {ErrorBody}", response.StatusCode, errorBody);
-                return null;
+                var model = candidateModels[i];
+                var url = $"{_options.Endpoint.TrimEnd('/')}/models/{model}:generateContent";
+
+                using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                attemptCts.CancelAfter(TimeSpan.FromSeconds(i == 0 ? 10 : 8));
+
+                using var request = new HttpRequestMessage(HttpMethod.Post, url)
+                {
+                    Content = JsonContent.Create(payload)
+                };
+                request.Headers.Add("x-goog-api-key", _options.ApiKey);
+
+                try
+                {
+                    using var response = await _httpClient.SendAsync(request, attemptCts.Token);
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        var errorBody = await response.Content.ReadAsStringAsync(cancellationToken);
+                        _logger.LogWarning("Gemini model {Model} returned status code {StatusCode}: {ErrorBody}", model, response.StatusCode, errorBody);
+                        var detail = ExtractGoogleErrorDetail(errorBody);
+                        var attemptMsg = string.IsNullOrWhiteSpace(detail)
+                            ? $"{model}: {(int)response.StatusCode} ({response.StatusCode})"
+                            : $"{model}: {(int)response.StatusCode} - {detail}";
+                        attemptErrors.Add(attemptMsg);
+                        _lastErrorMessage = attemptErrors.Count == 1
+                            ? $"Gemini API ({model}) returned {(int)response.StatusCode}: {detail ?? response.StatusCode.ToString()}."
+                            : string.Join(" | ", attemptErrors);
+
+                        var isTransientOrDeprecated = (int)response.StatusCode is 404 or 429 or 500 or 502 or 503 or 504;
+                        if (isTransientOrDeprecated && i < candidateModels.Length - 1)
+                        {
+                            await Task.Delay(250, cancellationToken);
+                            continue;
+                        }
+                        return null;
+                    }
+
+                    var responseJson = await response.Content.ReadAsStringAsync(cancellationToken);
+                    using var doc = JsonDocument.Parse(responseJson);
+
+                    if (doc.RootElement.TryGetProperty("candidates", out var candidates) &&
+                        candidates.GetArrayLength() > 0 &&
+                        candidates[0].TryGetProperty("content", out var content) &&
+                        content.TryGetProperty("parts", out var respParts) &&
+                        respParts.GetArrayLength() > 0 &&
+                        respParts[0].TryGetProperty("text", out var textProp))
+                    {
+                        return textProp.GetString();
+                    }
+
+                    _lastErrorMessage = $"Gemini API ({model}) returned an empty or unsupported response.";
+                    _logger.LogWarning("Gemini API ({Model}) returned response without text candidate: {ResponseJson}", model, responseJson);
+                    return null;
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    attemptErrors.Add($"{model}: timed out");
+                    _lastErrorMessage = string.Join(" | ", attemptErrors);
+                    _logger.LogWarning("Gemini model {Model} timed out.", model);
+                    if (i >= candidateModels.Length - 1)
+                    {
+                        return null;
+                    }
+                }
             }
 
-            var responseJson = await response.Content.ReadAsStringAsync(cancellationToken);
-            using var doc = JsonDocument.Parse(responseJson);
-
-            if (doc.RootElement.TryGetProperty("candidates", out var candidates) &&
-                candidates.GetArrayLength() > 0 &&
-                candidates[0].TryGetProperty("content", out var content) &&
-                content.TryGetProperty("parts", out var respParts) &&
-                respParts.GetArrayLength() > 0 &&
-                respParts[0].TryGetProperty("text", out var textProp))
-            {
-                return textProp.GetString();
-            }
-
-            _logger.LogWarning("Gemini API returned response without text candidate: {ResponseJson}", responseJson);
             return null;
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
+            _lastErrorMessage = "Failed to reach Gemini API (" + ex.GetType().Name + ").";
             _logger.LogWarning(ex, "Failed to call Gemini API; falling back to deterministic local engine.");
             return null;
         }
+    }
+
+    private static string? ExtractGoogleErrorDetail(string rawBody)
+    {
+        if (string.IsNullOrWhiteSpace(rawBody)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(rawBody);
+            if (doc.RootElement.TryGetProperty("error", out var errEl)
+                && errEl.ValueKind == JsonValueKind.Object
+                && errEl.TryGetProperty("message", out var msgEl)
+                && msgEl.ValueKind == JsonValueKind.String)
+            {
+                var msg = msgEl.GetString()?.Trim();
+                if (!string.IsNullOrWhiteSpace(msg))
+                {
+                    return msg.Length <= 220 ? msg : msg[..220] + "...";
+                }
+            }
+        }
+        catch (JsonException)
+        {
+            // Ignore non-JSON error bodies
+        }
+        return null;
     }
 }

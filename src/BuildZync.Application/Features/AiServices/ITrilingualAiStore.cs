@@ -69,6 +69,12 @@ public interface ITrilingualAiStore
 
     Task<MilestoneEvidenceSummary?> FindMilestoneEvidenceAsync(string projectId, string milestoneId, bool publishedOnly, CancellationToken cancellationToken);
 
+    Task<IReadOnlyList<string>> FindTaskEvidenceRefsAsync(string projectId, string taskId, bool publishedOnly, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<string>>([]);
+
+    Task<IReadOnlyList<GeminiInlineMedia>> ResolveEvidenceImagesAsync(string projectId, IReadOnlyList<string> photoRefs, CancellationToken cancellationToken) =>
+        Task.FromResult<IReadOnlyList<GeminiInlineMedia>>([]);
+
     Task<VisualMilestonePrecheckResponse?> FindSavedTaskVisualPrecheckAsync(string projectId, string taskId, CancellationToken cancellationToken) =>
         Task.FromResult<VisualMilestonePrecheckResponse?>(null);
 

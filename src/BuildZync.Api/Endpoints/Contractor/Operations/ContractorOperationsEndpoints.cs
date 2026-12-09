@@ -871,12 +871,27 @@ public static class ContractorOperationsEndpoints
         var approvedVariationsMinor = await db.Set<VariationRequest>().AsNoTracking()
             .Where(v => v.ProjectId == projectId && v.Status == "Approved" && v.AppliedToContract)
             .SumAsync(v => v.CostImpactMinorUnits, ct);
-        var openPosMinor = await db.Set<ExternalPurchaseOrder>().AsNoTracking()
+        var openPoRows = await db.Set<ExternalPurchaseOrder>().AsNoTracking()
             .Where(po => po.ProjectId == projectId
                          && po.Status != "Closed"
                          && po.Status != "Cancelled"
                          && po.PaymentStatus != "PaidDisbursed")
-            .SumAsync(po => po.TotalAmountMinorUnits, ct);
+            .Select(po => new { po.MilestoneId, po.MaterialRequestId, po.TotalAmountMinorUnits })
+            .ToListAsync(ct);
+        var openPosMinor = openPoRows.Sum(po => po.TotalAmountMinorUnits);
+        var openPoReqIds = openPoRows
+            .Where(po => string.IsNullOrWhiteSpace(po.MilestoneId) && !string.IsNullOrWhiteSpace(po.MaterialRequestId))
+            .Select(po => po.MaterialRequestId!)
+            .Distinct()
+            .ToArray();
+        var reqTaskMilestoneByReqId = openPoReqIds.Length == 0
+            ? new Dictionary<string, string>()
+            : await (
+                from r in db.Set<MaterialRequest>().AsNoTracking()
+                join t in db.Set<ProjectTask>().AsNoTracking() on r.TaskId equals t.Id
+                where r.ProjectId == projectId && openPoReqIds.Contains(r.Id)
+                select new { r.Id, t.MilestoneId }
+            ).ToDictionaryAsync(x => x.Id, x => x.MilestoneId, ct);
         var attendance = await db.Set<AttendanceRecord>().AsNoTracking()
             .Where(a => a.ProjectId == projectId && a.IsPresent && a.PayrollSettledAt == null)
             .OrderByDescending(a => a.Date)
@@ -948,12 +963,31 @@ public static class ContractorOperationsEndpoints
             .FirstOrDefaultAsync(h => h.ProjectId == projectId, ct);
         var retentionSummary = RetentionPolicyCalculator.SummarizeProject(retentionPct, dlpMonths, claims, handover?.AcceptedByOwnerAt);
 
+        var openPosByMilestone = new Dictionary<string, decimal>(StringComparer.Ordinal);
+        foreach (var po in openPoRows)
+        {
+            var msKey = !string.IsNullOrWhiteSpace(po.MilestoneId) && milestones.ContainsKey(po.MilestoneId)
+                ? po.MilestoneId!
+                : (!string.IsNullOrWhiteSpace(po.MaterialRequestId)
+                   && reqTaskMilestoneByReqId.TryGetValue(po.MaterialRequestId, out var resolvedMs)
+                   && milestones.ContainsKey(resolvedMs)
+                    ? resolvedMs
+                    : defaultMilestoneId);
+            openPosByMilestone[msKey] = openPosByMilestone.GetValueOrDefault(msKey) + (po.TotalAmountMinorUnits / 100m);
+        }
+
+        var slipAssetIds = payments.Where(p => !string.IsNullOrWhiteSpace(p.SlipFileAssetId)).Select(p => p.SlipFileAssetId!).Distinct().ToArray();
+        var slipAssets = slipAssetIds.Length == 0
+            ? new Dictionary<string, FileAsset>()
+            : await db.Set<FileAsset>().AsNoTracking().Where(a => slipAssetIds.Contains(a.Id)).ToDictionaryAsync(a => a.Id, ct);
+
         return Results.Ok(new
         {
             baselineContractLkr = baselineMinor / 100m,
             approvedVariationsLkr = approvedVariationsMinor / 100m,
             revisedContractValueLkr = revisedMinor / 100m,
             openPosCommitmentLkr = openPosMinor / 100m,
+            openPosByMilestone,
             retentionPct = retentionSummary.RetentionPct,
             defectLiabilityMonths = retentionSummary.DefectLiabilityMonths,
             retentionHeldLkr = retentionSummary.TotalRetentionHeldMinorUnits / 100m,
@@ -978,7 +1012,11 @@ public static class ContractorOperationsEndpoints
                     milestoneTitle = mTitle,
                     claimNumber = c.ClaimNumber,
                     claimCategory = c.ClaimType,
-                    title = $"Interim Valuation {c.ClaimNumber}",
+                    title = string.Equals(c.ClaimType, "MaterialAdvance", StringComparison.OrdinalIgnoreCase)
+                        ? $"Material Full Payment {c.ClaimNumber}"
+                        : string.Equals(c.ClaimType, "LabourDraw", StringComparison.OrdinalIgnoreCase)
+                            ? $"Milestone Salary Claim {c.ClaimNumber}"
+                            : $"Interim Valuation {c.ClaimNumber}",
                     supportingEvidenceTitle = $"{c.ClaimNumber} Breakdown & Sign-Off",
                     evidenceFiles = Array.Empty<string>(),
                     claimAmountLkr = claimedLkr,
@@ -997,7 +1035,7 @@ public static class ContractorOperationsEndpoints
                     submittedAt = c.SubmittedAt?.ToString("O") ?? c.CreatedAt.ToString("O"),
                     verifiedAmountLkr = verifiedLkr,
                     outstandingBalanceLkr = Math.Max(0m, netPayableLkr - verifiedLkr),
-                    remittances = claimPayments.Select(MapRemittanceDto).ToArray()
+                    remittances = claimPayments.Select(p => MapRemittanceDto(p, slipAssets)).ToArray()
                 };
             }).ToArray(),
             expenses = expenses.Select(e => MapExpenseDto(e, e.MilestoneId)).ToArray()
@@ -1648,7 +1686,7 @@ public static class ContractorOperationsEndpoints
         var isSupervisor = actor.Role == ActorRole.SiteSupervisor;
         var threads = await db.Set<ProjectChatThread>().AsNoTracking().Where(t => t.ProjectId == projectId).ToListAsync(ct);
         var visibleThreads = isSupervisor
-            ? threads.Where(t => !string.Equals(t.Visibility, "OwnerAndPm", StringComparison.OrdinalIgnoreCase)).ToList()
+            ? threads.Where(t => string.Equals(t.Visibility, "InternalTeam", StringComparison.OrdinalIgnoreCase)).ToList()
             : threads;
         var threadLookup = visibleThreads.ToDictionary(t => t.Id);
 
@@ -1797,26 +1835,42 @@ public static class ContractorOperationsEndpoints
         return Results.Ok(new { ok = true, updatedCount = unread.Count });
     }
 
-    internal static object MapRemittanceDto(ExternalPaymentRecord p) => new
+    internal static object MapRemittanceDto(ExternalPaymentRecord p) => MapRemittanceDto(p, null);
+
+    internal static object MapRemittanceDto(ExternalPaymentRecord p, Dictionary<string, FileAsset>? slipAssets)
     {
-        id = p.Id,
-        claimId = p.ClaimId,
-        projectId = p.ProjectId,
-        referenceNumber = p.PaymentRef,
-        paymentMethod = p.PaymentMethod,
-        bankName = p.BankName,
-        amountSentLkr = p.AmountPaidMinorUnits / 100m,
-        dateSent = p.PaymentDate.ToString("yyyy-MM-dd"),
-        slipUrl = p.SlipImageUrl,
-        contractorAcknowledged = p.PmVerificationStatus == "Verified",
-        amountAcknowledgedLkr = p.PmVerificationStatus == "Verified" ? (p.ReceivedAmountMinorUnits ?? p.AmountPaidMinorUnits) / 100m : (decimal?)null,
-        acknowledgedAt = p.VerifiedAt?.ToString("O"),
-        acknowledgedByName = p.VerifiedByPmUserId,
-        verifiedAt = p.VerifiedAt?.ToString("O"),
-        isDiscrepancy = p.PmVerificationStatus == "Disputed" || (p.ReceivedAmountMinorUnits is not null && p.ReceivedAmountMinorUnits < p.AmountPaidMinorUnits),
-        disputeNotes = p.Notes,
-        officialReceiptNumber = p.PmVerificationStatus == "Verified" ? $"REC-{p.PaymentRef}" : null
-    };
+        var asset = slipAssets is not null && !string.IsNullOrWhiteSpace(p.SlipFileAssetId) && slipAssets.TryGetValue(p.SlipFileAssetId, out var sa)
+            ? sa
+            : null;
+        var receiptFileName = asset?.ObjectKey.Split('/').LastOrDefault()
+            ?? (!string.IsNullOrWhiteSpace(p.SlipImageUrl) && !p.SlipImageUrl.StartsWith("/") && !p.SlipImageUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                ? p.SlipImageUrl
+                : null);
+        return new
+        {
+            id = p.Id,
+            claimId = p.ClaimId,
+            projectId = p.ProjectId,
+            referenceNumber = p.PaymentRef,
+            paymentMethod = p.PaymentMethod,
+            bankName = p.BankName,
+            amountSentLkr = p.AmountPaidMinorUnits / 100m,
+            dateSent = p.PaymentDate.ToString("yyyy-MM-dd"),
+            slipUrl = p.SlipImageUrl,
+            slipFileAssetId = p.SlipFileAssetId,
+            slipFileName = receiptFileName ?? (string.IsNullOrWhiteSpace(p.SlipImageUrl) ? null : $"{p.PaymentRef}_Receipt"),
+            receiptFileName,
+            receiptMimeType = asset?.MimeType,
+            contractorAcknowledged = p.PmVerificationStatus == "Verified",
+            amountAcknowledgedLkr = p.PmVerificationStatus == "Verified" ? (p.ReceivedAmountMinorUnits ?? p.AmountPaidMinorUnits) / 100m : (decimal?)null,
+            acknowledgedAt = p.VerifiedAt?.ToString("O"),
+            acknowledgedByName = p.VerifiedByPmUserId,
+            verifiedAt = p.VerifiedAt?.ToString("O"),
+            isDiscrepancy = p.PmVerificationStatus == "Disputed" || (p.ReceivedAmountMinorUnits is not null && p.ReceivedAmountMinorUnits < p.AmountPaidMinorUnits),
+            disputeNotes = p.Notes,
+            officialReceiptNumber = p.PmVerificationStatus == "Verified" ? $"REC-{p.PaymentRef}" : null
+        };
+    }
 
     internal static object MapExpenseDto(ContractorExpense e, string? milestoneId = null) => new
     {
@@ -2062,6 +2116,10 @@ public static class ContractorOperationsEndpoints
         var totalLkr = po.TotalAmountMinorUnits / 100m;
         var unitPriceLkr = qty > 0 ? Math.Round(totalLkr / qty, 2) : totalLkr;
         var msTitle = po.MilestoneId is not null && milestones is not null && milestones.TryGetValue(po.MilestoneId, out var mt) ? mt : null;
+        var hasUnresolvedDispute = receipts.Any(r =>
+            r.PoId == po.Id
+            && string.Equals(r.ConditionStatus, "Discrepancy", StringComparison.OrdinalIgnoreCase)
+            && !string.Equals(r.ReviewStatus, "Resolved", StringComparison.OrdinalIgnoreCase));
 
         return new
         {
@@ -2071,6 +2129,7 @@ public static class ContractorOperationsEndpoints
             milestoneId = po.MilestoneId,
             milestoneTitle = msTitle,
             linkedVariationId = po.LinkedVariationId,
+            hasUnresolvedDispute,
             vendorId = po.VendorId,
             vendorName = vendorLookup.TryGetValue(po.VendorId, out var vn) ? vn : "Vendor",
             poNumber = po.PoNumber,
@@ -2280,8 +2339,11 @@ public static class ContractorOperationsEndpoints
     {
         var outputs = await db.Set<AiGeneratedOutput>()
             .AsNoTracking()
-            .Where(o => o.ProjectId == projectId && o.OutputKind == "TaskVisualPrecheck" && o.SourceEntityId != null)
-            .OrderBy(o => o.CreatedAt)
+            .Where(o => o.ProjectId == projectId
+                && o.OutputKind == "TaskVisualPrecheck"
+                && o.PromptVersion == "v2.0-gemini-vision-visual-precheck"
+                && o.SourceEntityId != null)
+            .OrderByDescending(o => o.CreatedAt)
             .ToListAsync(ct);
 
         var result = new Dictionary<string, object>(StringComparer.Ordinal);
@@ -2420,8 +2482,7 @@ public static class ContractorOperationsEndpoints
         TaskAssigneeProfileDto? fallbackProfile = null,
         Dictionary<string, object>? aiVisualChecksByTaskId = null)
     {
-        string[] evidencePhotos = [];
-        try { evidencePhotos = JsonSerializer.Deserialize<string[]>(t.EvidencePhotos, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? []; } catch (JsonException) { }
+        var (evidencePhotos, evidenceDocuments) = BuildZync.Api.Endpoints.Shared.TaskEvidenceCodec.PartitionEvidence(t.EvidencePhotos);
         var directiveText = directivesByTaskId is not null && directivesByTaskId.TryGetValue(t.Id, out var dir)
             ? dir
             : null;
@@ -2475,6 +2536,7 @@ public static class ContractorOperationsEndpoints
             dueDate = t.PlannedEndDate.ToString("yyyy-MM-dd"),
             evidencePhotos,
             photoUrls = evidencePhotos,
+            evidenceDocuments,
             publishedToOwner = t.PublishedToOwner,
             ownerIssueNote = t.OwnerIssueStatus == "Flagged" ? t.OwnerIssueNote : null,
             supervisorCompletionNotes = t.SupervisorSignedOff && t.OwnerIssueStatus != "Flagged" && t.OwnerIssueStatus != "Returned"
