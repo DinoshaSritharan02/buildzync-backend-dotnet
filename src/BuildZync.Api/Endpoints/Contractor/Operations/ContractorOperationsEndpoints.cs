@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using BuildZync.Api.Endpoints.Identity;
 using BuildZync.Api.Endpoints.Shared;
 using BuildZync.Application.Abstractions;
 using BuildZync.Application.Identity;
@@ -408,15 +409,18 @@ public static class ContractorOperationsEndpoints
             tasksQuery = tasksQuery.Where(t => t.AssignedToUserId == actor.UserId);
         }
         var tasks = await tasksQuery.OrderBy(t => t.TaskCode).ToListAsync(ct);
-        var supervisorIds = tasks.Where(t => t.AssignedToUserId is not null).Select(t => t.AssignedToUserId!).Distinct().ToArray();
-        var users = await db.Users.AsNoTracking().Where(u => supervisorIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+        var (users, profiles, fallbackProfile) = await LoadTaskAssigneeProfilesAsync(
+            db, http, projectId, tasks.Select(t => t.AssignedToUserId), ct);
 
         var taskDirectives = await LoadTaskDirectivesAsync(db, projectId, ct);
+        var taskVisualChecks = await LoadTaskVisualPrechecksAsync(db, projectId, ct);
 
         var projectProgress = ProjectProgressCalculator.Compute(project.Status, milestones, tasks);
         var milestoneDtos = milestones.Select(m =>
         {
-            var mTasks = tasks.Where(t => t.MilestoneId == m.Id).Select(t => MapProjectTask(t, users, taskDirectives)).ToArray();
+            var mTasks = tasks.Where(t => t.MilestoneId == m.Id)
+                .Select(t => MapProjectTask(t, users, taskDirectives, profiles, fallbackProfile, taskVisualChecks))
+                .ToArray();
             projectProgress.ByMilestone.TryGetValue(m.Id, out var msProg);
             var pct = msProg is not null
                 ? (int)Math.Round(msProg.ReportedProgress)
@@ -460,7 +464,7 @@ public static class ContractorOperationsEndpoints
                 coverImageUrl = wsCoverUrl
             },
             milestones = milestoneDtos,
-            tasks = tasks.Select(t => MapProjectTask(t, users, taskDirectives)).ToArray()
+            tasks = tasks.Select(t => MapProjectTask(t, users, taskDirectives, profiles, fallbackProfile, taskVisualChecks)).ToArray()
         });
     }
 
@@ -2269,16 +2273,152 @@ public static class ContractorOperationsEndpoints
         return directives;
     }
 
+    internal static async Task<Dictionary<string, object>> LoadTaskVisualPrechecksAsync(
+        BuildZyncDbContext db,
+        string projectId,
+        CancellationToken ct)
+    {
+        var outputs = await db.Set<AiGeneratedOutput>()
+            .AsNoTracking()
+            .Where(o => o.ProjectId == projectId && o.OutputKind == "TaskVisualPrecheck" && o.SourceEntityId != null)
+            .OrderBy(o => o.CreatedAt)
+            .ToListAsync(ct);
+
+        var result = new Dictionary<string, object>(StringComparer.Ordinal);
+        foreach (var o in outputs)
+        {
+            if (string.IsNullOrWhiteSpace(o.SourceEntityId) || result.ContainsKey(o.SourceEntityId) || string.IsNullOrWhiteSpace(o.OutputJson))
+            {
+                continue;
+            }
+            try
+            {
+                using var doc = JsonDocument.Parse(o.OutputJson);
+                var root = doc.RootElement;
+                var readinessScore = root.TryGetProperty("readinessScore", out var rs) && rs.TryGetInt32(out var score) ? score : 75;
+                var summary = root.TryGetProperty("summaryText", out var st) ? st.GetString() ?? o.SummaryText ?? string.Empty : o.SummaryText ?? string.Empty;
+                var stageContextAlignment = root.TryGetProperty("stageContextAlignment", out var sa) ? sa.GetString() ?? summary : summary;
+                var disclaimer = root.TryGetProperty("disclaimer", out var disc)
+                    ? disc.GetString() ?? "Visual photo aid only — not structural certification. Final acceptance remains with Project Owner."
+                    : "Visual photo aid only — not structural certification. Final acceptance remains with Project Owner.";
+
+                var checkItems = new List<object>();
+                if (root.TryGetProperty("checkItems", out var items) && items.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in items.EnumerateArray())
+                    {
+                        var category = item.TryGetProperty("category", out var c) ? c.GetString()
+                            : item.TryGetProperty("Category", out var c2) ? c2.GetString() : "Visual Check";
+                        var observation = item.TryGetProperty("observation", out var obs) ? obs.GetString()
+                            : item.TryGetProperty("Observation", out var obs2) ? obs2.GetString() : string.Empty;
+                        var passed = item.TryGetProperty("passed", out var p) ? p.GetBoolean()
+                            : item.TryGetProperty("Passed", out var p2) && p2.GetBoolean();
+                        checkItems.Add(new { category, observation, passed });
+                    }
+                }
+
+                result[o.SourceEntityId] = new
+                {
+                    jobId = o.JobId,
+                    outputId = o.Id,
+                    readinessScore,
+                    summary,
+                    stageContextAlignment,
+                    checkItems,
+                    disclaimer,
+                    createdAt = o.CreatedAt.ToString("O")
+                };
+            }
+            catch (JsonException)
+            {
+                // Ignore malformed cached payload
+            }
+        }
+        return result;
+    }
+
+    internal sealed record TaskAssigneeProfileDto(
+        string FullName,
+        string? Email,
+        string? Phone,
+        string? AvatarUrl,
+        string Role,
+        string Status,
+        string? LastLoginAt);
+
+    internal static async Task<(Dictionary<string, string> Users, Dictionary<string, TaskAssigneeProfileDto> Profiles, TaskAssigneeProfileDto? FallbackProfile)>
+        LoadTaskAssigneeProfilesAsync(
+            BuildZyncDbContext db,
+            HttpContext http,
+            string projectId,
+            IEnumerable<string?> explicitUserIds,
+            CancellationToken ct)
+    {
+        var activeProjectUserIds = await db.Set<StaffAssignment>()
+            .AsNoTracking()
+            .Where(a => a.ProjectId == projectId && a.IsActive && a.RevokedAt == null)
+            .OrderByDescending(a => a.AssignedAt)
+            .Select(a => a.UserId)
+            .ToListAsync(ct);
+
+        var allUserIds = explicitUserIds
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id!)
+            .Concat(activeProjectUserIds)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        var dbUsers = allUserIds.Length == 0
+            ? new List<BuildZync.Domain.Modules.Identity.User>()
+            : await db.Users.AsNoTracking().Where(u => allUserIds.Contains(u.Id)).ToListAsync(ct);
+
+        var users = new Dictionary<string, string>(StringComparer.Ordinal);
+        var profiles = new Dictionary<string, TaskAssigneeProfileDto>(StringComparer.Ordinal);
+        foreach (var u in dbUsers)
+        {
+            users[u.Id] = u.FullName;
+            var resolvedAvatar = await IdentityAuthEndpointHelpers.ResolveAvatarDisplayUrlAsync(u.AvatarUrl, http, ct);
+            profiles[u.Id] = new TaskAssigneeProfileDto(
+                FullName: u.FullName,
+                Email: u.Email,
+                Phone: u.Phone,
+                AvatarUrl: resolvedAvatar,
+                Role: u.AccountCategory == AccountCategories.ContractorPm
+                    ? "ContractorPM"
+                    : (u.AccountCategory == AccountCategories.SiteSupervisor ? "SiteSupervisor" : "SiteEngineer"),
+                Status: u.AccountState == AccountStates.Active ? "Active" : u.AccountState,
+                LastLoginAt: u.LastLoginAt?.ToString("O"));
+        }
+
+        TaskAssigneeProfileDto? fallbackProfile = null;
+        foreach (var uid in activeProjectUserIds)
+        {
+            if (profiles.TryGetValue(uid, out var prof))
+            {
+                fallbackProfile = prof;
+                break;
+            }
+        }
+
+        return (users, profiles, fallbackProfile);
+    }
+
     internal static object MapProjectTaskPublic(
         ProjectTask t,
         Dictionary<string, string> users,
-        Dictionary<string, string>? directivesByTaskId = null) =>
-        MapProjectTask(t, users, directivesByTaskId);
+        Dictionary<string, string>? directivesByTaskId = null,
+        Dictionary<string, TaskAssigneeProfileDto>? profiles = null,
+        TaskAssigneeProfileDto? fallbackProfile = null,
+        Dictionary<string, object>? aiVisualChecksByTaskId = null) =>
+        MapProjectTask(t, users, directivesByTaskId, profiles, fallbackProfile, aiVisualChecksByTaskId);
 
     private static object MapProjectTask(
         ProjectTask t,
         Dictionary<string, string> users,
-        Dictionary<string, string>? directivesByTaskId = null)
+        Dictionary<string, string>? directivesByTaskId = null,
+        Dictionary<string, TaskAssigneeProfileDto>? profiles = null,
+        TaskAssigneeProfileDto? fallbackProfile = null,
+        Dictionary<string, object>? aiVisualChecksByTaskId = null)
     {
         string[] evidencePhotos = [];
         try { evidencePhotos = JsonSerializer.Deserialize<string[]>(t.EvidencePhotos, new JsonSerializerOptions(JsonSerializerDefaults.Web)) ?? []; } catch (JsonException) { }
@@ -2299,6 +2439,16 @@ public static class ContractorOperationsEndpoints
                 : (t.Status == "InProgress" && t.OwnerIssueStatus == "Returned")
                     ? "Returned"
                     : "NotSubmitted";
+        TaskAssigneeProfileDto? assigneeProfile = null;
+        if (t.AssignedToUserId is not null && profiles is not null)
+        {
+            profiles.TryGetValue(t.AssignedToUserId, out assigneeProfile);
+        }
+        assigneeProfile ??= t.AssignedToUserId is null ? fallbackProfile : null;
+        var resolvedAssigneeName = t.AssignedToUserId is not null && users.TryGetValue(t.AssignedToUserId, out var n)
+            ? n
+            : assigneeProfile?.FullName ?? "Assigned Staff";
+
         return new
         {
             id = t.Id,
@@ -2315,7 +2465,13 @@ public static class ContractorOperationsEndpoints
             pmReviewStatus = pmReview,
             ownerIssueStatus = t.OwnerIssueStatus,
             assignedSupervisorId = t.AssignedToUserId,
-            assigneeName = t.AssignedToUserId is not null && users.TryGetValue(t.AssignedToUserId, out var n) ? n : "Assigned Staff",
+            assigneeName = resolvedAssigneeName,
+            assigneeEmail = assigneeProfile?.Email,
+            assigneePhone = assigneeProfile?.Phone,
+            assigneeAvatarUrl = assigneeProfile?.AvatarUrl,
+            assigneeRole = assigneeProfile?.Role,
+            assigneeStatus = assigneeProfile?.Status,
+            assigneeLastLoginAt = assigneeProfile?.LastLoginAt,
             dueDate = t.PlannedEndDate.ToString("yyyy-MM-dd"),
             evidencePhotos,
             photoUrls = evidencePhotos,
@@ -2330,6 +2486,7 @@ public static class ContractorOperationsEndpoints
             completedAt = t.SupervisorSignedOffAt?.ToString("O"),
             pmPublishedAt = t.PublishedAt?.ToString("O"),
             evidenceHistory = Array.Empty<object>(),
+            aiVisualCheck = aiVisualChecksByTaskId is not null && aiVisualChecksByTaskId.TryGetValue(t.Id, out var vc) ? vc : null,
             version = (int)t.RowVersion
         };
     }

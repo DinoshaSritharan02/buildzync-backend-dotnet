@@ -32,10 +32,6 @@ public sealed record ChangeMyPasswordRequest(
     string? CurrentPassword,
     string NewPassword);
 
-public sealed record DeleteMyAccountRequest(
-    string? CurrentPassword = null,
-    string? ConfirmationText = null);
-
 public sealed record DeactivateMyAccountRequest(
     string? CurrentPassword = null,
     string? ConfirmationText = null);
@@ -104,18 +100,6 @@ internal static class IdentityAuthEndpointHelpers
             .Produces(StatusCodes.Status200OK)
             .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
             .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
-            .RequireCors("BuildZyncSessionBrowser");
-
-        endpoints.MapPost("/v1/me/delete-account", DeleteMyAccount)
-            .RequireAuthorization()
-            .WithTags("Shared - Auth & Profile")
-            .WithName("DeleteMyAccount")
-            .WithSummary("Permanently deactivate and anonymize the authenticated account if no active projects are in progress")
-            .Produces(StatusCodes.Status200OK)
-            .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
-            .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
-            .Produces<ApiProblem>(StatusCodes.Status403Forbidden)
-            .Produces<ApiProblem>(StatusCodes.Status409Conflict)
             .RequireCors("BuildZyncSessionBrowser");
 
         endpoints.MapPost("/v1/me/deactivate-account", DeactivateMyAccount)
@@ -337,38 +321,6 @@ internal static class IdentityAuthEndpointHelpers
         return result.Success
             ? Results.Ok(new { ok = true, message = "Password updated successfully." })
             : MapLifecycleFailure(result);
-    }
-
-    private static async Task<IResult> DeleteMyAccount(
-        HttpContext context,
-        DeleteMyAccountRequest? request,
-        IConfiguration configuration,
-        IActiveSessionStateResolver stateResolver,
-        AccountLifecycleService lifecycleService,
-        CancellationToken cancellationToken)
-    {
-        SessionEndpoints.NoStore(context.Response);
-        var userId = await ResolveValidatedUserIdAsync(context, stateResolver, cancellationToken);
-        if (userId is null)
-        {
-            return SessionEndpoints.Problem(StatusCodes.Status401Unauthorized, "Authentication required", "A valid BuildZync session is required.");
-        }
-
-        var result = await lifecycleService.DeleteAccountAsync(
-            userId,
-            request?.CurrentPassword,
-            request?.ConfirmationText,
-            isSystemAutoDelete: false,
-            DateTimeOffset.UtcNow,
-            cancellationToken);
-
-        if (!result.Success)
-        {
-            return MapLifecycleFailure(result);
-        }
-
-        SessionEndpoints.ClearRefreshCookies(context.Response, SessionEndpoints.CreateRefreshCookieOptions(configuration));
-        return Results.Ok(new { ok = true, deleted = true });
     }
 
     private static async Task<IResult> DeactivateMyAccount(
