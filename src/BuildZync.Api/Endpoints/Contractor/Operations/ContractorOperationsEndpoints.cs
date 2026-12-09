@@ -1672,9 +1672,47 @@ public static class ContractorOperationsEndpoints
         if (error is not null || actor is null) return error!;
         if (!await HasProjectAccessAsync(db, projectId, orgId, actor, ct)) return Results.Forbid();
 
+        var (milestonesCompleted, completedMilestonesCount, totalMilestonesCount) = await GetMilestoneCompletionGateAsync(db, projectId, ct);
         var handover = await db.Set<DigitalHandover>().AsNoTracking().FirstOrDefaultAsync(h => h.ProjectId == projectId, ct);
         var packages = await BuildHandoverPackagesAsync(db, projectId, handover, ct);
-        return Results.Ok(new { handover, packages });
+        return Results.Ok(new
+        {
+            handover,
+            packages,
+            milestonesCompleted,
+            completedMilestonesCount,
+            totalMilestonesCount
+        });
+    }
+
+    internal static async Task<(bool AllAccepted, int CompletedCount, int TotalCount)> GetMilestoneCompletionGateAsync(
+        BuildZyncDbContext db,
+        string projectId,
+        CancellationToken ct)
+    {
+        var milestones = await db.Set<Milestone>().AsNoTracking()
+            .Where(m => m.ProjectId == projectId)
+            .ToListAsync(ct);
+        if (milestones.Count == 0)
+            return (false, 0, 0);
+
+        var tasks = await db.Set<ProjectTask>().AsNoTracking()
+            .Where(t => t.ProjectId == projectId)
+            .ToListAsync(ct);
+
+        var completedCount = 0;
+        foreach (var m in milestones)
+        {
+            var msTasks = tasks.Where(t => t.MilestoneId == m.Id).ToList();
+            var msDone = msTasks.Count > 0
+                ? msTasks.All(t => t.OwnerAccepted && t.OwnerIssueStatus != "Flagged" && t.OwnerIssueStatus != "Open")
+                : (string.Equals(m.Status, "Accepted", StringComparison.OrdinalIgnoreCase)
+                   || string.Equals(m.Status, "Completed", StringComparison.OrdinalIgnoreCase)
+                   || string.Equals(m.Status, "CompletedAccepted", StringComparison.OrdinalIgnoreCase));
+            if (msDone) completedCount++;
+        }
+
+        return (completedCount == milestones.Count, completedCount, milestones.Count);
     }
 
     private static async Task<IResult> ListProjectChat(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
