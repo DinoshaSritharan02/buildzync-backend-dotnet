@@ -114,7 +114,12 @@ public static class ContractorOperationsEndpoints
         }
 
         var user = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == resolved.Actor.UserId, ct);
-        var orgId = user?.OrganisationId;
+        if (user is null || !string.Equals(user.AccountState, AccountStates.Active, StringComparison.Ordinal))
+        {
+            return (null, null, Results.Unauthorized());
+        }
+
+        var orgId = user.OrganisationId;
         if (string.IsNullOrWhiteSpace(orgId))
         {
             orgId = await db.Organisations.AsNoTracking()
@@ -651,9 +656,21 @@ public static class ContractorOperationsEndpoints
         }
 
         var email = input.Email.Trim().ToLowerInvariant();
-        if (await db.Users.AnyAsync(u => u.Email.ToLower() == email, ct))
+        var existingUser = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Email.ToLower() == email, ct);
+        if (existingUser is not null)
         {
-            return Results.Conflict(new { ok = false, error = "A platform account with this email already exists." });
+            var isRevokedSupervisor =
+                string.Equals(existingUser.AccountCategory, AccountCategories.SiteSupervisor, StringComparison.Ordinal)
+                && !string.Equals(existingUser.AccountState, AccountStates.Active, StringComparison.Ordinal);
+            if (!isRevokedSupervisor)
+            {
+                var msg = string.Equals(existingUser.AccountCategory, AccountCategories.SiteSupervisor, StringComparison.Ordinal)
+                    ? string.Equals(existingUser.OrganisationId, orgId, StringComparison.Ordinal)
+                        ? "This supervisor is already active in your organisation. Assign them directly to the project."
+                        : "This supervisor is currently active with another contracting firm. They can accept a new firm invite once released."
+                    : "An active BuildZync account with this email already exists.";
+                return Results.Conflict(new { ok = false, error = msg });
+            }
         }
 
         var now = DateTimeOffset.UtcNow;
@@ -783,6 +800,39 @@ public static class ContractorOperationsEndpoints
         {
             task.AssignedToUserId = null;
             task.UpdatedAt = now;
+        }
+
+        // Model 1 clean-cut: if this SiteSupervisor has zero remaining active project assignments,
+        // suspend their account, invalidate tokens/sessions, and revoke organisation membership so they
+        // are immediately signed out instead of landing on an empty dashboard (and can be re-invited later).
+        var hasOtherActiveAssignments = await db.Set<StaffAssignment>()
+            .AsNoTracking()
+            .AnyAsync(a => a.Id != row.Id && a.UserId == row.UserId && a.IsActive, ct);
+        if (!hasOtherActiveAssignments)
+        {
+            var targetUser = await db.Users.SingleOrDefaultAsync(u => u.Id == row.UserId, ct);
+            if (targetUser is not null
+                && string.Equals(targetUser.AccountCategory, AccountCategories.SiteSupervisor, StringComparison.Ordinal))
+            {
+                targetUser.AccountState = AccountStates.Suspended;
+                targetUser.TokenVersion++;
+
+                var activeSessions = await db.Set<AuthSession>()
+                    .Where(s => s.UserId == targetUser.Id && s.RevokedAt == null)
+                    .ToListAsync(ct);
+                foreach (var session in activeSessions)
+                {
+                    session.RevokedAt = now;
+                }
+
+                var orgMemberships = await db.Set<OrganisationMembership>()
+                    .Where(m => m.OrgId == orgId && m.UserId == targetUser.Id && m.Status == "Active")
+                    .ToListAsync(ct);
+                foreach (var orgMem in orgMemberships)
+                {
+                    orgMem.Status = "Revoked";
+                }
+            }
         }
 
         db.Set<AuditLogEvent>().Add(new AuditLogEvent
