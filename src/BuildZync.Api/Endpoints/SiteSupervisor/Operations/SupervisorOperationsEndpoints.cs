@@ -19,7 +19,8 @@ public sealed record SubmitMusterPhotoInput(string Date, string PhotoUrl, string
 public sealed record VerifyMusterInput(string Date, bool Approve, string? PmNotes = null);
 public sealed record DailyReportReviewActionInput(string? Notes = null, string? Reason = null);
 public sealed record TaskBlockerInput(string Category, string Reason);
-public sealed record TaskCompletionSubmitInput(string[]? Photos = null, string? Notes = null);
+public sealed record TaskEvidenceDocumentInput(string Url, string FileName, string MimeType, string? FileAssetId = null);
+public sealed record TaskCompletionSubmitInput(string[]? Photos = null, string? Notes = null, TaskEvidenceDocumentInput[]? Documents = null);
 
 /// <summary>
 /// PostgreSQL-backed Site Supervisor & PM field operations endpoints (workforce, attendance, muster, daily site reports, task lifecycle).
@@ -477,20 +478,6 @@ public static class SupervisorOperationsEndpoints
         return Results.Ok(MapDailyReportDto(r, uDict));
     }
 
-    private static async Task MarkParentMilestoneStartedAsync(
-        BuildZyncDbContext db,
-        string projectId,
-        string milestoneId,
-        CancellationToken ct)
-    {
-        var ms = await db.Set<Milestone>().FirstOrDefaultAsync(m => m.Id == milestoneId && m.ProjectId == projectId, ct);
-        if (ms is not null && (string.Equals(ms.Status, "Pending", StringComparison.OrdinalIgnoreCase)
-                               || string.Equals(ms.Status, "Planned", StringComparison.OrdinalIgnoreCase)))
-        {
-            ms.Status = "InProgress";
-        }
-    }
-
     private static async Task<IResult> AcknowledgeTask(string projectId, string taskId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
@@ -504,7 +491,7 @@ public static class SupervisorOperationsEndpoints
         t.Status = "InProgress";
         t.ActualStartDate ??= DateOnly.FromDateTime(DateTime.UtcNow);
         t.UpdatedAt = DateTimeOffset.UtcNow;
-        await MarkParentMilestoneStartedAsync(db, projectId, t.MilestoneId, ct);
+        await OwnerWorkspaceEndpoints.SyncMilestoneStatusFromTasksAsync(db, projectId, t.MilestoneId, t.UpdatedAt, ct);
         await db.SaveChangesAsync(ct);
         return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(t, new Dictionary<string, string>()));
     }
@@ -526,7 +513,7 @@ public static class SupervisorOperationsEndpoints
         t.ActualStartDate ??= DateOnly.FromDateTime(DateTime.UtcNow);
         t.OwnerIssueNote = $"[{input.Category}] {input.Reason.Trim()}";
         t.UpdatedAt = DateTimeOffset.UtcNow;
-        await MarkParentMilestoneStartedAsync(db, projectId, t.MilestoneId, ct);
+        await OwnerWorkspaceEndpoints.SyncMilestoneStatusFromTasksAsync(db, projectId, t.MilestoneId, t.UpdatedAt, ct);
         db.Set<TaskStateEvent>().Add(new TaskStateEvent { Id = "tse_" + Guid.NewGuid().ToString("N")[..14], TaskId = t.Id, ProjectId = projectId, EventType = "BlockerFlagged", ToState = "Blocked", ActorUserId = actor.UserId, Reason = t.OwnerIssueNote, OccurredAt = DateTimeOffset.UtcNow });
         await db.SaveChangesAsync(ct);
         return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(t, new Dictionary<string, string>()));
@@ -560,9 +547,20 @@ public static class SupervisorOperationsEndpoints
         if (t is null) return Results.NotFound();
 
         var input = await http.Request.ReadFromJsonAsync<TaskCompletionSubmitInput>(ct);
-        if (input is null || input.Photos is null || input.Photos.Length == 0 || input.Photos.Length > 4)
+        var photos = (input?.Photos ?? []).Where(p => !string.IsNullOrWhiteSpace(p)).ToArray();
+        var docs = (input?.Documents ?? []).Where(d => !string.IsNullOrWhiteSpace(d.Url) || !string.IsNullOrWhiteSpace(d.FileAssetId)).ToArray();
+
+        if (input is null || (photos.Length == 0 && docs.Length == 0))
         {
-            return Results.BadRequest(new { error = "1 to 4 verification photos are required." });
+            return Results.BadRequest(new { error = "At least 1 verification photo or supporting document is required." });
+        }
+        if (photos.Length > 4)
+        {
+            return Results.BadRequest(new { error = "Cannot upload more than 4 verification photos." });
+        }
+        if (docs.Length > 4)
+        {
+            return Results.BadRequest(new { error = "Cannot attach more than 4 supporting documents." });
         }
 
         var now = DateTimeOffset.UtcNow;
@@ -575,12 +573,15 @@ public static class SupervisorOperationsEndpoints
         {
             t.OwnerIssueStatus = "None";
         }
-        t.EvidencePhotos = JsonSerializer.Serialize(input.Photos, Json);
+        var combinedEvidence = photos
+            .Concat(docs.Select(d => TaskEvidenceCodec.EncodeDocumentEntry(d.Url, d.FileName, d.MimeType, d.FileAssetId)))
+            .ToArray();
+        t.EvidencePhotos = JsonSerializer.Serialize(combinedEvidence, Json);
         t.OwnerIssueNote = input.Notes?.Trim() ?? t.OwnerIssueNote;
         t.UpdatedAt = now;
         t.RowVersion += 1;
 
-        await MarkParentMilestoneStartedAsync(db, projectId, t.MilestoneId, ct);
+        await OwnerWorkspaceEndpoints.SyncMilestoneStatusFromTasksAsync(db, projectId, t.MilestoneId, t.UpdatedAt, ct);
         db.Set<TaskStateEvent>().Add(new TaskStateEvent { Id = "tse_" + Guid.NewGuid().ToString("N")[..14], TaskId = t.Id, ProjectId = projectId, EventType = "CompletionSubmitted", ToState = "ReportedComplete", ActorUserId = actor.UserId, Reason = input.Notes?.Trim(), OccurredAt = now });
         await db.SaveChangesAsync(ct);
         return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(t, new Dictionary<string, string>()));
@@ -627,7 +628,7 @@ public static class SupervisorOperationsEndpoints
         t.PublishedAt = DateTimeOffset.UtcNow;
         t.UpdatedAt = DateTimeOffset.UtcNow;
         t.RowVersion += 1;
-        await MarkParentMilestoneStartedAsync(db, projectId, t.MilestoneId, ct);
+        await OwnerWorkspaceEndpoints.SyncMilestoneStatusFromTasksAsync(db, projectId, t.MilestoneId, t.UpdatedAt, ct);
         await db.SaveChangesAsync(ct);
         return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(t, new Dictionary<string, string>()));
     }

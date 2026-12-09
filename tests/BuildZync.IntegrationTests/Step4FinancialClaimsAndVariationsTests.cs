@@ -363,6 +363,200 @@ public sealed class Step4FinancialClaimsAndVariationsTests
         Assert.Equal("ms_s4_2", laborExp.GetProperty("milestoneId").GetString());
         Assert.Equal(5500m, laborExp.GetProperty("amountLkr").GetDecimal());
     }
+
+    [Fact]
+    public async Task Pm_and_owner_rejections_propagate_directly_to_supervisor_material_requisitions()
+    {
+        var dbName = "step4_proc_reject_" + Guid.NewGuid().ToString("N");
+        await using var factory = CreateFactory(dbName);
+        await SeedFinancialScenarioAsync(factory.Services);
+
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+            db.Users.Add(new User
+            {
+                Id = "usr_s4_sup_rej",
+                FullName = "Sup Rej",
+                Email = "suprej@test.lk",
+                Phone = "+94772000099",
+                PasswordHash = "x",
+                AccountCategory = AccountCategories.SiteSupervisor,
+                AccountState = AccountStates.Active,
+                OrganisationId = "org_s4",
+                RegisteredAt = Now,
+                TokenVersion = 1
+            });
+            db.Set<StaffAssignment>().Add(new StaffAssignment
+            {
+                Id = "sa_s4_sup_rej",
+                OrgId = "org_s4",
+                ProjectId = "prj_s4",
+                UserId = "usr_s4_sup_rej",
+                AssignedRole = "SiteSupervisor",
+                AssignedByUserId = "usr_s4_pm",
+                IsActive = true,
+                AssignedAt = Now
+            });
+            db.Set<WorkPackage>().Add(new WorkPackage
+            {
+                Id = "wp_s4_rej",
+                ProjectId = "prj_s4",
+                Code = "WP-REJ",
+                Title = "Procurement Works",
+                DisplayOrder = 1,
+                CreatedAt = Now
+            });
+            db.Set<Milestone>().Add(new Milestone
+            {
+                Id = "ms_s4_rej",
+                ProjectId = "prj_s4",
+                WorkPackageId = "wp_s4_rej",
+                Title = "Structure",
+                SequenceOrder = 1,
+                WeightPercentage = 100,
+                TargetDate = new DateOnly(2027, 4, 1),
+                Status = "InProgress",
+                PlannedAmountMinorUnits = 500_000_000L,
+                TotalClaimableAmountMinorUnits = 500_000_000L,
+                CreatedAt = Now
+            });
+            db.Set<ProjectTask>().Add(new ProjectTask
+            {
+                Id = "tsk_s4_rej",
+                ProjectId = "prj_s4",
+                MilestoneId = "ms_s4_rej",
+                WorkPackageId = "wp_s4_rej",
+                TaskCode = "TSK-REJ",
+                Title = "Concreting & Finishes",
+                Status = "InProgress",
+                CompletionPct = 10,
+                AssignedToUserId = "usr_s4_sup_rej",
+                CreatedAt = Now,
+                UpdatedAt = Now
+            });
+            db.Set<MilestoneClaim>().Add(new MilestoneClaim
+            {
+                Id = "clm_s4_adv_rej",
+                ProjectId = "prj_s4",
+                MilestoneId = "ms_s4_rej",
+                ClaimNumber = "CLM-ADV-REJ",
+                ClaimType = "MaterialAdvance",
+                BaseAmountMinorUnits = 250_000_00L,
+                TotalClaimedMinorUnits = 250_000_00L,
+                Status = "Submitted",
+                SubmittedAt = Now,
+                CreatedAt = Now,
+                RowVersion = 1L
+            });
+            db.Set<OwnerDecisionItem>().Add(new OwnerDecisionItem
+            {
+                Id = "dec_s4_brand_rej",
+                ProjectId = "prj_s4",
+                DecisionCode = "DEC-S4-REJ",
+                Title = "Master Bathroom Wall Tiles",
+                Category = "Finishes",
+                Description = "Pick tile brand",
+                Status = "Pending",
+                DueDate = new DateOnly(2027, 3, 1),
+                CreatedAt = Now,
+                RowVersion = 1L
+            });
+            db.Set<MaterialRequest>().AddRange(
+                new MaterialRequest
+                {
+                    Id = "mr_s4_pm",
+                    ProjectId = "prj_s4",
+                    TaskId = "tsk_s4_rej",
+                    RequestedByUserId = "usr_s4_sup_rej",
+                    MaterialName = "Tails semnth",
+                    Specification = "Urgent",
+                    Unit = "Bags",
+                    RequestedQty = 20m,
+                    NeedByDate = new DateOnly(2027, 3, 1),
+                    Status = "PendingPM",
+                    RequiresOwnerSelection = false,
+                    CreatedAt = Now
+                },
+                new MaterialRequest
+                {
+                    Id = "mr_s4_claim",
+                    ProjectId = "prj_s4",
+                    TaskId = "tsk_s4_rej",
+                    RequestedByUserId = "usr_s4_sup_rej",
+                    MaterialName = "River Sand",
+                    Specification = "Washed river sand",
+                    Unit = "Cubes",
+                    RequestedQty = 6m,
+                    NeedByDate = new DateOnly(2027, 3, 2),
+                    Status = "PendingPM",
+                    RequiresOwnerSelection = false,
+                    LinkedClaimId = "clm_s4_adv_rej",
+                    CreatedAt = Now
+                },
+                new MaterialRequest
+                {
+                    Id = "mr_s4_dec",
+                    ProjectId = "prj_s4",
+                    TaskId = "tsk_s4_rej",
+                    RequestedByUserId = "usr_s4_sup_rej",
+                    MaterialName = "Porcelain Tiles",
+                    Specification = "Matte finish tiles",
+                    Unit = "SqFt",
+                    RequestedQty = 400m,
+                    NeedByDate = new DateOnly(2027, 3, 5),
+                    Status = "PendingPM",
+                    RequiresOwnerSelection = true,
+                    LinkedDecisionId = "dec_s4_brand_rej",
+                    SelectionStatus = "PendingOwnerChoice",
+                    CreatedAt = Now
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var pmToken = await IssueSessionAsync(factory.Services, "usr_s4_pm", AccountCategories.ContractorPm);
+        var supToken = await IssueSessionAsync(factory.Services, "usr_s4_sup_rej", AccountCategories.SiteSupervisor);
+        var ownerToken = await IssueSessionAsync(factory.Services, "usr_s4_owner", AccountCategories.ProjectOwner);
+        using var client = factory.CreateClient();
+
+        // 1. PM directly rejects requisition
+        var pmReject = await SendJsonAsync(client, HttpMethod.Post, "/v1/contractor/projects/prj_s4/procurement/requests/mr_s4_pm/review", pmToken, new
+        {
+            decision = "Reject",
+            rejectionReason = "Sufficient bags already in site store"
+        });
+        Assert.Equal(HttpStatusCode.OK, pmReject.StatusCode);
+
+        // 2. Owner rejects linked MaterialAdvance claim
+        var ownerClaimReject = await SendJsonAsync(client, HttpMethod.Post, "/v1/owner/projects/prj_s4/claims/clm_s4_adv_rej/reject", ownerToken, new
+        {
+            reason = "Supplier quote too high"
+        });
+        Assert.Equal(HttpStatusCode.OK, ownerClaimReject.StatusCode);
+
+        // 3. Owner rejects linked Brand Decision
+        var ownerDecReject = await SendJsonAsync(client, HttpMethod.Post, "/v1/owner/projects/prj_s4/decisions/dec_s4_brand_rej/reject", ownerToken, new
+        {
+            reason = "Prefer matte finish options instead"
+        });
+        Assert.Equal(HttpStatusCode.OK, ownerDecReject.StatusCode);
+
+        // 4. Site Supervisor fetches procurement and sees ALL THREE requisitions Rejected with reasons
+        var supProc = await (await SendAsync(client, HttpMethod.Get, "/v1/contractor/projects/prj_s4/procurement", supToken))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        var reqs = supProc.GetProperty("requests").EnumerateArray().ToDictionary(x => x.GetProperty("id").GetString()!);
+
+        Assert.Equal("Rejected", reqs["mr_s4_pm"].GetProperty("status").GetString());
+        Assert.Equal("Sufficient bags already in site store", reqs["mr_s4_pm"].GetProperty("pmDecisionNotes").GetString());
+
+        Assert.Equal("Rejected", reqs["mr_s4_claim"].GetProperty("status").GetString());
+        Assert.Equal("Rejected by Owner: Supplier quote too high", reqs["mr_s4_claim"].GetProperty("pmDecisionNotes").GetString());
+
+        Assert.Equal("Rejected", reqs["mr_s4_dec"].GetProperty("status").GetString());
+        Assert.Equal("RejectedByOwner", reqs["mr_s4_dec"].GetProperty("selectionStatus").GetString());
+        Assert.Equal("Rejected by Owner: Prefer matte finish options instead", reqs["mr_s4_dec"].GetProperty("pmDecisionNotes").GetString());
+    }
+
     private static async Task SeedFinancialScenarioAsync(IServiceProvider services)
     {
         using var scope = services.CreateScope();

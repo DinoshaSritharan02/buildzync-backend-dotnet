@@ -3,6 +3,7 @@ using System.Net.Http.Json;
 using System.Text.Json;
 using BuildZync.Api;
 using BuildZync.Api.Endpoints.ActiveProject;
+using BuildZync.Application.Features.AiServices;
 using BuildZync.Application.TestSupport;
 using BuildZync.Contracts.Modules.AiServices;
 using BuildZync.Domain.Common;
@@ -12,6 +13,7 @@ using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -175,16 +177,19 @@ public sealed class TrilingualAiIntegrationTests
         Assert.Equal(HttpStatusCode.Forbidden, response.StatusCode);
     }
 
+    private const string SamplePngDataUrl =
+        "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
     [Fact]
     public async Task Owner_visual_milestone_precheck_returns_four_checks_and_never_auto_approves()
     {
-        await using var factory = CreateFixtureHost();
+        await using var factory = CreateFixtureHost(configureVisionStub: true);
         using var client = CreateClient(factory);
         AddActor(client, SyntheticFixtureIds.OwnerUserId);
 
         var payload = new VisualMilestonePrecheckRequest(
             StageHint: "Foundation & Earthworks",
-            PhotoAssetIds: new() { "photo_1", "photo_2" });
+            PhotoAssetIds: new() { SamplePngDataUrl });
 
         using var response = await client.PostAsJsonAsync(
             $"/v1/owner/projects/{SyntheticFixtureIds.ProjectId}/milestones/{SyntheticFixtureIds.FoundationMilestoneId}/ai/visual-precheck",
@@ -204,25 +209,21 @@ public sealed class TrilingualAiIntegrationTests
     }
 
     [Fact]
-    public async Task Contractor_visual_milestone_precheck_returns_valid_assessment()
+    public async Task Contractor_visual_milestone_precheck_fails_closed_without_configured_vision_ai()
     {
-        await using var factory = CreateFixtureHost();
+        await using var factory = CreateFixtureHost(configureVisionStub: false);
         using var client = CreateClient(factory);
         AddActor(client, SyntheticFixtureIds.ContractorPmUserId);
 
-        var payload = new VisualMilestonePrecheckRequest();
+        var payload = new VisualMilestonePrecheckRequest(
+            StageHint: "Columns",
+            PhotoAssetIds: new() { SamplePngDataUrl });
 
         using var response = await client.PostAsJsonAsync(
             $"/v1/contractor/projects/{SyntheticFixtureIds.ProjectId}/milestones/{SyntheticFixtureIds.FoundationMilestoneId}/ai/visual-precheck",
             payload);
 
-        var body = await response.Content.ReadAsStringAsync();
-        Assert.True(response.StatusCode == HttpStatusCode.OK, body);
-
-        var result = JsonSerializer.Deserialize<VisualMilestonePrecheckResponse>(body, JsonOptions);
-        Assert.NotNull(result);
-        Assert.False(result.AutoApproved);
-        Assert.Equal(4, result.CheckItems.Count);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, response.StatusCode);
     }
 
     [Fact]
@@ -290,7 +291,7 @@ public sealed class TrilingualAiIntegrationTests
             ActiveProjectReadEndpoints.SyntheticUserIdHeader,
             userId.ToString());
 
-    private static WebApplicationFactory<Program> CreateFixtureHost()
+    private static WebApplicationFactory<Program> CreateFixtureHost(bool configureVisionStub = false)
     {
         var dbName = "TrilingualAiDb_" + Guid.NewGuid().ToString("N");
         return new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
@@ -300,6 +301,12 @@ public sealed class TrilingualAiIntegrationTests
             builder.UseSetting(SyntheticFixtureEnvironment.EnableConfigKey, "true");
             builder.ConfigureServices(services =>
             {
+                if (configureVisionStub)
+                {
+                    services.RemoveAll<IGeminiApiClient>();
+                    services.AddSingleton<IGeminiApiClient>(new StubVisionGeminiClient());
+                }
+
                 foreach (var descriptor in services
                              .Where(d =>
                                  d.ServiceType == typeof(BuildZyncDbContext) ||
@@ -326,4 +333,40 @@ public sealed class TrilingualAiIntegrationTests
 
     private static HttpClient CreateClient(WebApplicationFactory<Program> factory) =>
         factory.CreateClient(new WebApplicationFactoryClientOptions { AllowAutoRedirect = false });
+
+    private sealed class StubVisionGeminiClient : IGeminiApiClient
+    {
+        public bool IsConfigured => true;
+
+        public string ModelId => "gemini-2.5-flash";
+
+        public Task<string?> GenerateContentAsync(
+            string prompt,
+            string? systemInstruction = null,
+            string? audioBase64 = null,
+            string? audioMimeType = null,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<string?>(null);
+
+        public Task<string?> GenerateContentAsync(
+            string prompt,
+            string? systemInstruction,
+            string? audioBase64,
+            string? audioMimeType,
+            IReadOnlyList<GeminiInlineMedia>? mediaAttachments,
+            CancellationToken cancellationToken = default) =>
+            Task.FromResult<string?>("""
+            {
+              "readinessScore": 78,
+              "stageContextAlignment": "Foundation steel and earthworks align visually with stage expectations.",
+              "summary": "Uploaded site image confirms prepared trench formwork and reinforcing steel bars.",
+              "checkItems": [
+                { "category": "Site & Stage Authenticity", "observation": "Construction stage visually confirmed.", "passed": true },
+                { "category": "Workmanship & Structural Detail", "observation": "Rebar placement visible.", "passed": true },
+                { "category": "Photographic Clarity", "observation": "Lighting and focus adequate.", "passed": true },
+                { "category": "Site Safety & Housekeeping", "observation": "Safety signage not clearly visible.", "passed": false }
+              ]
+            }
+            """);
+    }
 }

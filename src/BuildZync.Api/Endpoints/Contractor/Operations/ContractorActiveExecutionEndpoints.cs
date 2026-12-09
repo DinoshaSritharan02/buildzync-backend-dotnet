@@ -14,6 +14,7 @@ using BuildZync.Domain.Modules.Tender;
 using BuildZync.Domain.Modules.Workforce;
 using BuildZync.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using CommercialMilestoneClaim = BuildZync.Domain.Modules.Commercial.MilestoneClaim;
 
 namespace BuildZync.Api.Endpoints.Tender;
 
@@ -32,7 +33,7 @@ public sealed record ReviewProcurementRequestInput(string Decision, string? Reje
 public sealed record CreateBrandDecisionOptionInput(string OptionName, string Brand, long UnitCostImpactLkr = 0L, string? SupplierName = null, string? ImageUrl = null, string? Description = null, bool IsRecommended = false);
 public sealed record CreateOwnerBrandDecisionInput(string Title, string? Description = null, string? Category = "MaterialSpec", string? MaterialRequestId = null, string? MilestoneId = null, string? DueDate = null, CreateBrandDecisionOptionInput[]? Options = null);
 public sealed record CreateMaterialAdvanceInput(long AmountLkr, string? Title = null, string? Notes = null);
-public sealed record DisbursePoInput(string? PaymentMode = "BankTransfer", string? PaymentRef = null, string? PaymentDate = null, string? Notes = null);
+public sealed record DisbursePoInput(string? PaymentMode = "BankTransfer", string? PaymentRef = null, string? PaymentDate = null, string? Notes = null, string? ReceiptUrl = null, string? ReceiptFileAssetId = null);
 public sealed record IssueProcurementPoInput(string? MaterialRequestId = null, string VendorId = "", string? VendorName = null, string MaterialName = "", string? Specification = null, string? Unit = null, decimal OrderedQty = 1m, decimal UnitPriceLkr = 1m, string? ExpectedDeliveryDate = null, string? MilestoneId = null);
 public sealed record AttestProcurementReceiptInput(string PoId, string DeliveryNoteNo, decimal AcceptedQty = 0m, decimal DamagedQty = 0m, decimal RejectedQty = 0m, string[]? PhotoUrls = null, string? Notes = null, string? VehicleNo = null);
 public sealed record ResolveProcurementReceiptInput(string ResolutionNotes);
@@ -577,12 +578,7 @@ public static class ContractorActiveExecutionEndpoints
             });
         }
 
-        var ms = await db.Set<Milestone>().FirstOrDefaultAsync(m => m.Id == task.MilestoneId && m.ProjectId == projectId, ct);
-        if (ms is not null && (ms.Status == "Pending" || ms.Status == "CorrectionRequired" || ms.Status == "InProgress"))
-        {
-            var otherUnpublished = await db.Set<ProjectTask>().AnyAsync(t => t.ProjectId == projectId && t.MilestoneId == ms.Id && t.Id != task.Id && !t.PublishedToOwner, ct);
-            ms.Status = otherUnpublished ? "InProgress" : "Reported";
-        }
+        await OwnerWorkspaceEndpoints.SyncMilestoneStatusFromTasksAsync(db, projectId, task.MilestoneId, now, ct);
 
         if (!string.IsNullOrWhiteSpace(project.OwnerUserId))
         {
@@ -1038,19 +1034,28 @@ public static class ContractorActiveExecutionEndpoints
         if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<IssueProcurementPoInput>(ct);
-        if (input is null || input.OrderedQty <= 0 || input.UnitPriceLkr <= 0 || string.IsNullOrWhiteSpace(input.MaterialName))
+        if (input is null
+            || input.OrderedQty <= 0
+            || input.UnitPriceLkr <= 0
+            || string.IsNullOrWhiteSpace(input.MaterialName)
+            || (string.IsNullOrWhiteSpace(input.VendorId) && string.IsNullOrWhiteSpace(input.VendorName)))
         {
             return Results.BadRequest(new { error = "Valid vendor, materialName, orderedQty, and unitPriceLkr are required." });
         }
 
-        var vendor = await db.Set<ExternalVendor>().FirstOrDefaultAsync(v => v.OrgId == orgId && (v.Id == input.VendorId || v.VendorName == input.VendorName), ct);
+        var trimmedVendorName = input.VendorName?.Trim();
+        var vendor = await db.Set<ExternalVendor>().FirstOrDefaultAsync(
+            v => v.OrgId == orgId &&
+                ((!string.IsNullOrWhiteSpace(input.VendorId) && v.Id == input.VendorId) ||
+                 (!string.IsNullOrWhiteSpace(trimmedVendorName) && v.VendorName.ToLower() == trimmedVendorName.ToLower())),
+            ct);
         if (vendor is null)
         {
             vendor = new ExternalVendor
             {
                 Id = "ven_" + Guid.NewGuid().ToString("N")[..14],
                 OrgId = orgId,
-                VendorName = string.IsNullOrWhiteSpace(input.VendorName) ? "Approved External Supplier" : input.VendorName.Trim(),
+                VendorName = string.IsNullOrWhiteSpace(trimmedVendorName) ? "Approved External Supplier" : trimmedVendorName,
                 ContactPerson = "Sales Desk",
                 Phone = "+94 11 200 0000",
                 Address = "Colombo",
@@ -1079,6 +1084,47 @@ public static class ContractorActiveExecutionEndpoints
                     {
                         error = "Owner brand/specification choice must be selected and confirmed on the Mobile App before issuing a Purchase Order for this requisition."
                     });
+                }
+
+                if (!reqRow.RequiresOwnerSelection)
+                {
+                    if (string.IsNullOrWhiteSpace(reqRow.LinkedClaimId))
+                    {
+                        return Results.Conflict(new
+                        {
+                            error = "Request full payment from the Project Owner first before issuing a Purchase Order for Standard Raw Material."
+                        });
+                    }
+
+                    var claimStatus = await db.Set<MilestoneClaim>().AsNoTracking()
+                        .Where(c => c.Id == reqRow.LinkedClaimId)
+                        .Select(c => c.Status)
+                        .FirstOrDefaultAsync(ct);
+
+                    if (!string.Equals(claimStatus, "PaidAcknowledged", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(claimStatus, "Paid", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Results.Conflict(new
+                        {
+                            error = "Owner must accept & pay the Full Material Payment request (with receipt) and Contractor PM must acknowledge receipt before issuing a Purchase Order."
+                        });
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(reqRow.LinkedClaimId))
+                {
+                    var claimStatus = await db.Set<MilestoneClaim>().AsNoTracking()
+                        .Where(c => c.Id == reqRow.LinkedClaimId)
+                        .Select(c => c.Status)
+                        .FirstOrDefaultAsync(ct);
+
+                    if (!string.Equals(claimStatus, "PaidAcknowledged", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(claimStatus, "Paid", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Results.Conflict(new
+                        {
+                            error = "Owner must pay the linked Full Material Payment claim and Contractor PM must acknowledge receipt before issuing a Purchase Order."
+                        });
+                    }
                 }
                 if (resolvedMilestoneId is null)
                 {
@@ -1191,9 +1237,17 @@ public static class ContractorActiveExecutionEndpoints
         {
             return Results.BadRequest(new { error = "poId and deliveryNoteNo are required." });
         }
+        if (input.AcceptedQty < 0 || input.DamagedQty < 0 || input.RejectedQty < 0 || (input.AcceptedQty + input.DamagedQty + input.RejectedQty) <= 0)
+        {
+            return Results.BadRequest(new { error = "Enter valid non-negative quantities with a positive total inspected quantity." });
+        }
 
         var po = await db.Set<ExternalPurchaseOrder>().FirstOrDefaultAsync(p => p.Id == input.PoId && p.ProjectId == projectId, ct);
         if (po is null) return Results.NotFound();
+        if (po.Status is "Closed" or "Cancelled" or "Delivered")
+        {
+            return Results.Conflict(new { error = $"Purchase Order '{po.PoNumber}' is already {po.Status} and cannot accept additional gate receipts." });
+        }
 
         decimal ordered = 1m;
         string poMatName = "Construction Material";
@@ -1282,9 +1336,54 @@ public static class ContractorActiveExecutionEndpoints
 
         if (string.Equals(input.Decision, "Reject", StringComparison.OrdinalIgnoreCase))
         {
+            if (reqRow.Status is "Ordered" or "Fulfilled")
+            {
+                return Results.Conflict(new { error = "Cannot reject a requisition after a Purchase Order has been issued." });
+            }
+
             var reason = (input.RejectionReason ?? input.Notes ?? string.Empty).Trim();
             if (string.IsNullOrWhiteSpace(reason))
                 return Results.BadRequest(new { error = "Rejection reason is mandatory when rejecting a material requisition." });
+
+            if (!string.IsNullOrWhiteSpace(reqRow.LinkedClaimId))
+            {
+                var linkedClaim = await db.Set<CommercialMilestoneClaim>()
+                    .FirstOrDefaultAsync(c => c.Id == reqRow.LinkedClaimId && c.ProjectId == projectId, ct);
+                if (linkedClaim is not null)
+                {
+                    if (linkedClaim.Status is "Approved" or "PaidAcknowledged" or "Paid" or "Disputed")
+                    {
+                        return Results.Conflict(new { error = "Cannot reject a requisition after its Owner payment claim has been approved or paid." });
+                    }
+                    if (!string.Equals(linkedClaim.Status, "Rejected", StringComparison.OrdinalIgnoreCase))
+                    {
+                        linkedClaim.Status = "Rejected";
+                        linkedClaim.RejectionReason = reason;
+                        linkedClaim.RowVersion += 1;
+                    }
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(reqRow.LinkedDecisionId))
+            {
+                var linkedDecision = await db.Set<OwnerDecisionItem>()
+                    .FirstOrDefaultAsync(d => d.Id == reqRow.LinkedDecisionId && d.ProjectId == projectId, ct);
+                if (linkedDecision is not null)
+                {
+                    if (linkedDecision.Status is "Approved" or "Selected" or "Confirmed")
+                    {
+                        return Results.Conflict(new { error = "Cannot reject a requisition after the Project Owner has approved a brand selection." });
+                    }
+                    if (!string.Equals(linkedDecision.Status, "Rejected", StringComparison.OrdinalIgnoreCase))
+                    {
+                        linkedDecision.Status = "Rejected";
+                        linkedDecision.OwnerChoiceNote = reason;
+                        linkedDecision.DecisionMadeAt = DateTimeOffset.UtcNow;
+                        linkedDecision.RowVersion += 1;
+                    }
+                }
+            }
+
             reqRow.Status = "Rejected";
             reqRow.PmDecisionNotes = reason;
             reqRow.ReviewedByPmUserId = actor.UserId;
@@ -1383,7 +1482,7 @@ public static class ContractorActiveExecutionEndpoints
             Brand = o.Brand.Trim(),
             SupplierName = string.IsNullOrWhiteSpace(o.SupplierName) ? null : o.SupplierName.Trim(),
             UnitCostImpactMinorUnits = o.UnitCostImpactLkr * 100L,
-            ImageUrl = string.IsNullOrWhiteSpace(o.ImageUrl) ? "/assets/images/material-sample.jpg" : o.ImageUrl.Trim(),
+            ImageUrl = string.IsNullOrWhiteSpace(o.ImageUrl) ? string.Empty : o.ImageUrl.Trim(),
             Description = string.IsNullOrWhiteSpace(o.Description) ? null : o.Description.Trim(),
             IsRecommended = o.IsRecommended,
             CreatedAt = now
@@ -1526,7 +1625,7 @@ public static class ContractorActiveExecutionEndpoints
             claimNumber = claim.ClaimNumber,
             claimCategory = claim.ClaimType,
             sourceReferenceId = claim.SourceReferenceId,
-            title = string.IsNullOrWhiteSpace(input.Title) ? $"Material Advance: {reqRow.MaterialName}" : input.Title.Trim(),
+            title = string.IsNullOrWhiteSpace(input.Title) ? $"Material Full Payment: {reqRow.MaterialName}" : input.Title.Trim(),
             supportingEvidenceTitle = $"{claim.ClaimNumber} Requisition {reqRow.MaterialName} ({reqRow.RequestedQty} {reqRow.Unit})",
             evidenceFiles = Array.Empty<string>(),
             claimAmountLkr = grossMinor / 100m,
@@ -1563,6 +1662,14 @@ public static class ContractorActiveExecutionEndpoints
         if (!hasReceipts)
             return Results.Conflict(new { error = "Site Supervisor must verify and attest at least one Gate Delivery Receipt before vendor disbursement." });
 
+        var hasUnresolvedDispute = await db.Set<MaterialReceipt>().AsNoTracking().AnyAsync(r =>
+            r.PoId == po.Id
+            && r.ProjectId == projectId
+            && r.ConditionStatus == "Discrepancy"
+            && r.ReviewStatus != "Resolved", ct);
+        if (hasUnresolvedDispute)
+            return Results.Conflict(new { error = "Resolve active gate delivery discrepancies before disbursing vendor payment." });
+
         var input = await http.Request.ReadFromJsonAsync<DisbursePoInput>(ct);
         var vendor = await db.Set<ExternalVendor>().AsNoTracking().FirstOrDefaultAsync(v => v.Id == po.VendorId, ct);
         var milestoneId = po.MilestoneId;
@@ -1587,7 +1694,9 @@ public static class ContractorActiveExecutionEndpoints
             AmountMinorUnits = po.TotalAmountMinorUnits,
             PaymentMode = string.IsNullOrWhiteSpace(input?.PaymentMode) ? "BankTransfer" : input!.PaymentMode!.Trim(),
             PaidTo = vendor?.VendorName ?? "Approved Vendor",
-            ReceiptUrl = string.IsNullOrWhiteSpace(input?.PaymentRef) ? po.PoNumber : input!.PaymentRef!.Trim(),
+            ReceiptUrl = !string.IsNullOrWhiteSpace(input?.ReceiptUrl)
+                ? input!.ReceiptUrl!.Trim()
+                : (string.IsNullOrWhiteSpace(input?.PaymentRef) ? po.PoNumber : input!.PaymentRef!.Trim()),
             LoggedByUserId = actor.UserId,
             CreatedAt = now
         };
@@ -1817,6 +1926,11 @@ public static class ContractorActiveExecutionEndpoints
 
         if (string.Equals(input.Action, "publish", StringComparison.OrdinalIgnoreCase))
         {
+            var (allMilestonesAccepted, _, _) = await ContractorOperationsEndpoints.GetMilestoneCompletionGateAsync(db, projectId, ct);
+            if (!allMilestonesAccepted)
+            {
+                return Results.Conflict(new { errorCode = "HND_MILESTONES_INCOMPLETE", error = "All project milestones and tasks must reach 100% Owner acceptance before publishing Digital Handover." });
+            }
             if (await db.Set<ProjectTask>().AsNoTracking().AnyAsync(t => t.ProjectId == projectId && (t.OwnerIssueStatus == "Flagged" || t.OwnerIssueStatus == "Open"), ct))
             {
                 return Results.Conflict(new { errorCode = "HND_OPEN_ISSUES_REMAIN", error = "Cannot publish handover while Owner-flagged defects remain unresolved." });
@@ -1840,6 +1954,27 @@ public static class ContractorActiveExecutionEndpoints
             handover.Status = "Draft";
             handover.ReturnReason = null;
             handover.PackageVersion = Math.Max(1, handover.PackageVersion) + 1;
+        }
+
+        if (!string.IsNullOrWhiteSpace(input.Notes) && input.Notes.TrimStart().StartsWith("{", StringComparison.Ordinal))
+        {
+            try
+            {
+                using var snap = JsonDocument.Parse(input.Notes);
+                if (snap.RootElement.TryGetProperty("warranties", out var wArr) && wArr.ValueKind == JsonValueKind.Array && wArr.GetArrayLength() > 0)
+                {
+                    var firstWar = wArr[0];
+                    if (firstWar.TryGetProperty("documentUrl", out var wUrl) && !string.IsNullOrWhiteSpace(wUrl.GetString()))
+                        handover.WarrantyDocsPackUrl = wUrl.GetString();
+                }
+                if (snap.RootElement.TryGetProperty("documents", out var dArr) && dArr.ValueKind == JsonValueKind.Array && dArr.GetArrayLength() > 0)
+                {
+                    var firstDoc = dArr[0];
+                    if (firstDoc.TryGetProperty("documentUrl", out var dUrl) && !string.IsNullOrWhiteSpace(dUrl.GetString()))
+                        handover.CompletionCertificateUrl = dUrl.GetString();
+                }
+            }
+            catch (JsonException) { }
         }
 
         db.Set<HandoverEvent>().Add(new HandoverEvent

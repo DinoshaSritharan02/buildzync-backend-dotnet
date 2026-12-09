@@ -16,7 +16,7 @@ namespace BuildZync.Api.Endpoints.Tender;
 
 public sealed record OwnerTaskDecisionInput(int Version, string? IssueNote = null, string? IssueTitle = null);
 public sealed record OwnerMilestoneDecisionInput(string? Reason = null);
-public sealed record OwnerPaymentRecordInput(string ClaimId, string PaymentRef, string PaymentMethod, string BankName, long AmountPaidMinorUnits, string PaymentDate, string? Notes = null, string? SlipImageUrl = null);
+public sealed record OwnerPaymentRecordInput(string ClaimId, string? PaymentRef = null, string PaymentMethod = "BankTransfer", string BankName = "Commercial Bank", long AmountPaidMinorUnits = 0L, string PaymentDate = "", string? Notes = null, string? SlipImageUrl = null, string? SlipFileAssetId = null, string? ReceiptFileName = null, string? ReceiptMimeType = null);
 public sealed record OwnerVariationDecisionInput(bool Approved, string? Reason = null);
 public sealed record OwnerSelectDecisionInput(string SelectedOptionId, string? ChoiceNote = null);
 public sealed record OwnerSendChatInput(string BodyText, string? ThreadId = null);
@@ -156,7 +156,64 @@ public static class OwnerWorkspaceEndpoints
             .Where(v => v.ProjectId == projectId && v.Status != "Draft")
             .OrderByDescending(v => v.CreatedAt)
             .ToListAsync(ct);
-        var documents = await db.Set<ProjectDocument>().AsNoTracking().Where(d => d.ProjectId == projectId && d.OwnerPublicationStatus != "Draft").ToListAsync(ct);
+        var rawDocuments = await db.Set<ProjectDocument>().AsNoTracking().Where(d => d.ProjectId == projectId && d.OwnerPublicationStatus != "Draft").ToListAsync(ct);
+        var docIds = rawDocuments.Select(d => d.Id).ToArray();
+        var latestRevs = docIds.Length == 0
+            ? new Dictionary<string, DocumentRevision>()
+            : (await db.Set<DocumentRevision>().AsNoTracking()
+                .Where(r => r.ProjectId == projectId && docIds.Contains(r.DocumentId) && r.PublicationState == "Published")
+                .OrderByDescending(r => r.CreatedAt)
+                .ToListAsync(ct))
+                .GroupBy(r => r.DocumentId)
+                .ToDictionary(g => g.Key, g => g.First());
+        var docAssetIds = latestRevs.Values.Select(r => r.FileAssetId).Distinct().ToArray();
+        var docAssets = docAssetIds.Length == 0
+            ? new Dictionary<string, FileAsset>()
+            : await db.Set<FileAsset>().AsNoTracking()
+                .Where(a => docAssetIds.Contains(a.Id))
+                .ToDictionaryAsync(a => a.Id, ct);
+        var documents = rawDocuments.Select(d =>
+        {
+            latestRevs.TryGetValue(d.Id, out var latestRev);
+            var asset = latestRev is not null && docAssets.TryGetValue(latestRev.FileAssetId, out var a) ? a : null;
+            var mime = asset?.MimeType ?? "application/pdf";
+            var sizeBytes = asset?.SizeBytes ?? 0;
+            var fileType = mime.Contains("pdf", StringComparison.OrdinalIgnoreCase)
+                ? "PDF"
+                : mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase)
+                    ? "IMAGE"
+                    : mime.Contains("word", StringComparison.OrdinalIgnoreCase) || (asset?.ObjectKey.EndsWith(".docx", StringComparison.OrdinalIgnoreCase) ?? false)
+                        ? "DOCX"
+                        : mime;
+            var fileSize = sizeBytes >= 1024 * 1024
+                ? $"{sizeBytes / (1024.0 * 1024.0):F1} MB"
+                : sizeBytes >= 1024
+                    ? $"{Math.Max(1, sizeBytes / 1024)} KB"
+                    : sizeBytes > 0
+                        ? $"{sizeBytes} B"
+                        : "1.0 MB";
+            return new
+            {
+                id = d.Id,
+                projectId = d.ProjectId,
+                category = d.Category,
+                title = d.Title,
+                docCode = d.DocCode,
+                currentRevision = d.CurrentRevision,
+                fileUrl = d.FileUrl,
+                status = d.Status,
+                uploadedByUserId = d.UploadedByUserId,
+                requiresOwnerAcknowledgement = d.RequiresOwnerAcknowledgement,
+                acknowledgedByOwnerAt = d.AcknowledgedByOwnerAt,
+                createdAt = d.CreatedAt,
+                updatedAt = d.UpdatedAt,
+                ownerPublicationStatus = d.OwnerPublicationStatus,
+                mimeType = mime,
+                fileType,
+                sizeBytes,
+                fileSize
+            };
+        }).ToArray();
         var decisions = await db.Set<OwnerDecisionItem>().AsNoTracking().Where(d => d.ProjectId == projectId).ToListAsync(ct);
         var decisionIds = decisions.Select(d => d.Id).ToArray();
         var options = await db.Set<DecisionOption>().AsNoTracking().Where(o => decisionIds.Contains(o.DecisionItemId)).ToListAsync(ct);
@@ -194,21 +251,10 @@ public static class OwnerWorkspaceEndpoints
         var handover = await db.Set<DigitalHandover>().AsNoTracking().FirstOrDefaultAsync(h => h.ProjectId == projectId, ct);
         var notifications = await db.Set<Notification>().AsNoTracking().Where(n => n.RecipientUserId == actor.UserId && n.ProjectId == projectId).OrderByDescending(n => n.CreatedAt).ToListAsync(ct);
 
-        var assigneeIds = publishedTasks.Where(t => !string.IsNullOrWhiteSpace(t.AssignedToUserId)).Select(t => t.AssignedToUserId!).Distinct().ToArray();
+        var assigneeIds = allProjectTasks.Where(t => !string.IsNullOrWhiteSpace(t.AssignedToUserId)).Select(t => t.AssignedToUserId!).Distinct().ToArray();
         var assignees = assigneeIds.Length == 0
             ? new Dictionary<string, string>()
             : await db.Users.AsNoTracking().Where(u => assigneeIds.Contains(u.Id)).ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
-
-        var milestoneIds = milestones.Select(m => m.Id).ToArray();
-        var aiOutputs = milestoneIds.Length == 0
-            ? new List<AiGeneratedOutput>()
-            : await db.Set<AiGeneratedOutput>().AsNoTracking()
-                .Where(o => o.ProjectId == projectId && o.OutputKind == "MilestoneVisualPrecheck" && o.SourceEntityId != null && milestoneIds.Contains(o.SourceEntityId))
-                .OrderByDescending(o => o.CreatedAt)
-                .ToListAsync(ct);
-        var latestAiByMilestone = aiOutputs
-            .GroupBy(o => o.SourceEntityId!)
-            .ToDictionary(g => g.Key, g => ParseOwnerAiPrecheck(g.First().OutputJson, g.First().SummaryText));
 
         var agreed = await db.Set<Agreement>().AsNoTracking()
             .Where(a => a.ProjectId == projectId && a.Status != "Cancelled" && a.Status != "Superseded")
@@ -218,6 +264,72 @@ public static class OwnerWorkspaceEndpoints
         var dlpMonths = agreed?.DefectLiabilityMonths ?? RetentionPolicyCalculator.DefaultDefectLiabilityMonths;
         var retentionSummary = RetentionPolicyCalculator.SummarizeProject(retentionPct, dlpMonths, claims, handover?.AcceptedByOwnerAt);
         var progress = ProjectProgressCalculator.Compute(project.Status, milestones, allProjectTasks, ownerPublishedOnly: true);
+        var totalMilestonesCount = milestones.Count;
+        var completedMilestonesCount = milestones.Count(m =>
+        {
+            if (ExecutionStatusNormalizer.IsProjectClosed(project.Status)) return true;
+            if (progress.ByMilestone.TryGetValue(m.Id, out var mp) && mp.TotalTaskCount > 0)
+                return mp.AcceptedTaskCount == mp.TotalTaskCount;
+            return string.Equals(m.Status, "Accepted", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(m.Status, "Completed", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(m.Status, "CompletedAccepted", StringComparison.OrdinalIgnoreCase);
+        });
+        var allMilestonesAccepted = totalMilestonesCount > 0 && completedMilestonesCount == totalMilestonesCount;
+
+        var slipAssetIds = payments.Where(p => !string.IsNullOrWhiteSpace(p.SlipFileAssetId)).Select(p => p.SlipFileAssetId!).Distinct().ToArray();
+        var slipAssets = slipAssetIds.Length == 0
+            ? new Dictionary<string, FileAsset>()
+            : await db.Set<FileAsset>().AsNoTracking().Where(a => slipAssetIds.Contains(a.Id)).ToDictionaryAsync(a => a.Id, ct);
+        var claimLookup = claims.ToDictionary(c => c.Id);
+        var reqsByDecision = await db.Set<MaterialRequest>().AsNoTracking()
+            .Where(r => r.ProjectId == projectId && r.LinkedDecisionId != null)
+            .ToListAsync(ct);
+
+        var serializedPayments = payments.Select(p =>
+        {
+            var asset = !string.IsNullOrWhiteSpace(p.SlipFileAssetId) && slipAssets.TryGetValue(p.SlipFileAssetId, out var sa) ? sa : null;
+            claimLookup.TryGetValue(p.ClaimId, out var c);
+            var claimTitle = c is null
+                ? $"Claim {p.ClaimId}"
+                : (c.MilestoneId is not null
+                    ? (milestones.FirstOrDefault(m => m.Id == c.MilestoneId)?.Title ?? c.ClaimNumber)
+                    : (string.Equals(c.ClaimType, "MaterialAdvance", StringComparison.OrdinalIgnoreCase)
+                        ? $"Material Full Payment · {c.ClaimNumber}"
+                        : c.ClaimNumber));
+            var receiptFileName = asset is not null
+                ? asset.ObjectKey.Split('/').LastOrDefault()
+                : (!string.IsNullOrWhiteSpace(p.SlipImageUrl) && !p.SlipImageUrl.StartsWith("/") && !p.SlipImageUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase)
+                    ? p.SlipImageUrl
+                    : null);
+            return new
+            {
+                id = p.Id,
+                claimId = p.ClaimId,
+                claimTitle,
+                claimType = c?.ClaimType ?? "MilestoneProgress",
+                projectId = p.ProjectId,
+                paymentRef = p.PaymentRef,
+                paymentMethod = p.PaymentMethod,
+                bankName = p.BankName,
+                amountPaidMinorUnits = p.AmountPaidMinorUnits,
+                paymentDate = p.PaymentDate.ToString("yyyy-MM-dd"),
+                slipImageUrl = p.SlipImageUrl,
+                slipFileAssetId = p.SlipFileAssetId,
+                receiptFileName,
+                receiptMimeType = asset?.MimeType,
+                pmVerificationStatus = p.PmVerificationStatus,
+                verifiedByPmUserId = p.VerifiedByPmUserId,
+                verifiedAt = p.VerifiedAt,
+                notes = p.Notes,
+                createdAt = p.CreatedAt,
+                receivedAmountMinorUnits = p.ReceivedAmountMinorUnits,
+                reconciledAt = p.ReconciledAt,
+                officialReceiptNumber = string.Equals(p.PmVerificationStatus, "Verified", StringComparison.OrdinalIgnoreCase)
+                    ? $"REC-{p.PaymentRef}"
+                    : null,
+                rowVersion = p.RowVersion
+            };
+        }).ToArray();
 
         return Results.Ok(new
         {
@@ -244,6 +356,9 @@ public static class OwnerWorkspaceEndpoints
                 acceptedProgress = progress.AcceptedProgress,
                 reportedProgressFraction = progress.ReportedFraction,
                 acceptedProgressFraction = progress.AcceptedFraction,
+                totalMilestonesCount,
+                completedMilestonesCount,
+                allMilestonesAccepted,
                 startDate = (project.StartDate ?? DateOnly.FromDateTime(project.CreatedAt.UtcDateTime)).ToString("O"),
                 targetCompletionDate = (project.ExpectedCompletionDate ?? DateOnly.FromDateTime(DateTime.UtcNow.AddMonths(8))).ToString("O")
             },
@@ -305,12 +420,31 @@ public static class OwnerWorkspaceEndpoints
                 var acceptedClaimsBaseMinorUnits = acceptedMsClaims.Sum(c => c.BaseAmountMinorUnits);
                 var pendingExtraMinorUnits = pendingMsClaims.Sum(c => c.VariationAmountMinorUnits + c.UnforeseenAmountMinorUnits);
 
+                var msAllTasks = allProjectTasks.Where(t => t.MilestoneId == m.Id).ToList();
+                var pendingPmTasksCount = msAllTasks.Count(t => !t.PublishedToOwner && (t.SupervisorSignedOff || t.CompletionPct >= 100));
+                var inProgressTasksCount = msAllTasks.Count(t => !t.PublishedToOwner && !t.SupervisorSignedOff && t.CompletionPct < 100 && (t.CompletionPct > 0 || string.Equals(t.Status, "InProgress", StringComparison.OrdinalIgnoreCase)));
+                var pendingTasksCount = msAllTasks.Count(t => !t.PublishedToOwner && !t.SupervisorSignedOff && t.CompletionPct == 0 && !string.Equals(t.Status, "InProgress", StringComparison.OrdinalIgnoreCase));
+                var acceptedTasksCount = msProg?.AcceptedTaskCount ?? 0;
+                var publishedTasksCount = msProg?.PublishedTaskCount ?? 0;
+                var totalTasksCount = msProg?.TotalTaskCount ?? msAllTasks.Count;
+                var effectiveStatus = ExecutionStatusNormalizer.IsProjectClosed(project.Status)
+                    ? "Accepted"
+                    : (totalTasksCount > 0 && acceptedTasksCount == totalTasksCount)
+                        ? "Accepted"
+                        : (publishedTasksCount > acceptedTasksCount)
+                            ? "Reported"
+                            : string.Equals(m.Status, "Blocked", StringComparison.OrdinalIgnoreCase)
+                                ? "Blocked"
+                                : (pendingPmTasksCount > 0 || inProgressTasksCount > 0 || (msProg?.ReportedProgress ?? 0) > 0)
+                                    ? "InProgress"
+                                    : (totalTasksCount > 0 ? "Pending" : m.Status);
+
                 return new
                 {
                     id = m.Id,
                     title = m.Title,
                     order = m.SequenceOrder,
-                    status = m.Status,
+                    status = effectiveStatus,
                     plannedAmountMinorUnits = m.PlannedAmountMinorUnits,
                     financeBreakdown = new
                     {
@@ -330,9 +464,46 @@ public static class OwnerWorkspaceEndpoints
                     acceptedProgress = msProg?.AcceptedProgress ?? 0.0,
                     reportedProgressFraction = msProg?.ReportedFraction ?? 0.0,
                     acceptedProgressFraction = msProg?.AcceptedFraction ?? 0.0,
+                    totalTasksCount,
+                    acceptedTasksCount,
+                    publishedTasksCount,
+                    pendingPmTasksCount,
+                    inProgressTasksCount,
+                    pendingTasksCount,
                     targetDate = m.TargetDate.ToString("O"),
                     acceptedDate = m.ApprovedByOwnerAt?.ToString("O"),
-                    aiCheck = latestAiByMilestone.TryGetValue(m.Id, out var ai) ? ai : null,
+                    aiCheck = (object?)null,
+                    wbsTasks = msAllTasks.Select(t =>
+                    {
+                        var realStatus = t.OwnerAccepted
+                            ? "Accepted"
+                            : t.PublishedToOwner
+                                ? (t.OwnerIssueStatus == "Flagged"
+                                    ? "FlaggedIssue"
+                                    : t.OwnerIssueStatus == "Rectified"
+                                        ? "ReinspectionRequired"
+                                        : "Published")
+                                : (t.SupervisorSignedOff || t.CompletionPct >= 100)
+                                    ? "PendingPMVerification"
+                                    : (t.CompletionPct > 0 || string.Equals(t.Status, "InProgress", StringComparison.OrdinalIgnoreCase))
+                                        ? "InProgress"
+                                        : "Pending";
+                        return new
+                        {
+                            id = t.Id,
+                            milestoneId = t.MilestoneId,
+                            title = t.Title,
+                            status = realStatus,
+                            completionPct = t.PublishedToOwner ? t.CompletionPct : (t.OwnerAccepted ? 100 : (t.SupervisorSignedOff ? 100 : t.CompletionPct)),
+                            assigneeName = t.AssignedToUserId is not null && assignees.TryGetValue(t.AssignedToUserId, out var an) ? an : "Site Supervisor",
+                            publishedToOwner = t.PublishedToOwner,
+                            ownerAccepted = t.OwnerAccepted,
+                            ownerIssueStatus = t.OwnerIssueStatus,
+                            photoCount = t.PublishedToOwner
+                                ? BuildZync.Api.Endpoints.Shared.TaskEvidenceCodec.PartitionEvidence(t.EvidencePhotos).Photos.Count()
+                                : 0
+                        };
+                    }).ToArray(),
                     tasks = publishedTasks.Where(t => t.MilestoneId == m.Id).Select(t => new
                     {
                         id = t.Id,
@@ -357,7 +528,9 @@ public static class OwnerWorkspaceEndpoints
                         completionNote = t.OwnerIssueStatus == "None" ? t.OwnerIssueNote : null,
                         completedAt = (t.SupervisorSignedOffAt ?? t.PublishedAt ?? t.UpdatedAt).ToString("O"),
                         isRectificationTask = t.TaskCode.StartsWith("RCT-", StringComparison.OrdinalIgnoreCase),
-                        evidencePhotosJson = t.EvidencePhotos,
+                        evidencePhotosJson = JsonSerializer.Serialize(
+                            BuildZync.Api.Endpoints.Shared.TaskEvidenceCodec.PartitionEvidence(t.EvidencePhotos).Photos),
+                        evidenceDocuments = BuildZync.Api.Endpoints.Shared.TaskEvidenceCodec.PartitionEvidence(t.EvidencePhotos).Documents,
                         version = (int)t.RowVersion
                     }).ToArray()
                 };
@@ -369,7 +542,7 @@ public static class OwnerWorkspaceEndpoints
                     ? milestones.FirstOrDefault(m => m.Id == c.MilestoneId)?.Title
                     : null;
                 milestoneTitle ??= string.Equals(c.ClaimType, "MaterialAdvance", StringComparison.OrdinalIgnoreCase)
-                    ? "Material Advance"
+                    ? "Material Full Payment"
                     : "Project Work Stage";
                 return new
                 {
@@ -397,7 +570,7 @@ public static class OwnerWorkspaceEndpoints
                     rowVersion = c.RowVersion
                 };
             }).ToArray(),
-            payments,
+            payments = serializedPayments,
             variations = variations.Select(v => new
             {
                 id = v.Id,
@@ -425,7 +598,23 @@ public static class OwnerWorkspaceEndpoints
                 rowVersion = v.RowVersion
             }).ToArray(),
             documents,
-            decisions = decisions.Select(d => new { decision = d, options = options.Where(o => o.DecisionItemId == d.Id).ToArray() }).ToArray(),
+            decisions = decisions.Select(d =>
+            {
+                var linkedReq = reqsByDecision.FirstOrDefault(r => r.LinkedDecisionId == d.Id);
+                var linkedClaim = linkedReq?.LinkedClaimId is not null && claimLookup.TryGetValue(linkedReq.LinkedClaimId, out var lc)
+                    ? lc
+                    : claims.FirstOrDefault(c => c.SourceReferenceId == d.Id || (linkedReq != null && c.SourceReferenceId == linkedReq.Id));
+                return new
+                {
+                    decision = d,
+                    options = options.Where(o => o.DecisionItemId == d.Id).ToArray(),
+                    linkedClaimId = linkedClaim?.Id,
+                    linkedClaimStatus = linkedClaim?.Status,
+                    linkedClaimAmountMinorUnits = linkedClaim is not null
+                        ? RetentionPolicyCalculator.ComputeClaimBreakdown(linkedClaim.ClaimType, linkedClaim.TotalClaimedMinorUnits, retentionPct).NetPayableMinorUnits
+                        : (long?)null
+                };
+            }).ToArray(),
             chatThreads = threads,
             chatMessages = messages,
             handover,
@@ -472,6 +661,7 @@ public static class OwnerWorkspaceEndpoints
             CreatedAt = now
         });
 
+        await SyncMilestoneStatusFromTasksAsync(db, projectId, task.MilestoneId, now, ct);
         await db.SaveChangesAsync(ct);
         return Results.Ok(new { id = task.Id, ownerAccepted = task.OwnerAccepted, version = task.RowVersion });
     }
@@ -520,11 +710,7 @@ public static class OwnerWorkspaceEndpoints
             CreatedAt = now
         });
 
-        var ms = await db.Set<Milestone>().FirstOrDefaultAsync(m => m.Id == task.MilestoneId && m.ProjectId == projectId, ct);
-        if (ms is not null && ms.Status == "Reported")
-        {
-            ms.Status = "InProgress";
-        }
+        await SyncMilestoneStatusFromTasksAsync(db, projectId, task.MilestoneId, now, ct);
 
         if (!string.IsNullOrWhiteSpace(project.AwardedContractorOrgId))
         {
@@ -578,37 +764,46 @@ public static class OwnerWorkspaceEndpoints
         return Results.Ok(new { id = ms.Id, status = ms.Status });
     }
 
-    private static object? ParseOwnerAiPrecheck(string? outputJson, string? summaryFallback)
+    internal static async Task SyncMilestoneStatusFromTasksAsync(
+        BuildZyncDbContext db,
+        string projectId,
+        string? milestoneId,
+        DateTimeOffset now,
+        CancellationToken ct)
     {
-        if (string.IsNullOrWhiteSpace(outputJson)) return null;
-        try
+        if (string.IsNullOrWhiteSpace(milestoneId))
+            return;
+
+        var ms = await db.Set<Milestone>().FirstOrDefaultAsync(m => m.Id == milestoneId && m.ProjectId == projectId, ct);
+        if (ms is null)
+            return;
+
+        var msTasks = await db.Set<ProjectTask>()
+            .Where(t => t.ProjectId == projectId && t.MilestoneId == milestoneId)
+            .ToListAsync(ct);
+        if (msTasks.Count == 0)
+            return;
+
+        if (msTasks.All(t => t.OwnerAccepted && t.OwnerIssueStatus != "Flagged" && t.OwnerIssueStatus != "Open"))
         {
-            using var doc = JsonDocument.Parse(outputJson);
-            var root = doc.RootElement;
-            var readinessScore = root.TryGetProperty("readinessScore", out var rs) && rs.TryGetInt32(out var score) ? score : 75;
-            var summary = root.TryGetProperty("summaryText", out var st) ? st.GetString() : summaryFallback;
-            var disclaimer = root.TryGetProperty("disclaimer", out var disc)
-                ? disc.GetString()
-                : "Visual photo aid only — not structural certification. Final acceptance remains with Project Owner.";
-            var checkItems = new List<object>();
-            if (root.TryGetProperty("checkItems", out var items) && items.ValueKind == JsonValueKind.Array)
-            {
-                foreach (var item in items.EnumerateArray())
-                {
-                    var category = item.TryGetProperty("category", out var c) ? c.GetString()
-                        : item.TryGetProperty("Category", out var c2) ? c2.GetString() : "Visual Check";
-                    var obs = item.TryGetProperty("observation", out var o) ? o.GetString()
-                        : item.TryGetProperty("Observation", out var o2) ? o2.GetString() : string.Empty;
-                    var passed = item.TryGetProperty("passed", out var p) ? p.GetBoolean()
-                        : item.TryGetProperty("Passed", out var p2) && p2.GetBoolean();
-                    checkItems.Add(new { category, observation = obs, passed });
-                }
-            }
-            return new { readinessScore, summary = summary ?? "Visual readiness pre-check complete.", checkItems, disclaimer };
+            ms.Status = "Accepted";
+            ms.ApprovedByOwnerAt ??= now;
         }
-        catch (JsonException)
+        else if (!string.Equals(ms.Status, "Blocked", StringComparison.OrdinalIgnoreCase))
         {
-            return null;
+            ms.ApprovedByOwnerAt = null;
+            if (msTasks.Any(t => t.PublishedToOwner && !t.OwnerAccepted))
+            {
+                ms.Status = "Reported";
+            }
+            else if (msTasks.Any(t => t.CompletionPct > 0 || t.SupervisorSignedOff || string.Equals(t.Status, "InProgress", StringComparison.OrdinalIgnoreCase)))
+            {
+                ms.Status = "InProgress";
+            }
+            else
+            {
+                ms.Status = "Pending";
+            }
         }
     }
 
@@ -657,8 +852,9 @@ public static class OwnerWorkspaceEndpoints
         if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
 
         var input = await http.Request.ReadFromJsonAsync<OwnerPaymentRecordInput>(ct);
-        if (input is null || input.AmountPaidMinorUnits <= 0 || string.IsNullOrWhiteSpace(input.ClaimId) || string.IsNullOrWhiteSpace(input.PaymentRef))
-            return Results.BadRequest(new { error = "claimId, paymentRef, and positive amountPaidMinorUnits are required." });
+        var hasSlip = !string.IsNullOrWhiteSpace(input?.SlipFileAssetId) || !string.IsNullOrWhiteSpace(input?.SlipImageUrl);
+        if (input is null || input.AmountPaidMinorUnits <= 0 || string.IsNullOrWhiteSpace(input.ClaimId) || (string.IsNullOrWhiteSpace(input.PaymentRef) && !hasSlip))
+            return Results.BadRequest(new { error = "claimId, positive amountPaidMinorUnits, and either a payment reference or receipt file are required." });
 
         var claim = await db.Set<MilestoneClaim>().FirstOrDefaultAsync(c => c.Id == input.ClaimId && c.ProjectId == projectId, ct);
         if (claim is null) return Results.NotFound(new { error = "Target claim not found on this project." });
@@ -667,7 +863,9 @@ public static class OwnerWorkspaceEndpoints
             return Results.Conflict(new { error = $"Cannot record payment for claim in '{claim.Status}' status." });
         }
 
-        var trimmedRef = input.PaymentRef.Trim();
+        var trimmedRef = string.IsNullOrWhiteSpace(input.PaymentRef)
+            ? $"SLIP-{DateTimeOffset.UtcNow:yyyyMMddHHmmss}"
+            : input.PaymentRef.Trim();
         var duplicateRef = await db.Set<ExternalPaymentRecord>().AsNoTracking()
             .AnyAsync(p => p.ClaimId == claim.Id && p.PaymentRef == trimmedRef, ct);
         if (duplicateRef)
@@ -704,19 +902,32 @@ public static class OwnerWorkspaceEndpoints
             return Results.BadRequest(new { error = "Unsupported payment slip URL scheme." });
         }
 
+        string? validatedSlipAssetId = null;
+        if (!string.IsNullOrWhiteSpace(input.SlipFileAssetId))
+        {
+            var slipAsset = await db.Set<FileAsset>().AsNoTracking()
+                .FirstOrDefaultAsync(a => a.Id == input.SlipFileAssetId.Trim() && a.UploadedByUserId == actor.UserId, ct);
+            if (slipAsset is not null)
+            {
+                validatedSlipAssetId = slipAsset.Id;
+                slipUrl ??= $"/v1/files/{Uri.EscapeDataString(slipAsset.Id)}/download-url";
+            }
+        }
+
         var rec = new ExternalPaymentRecord
         {
             Id = "pay_" + Guid.NewGuid().ToString("N")[..14],
             ClaimId = input.ClaimId,
             ProjectId = projectId,
             PaymentRef = trimmedRef,
-            PaymentMethod = input.PaymentMethod,
-            BankName = input.BankName,
+            PaymentMethod = string.IsNullOrWhiteSpace(input.PaymentMethod) ? "BankTransfer" : input.PaymentMethod.Trim(),
+            BankName = string.IsNullOrWhiteSpace(input.BankName) ? "Bank Transfer" : input.BankName.Trim(),
             AmountPaidMinorUnits = input.AmountPaidMinorUnits,
             PaymentDate = DateOnly.TryParse(input.PaymentDate, out var d) ? d : DateOnly.FromDateTime(DateTime.UtcNow),
             SlipImageUrl = slipUrl,
+            SlipFileAssetId = validatedSlipAssetId,
             PmVerificationStatus = "Pending",
-            Notes = input.Notes,
+            Notes = string.IsNullOrWhiteSpace(input.Notes) ? input.ReceiptFileName?.Trim() : input.Notes.Trim(),
             CreatedAt = DateTimeOffset.UtcNow
         };
         if (claim.Status != "PartiallyPaid")
@@ -804,12 +1015,21 @@ public static class OwnerWorkspaceEndpoints
             return Results.BadRequest(new { error = "Selected finish option does not belong to this decision item." });
         }
 
+        var allDecisionOptions = await db.Set<DecisionOption>()
+            .Where(o => o.DecisionItemId == decision.Id)
+            .ToListAsync(ct);
+        foreach (var opt in allDecisionOptions)
+        {
+            opt.IsSelected = opt.Id == option.Id;
+        }
+
         var now = DateTimeOffset.UtcNow;
         decision.SelectedOptionId = option.Id;
         decision.OwnerChoiceNote = input.ChoiceNote?.Trim();
         decision.CostImpactMinorUnits = option.UnitCostImpactMinorUnits;
         decision.Status = "Selected";
         decision.DecisionMadeAt = now;
+        decision.RowVersion += 1;
 
         var linkedReqs = await db.Set<MaterialRequest>()
             .Where(r => r.ProjectId == projectId && r.LinkedDecisionId == decision.Id)

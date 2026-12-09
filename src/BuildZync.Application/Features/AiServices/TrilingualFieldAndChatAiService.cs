@@ -433,20 +433,82 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
             }
         }
 
-        var photoCount = request.PhotoAssetIds?.Count ?? summary.PhotoCount;
-        var stageContext = request.StageHint ?? summary.StagePhase ?? summary.MilestoneTitle;
+        var requestedRefs = request.PhotoAssetIds?.Where(p => !string.IsNullOrWhiteSpace(p)).ToList();
+        var photoRefs = requestedRefs is { Count: > 0 }
+            ? requestedRefs
+            : (normalizedTaskId is not null
+                ? (await _store.FindTaskEvidenceRefsAsync(proj.Id, normalizedTaskId, isOwner, cancellationToken)).ToList()
+                : summary.PhotoAssetIds.ToList());
 
-        // 4. Generate 4 advisory visual check items
-        var checkItems = GenerateVisualCheckPoints(stageContext, photoCount);
-        var readinessScore = photoCount > 0 ? (photoCount >= 2 ? 88 : 75) : 40;
-        var summaryText = $"Automated photographic readiness pre-check based on {photoCount} uploaded site photos for stage '{summary.MilestoneTitle}'.";
+        if (photoRefs.Count == 0)
+        {
+            return AiOperationResult<VisualMilestonePrecheckResponse>.Failure(
+                "invalid-request",
+                "No uploaded site evidence photos were found on this task or milestone to analyze.");
+        }
+
+        if (!_gemini.IsConfigured)
+        {
+            return AiOperationResult<VisualMilestonePrecheckResponse>.Failure(
+                "ai-unavailable",
+                "Gemini Vision AI is not configured on the server. Configure BuildZync:Gemini:ApiKey and restart the backend.");
+        }
+
+        var mediaImages = await _store.ResolveEvidenceImagesAsync(proj.Id, photoRefs, cancellationToken);
+        if (mediaImages.Count == 0)
+        {
+            return AiOperationResult<VisualMilestonePrecheckResponse>.Failure(
+                "invalid-request",
+                "Uploaded photo bytes could not be read for AI Vision analysis. Upload a valid JPG, PNG, or WebP site photo.");
+        }
+
+        var stageContext = string.IsNullOrWhiteSpace(request.StageHint)
+            ? $"{summary.StagePhase} — {summary.MilestoneTitle}"
+            : request.StageHint.Trim();
+
+        var visionPrompt = $@"Inspect the attached {mediaImages.Count} uploaded image(s) for construction milestone '{summary.MilestoneTitle}' and work item context '{stageContext}'.
+
+CRITICAL HONESTY RULES:
+1. First inspect what is ACTUALLY visible in the image(s). Do NOT assume it is a valid construction photo just because the stage asks for one.
+2. If any image is NOT a genuine construction site photo matching '{stageContext}' (for example: a person, selfie, cartoon, movie/poster, animal, indoor desk, blank/blurry image, or completely unrelated work), you MUST mark checks as passed=false, set readinessScore between 0 and 25, and clearly describe what is actually shown and why it fails relevance to '{stageContext}'.
+3. Only mark a check passed=true if you genuinely see supporting physical evidence in the image(s). If something is occluded, missing, unsafe, or unverified, set passed=false and state why.
+4. Provide 4 concise engineering & safety inspection check items covering: (a) Site / Stage Authenticity & Context Match, (b) Key Structural / Execution Workmanship Visible, (c) Photographic Clarity & Coverage, and (d) Site Safety & Housekeeping.
+
+Respond strictly with valid JSON (no markdown fences):
+{{
+  ""readinessScore"": 0,
+  ""stageContextAlignment"": ""Short honest assessment of whether image matches '{stageContext}'"",
+  ""summary"": ""2 concise sentences describing what is actually seen in the image(s) and readiness"",
+  ""checkItems"": [
+    {{ ""category"": ""..."", ""observation"": ""..."", ""passed"": false }}
+  ]
+}}";
+
+        var visionRaw = await _gemini.GenerateContentAsync(
+            visionPrompt,
+            systemInstruction: "You are a strict, honest Sri Lankan chartered civil & construction QA visual inspector. Never fabricate passing checks for unrelated or unclear photos.",
+            audioBase64: null,
+            audioMimeType: null,
+            mediaAttachments: mediaImages,
+            cancellationToken: cancellationToken);
+
+        if (string.IsNullOrWhiteSpace(visionRaw) || !TryParseVisionPrecheck(visionRaw, stageContext, out var readinessScore, out var summaryText, out var stageAlignment, out var checkItems))
+        {
+            var reason = string.IsNullOrWhiteSpace(_gemini.LastErrorMessage)
+                ? "Gemini Vision AI could not complete photo analysis. Please verify the API key/model and retry."
+                : $"Gemini Vision AI failed: {_gemini.LastErrorMessage}";
+            return AiOperationResult<VisualMilestonePrecheckResponse>.Failure("ai-provider-failed", reason);
+        }
+
+        var photoCount = mediaImages.Count;
         const string disclaimer = "Visual photo aid only — not structural certification. Final acceptance remains with Project Owner.";
 
-        // 5. Persist AI audit output
+        // 5. Persist AI audit output (real Vision results only)
         var now = DateTimeOffset.UtcNow;
         var jobId = "job_" + Guid.NewGuid().ToString("N");
         var outputId = "out_" + Guid.NewGuid().ToString("N");
         var isTaskScoped = normalizedTaskId is not null;
+        const string visionPromptVersion = "v2.0-gemini-vision-visual-precheck";
 
         var jobRun = new AiJobRun
         {
@@ -456,7 +518,7 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
             RequestedByUserId = actor.UserId.ToString(),
             JobKind = FieldAiFeatures.VisualMilestonePrecheck,
             ModelId = _gemini.ModelId,
-            PromptVersion = "v1.0-milestone-visual-precheck",
+            PromptVersion = visionPromptVersion,
             Status = "Succeeded",
             CompletedAt = now,
             SourceEntityType = isTaskScoped ? "ProjectTask" : "Milestone",
@@ -476,11 +538,11 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
             SourceEntityType = isTaskScoped ? "ProjectTask" : "Milestone",
             SourceEntityId = isTaskScoped ? normalizedTaskId : milestoneId,
             OutputKind = isTaskScoped ? "TaskVisualPrecheck" : "MilestoneVisualPrecheck",
-            OutputJson = JsonSerializer.Serialize(new { milestoneId, taskId = normalizedTaskId, readinessScore, summaryText, stageContextAlignment = stageContext, checkItems, disclaimer }),
+            OutputJson = JsonSerializer.Serialize(new { milestoneId, taskId = normalizedTaskId, readinessScore, summaryText, stageContextAlignment = stageAlignment, checkItems, disclaimer }),
             SummaryText = summaryText,
             ModelId = _gemini.ModelId,
-            PromptVersion = "v1.0-milestone-visual-precheck",
-            OutputSchemaVersion = "1.0",
+            PromptVersion = visionPromptVersion,
+            OutputSchemaVersion = "2.0",
             ReviewState = "AdvisoryOnly",
             ReviewRequired = true,
             CreatedAt = now
@@ -496,7 +558,7 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
             MilestoneId: milestoneId,
             ReadinessScore: readinessScore,
             Summary: summaryText,
-            StageContextAlignment: stageContext,
+            StageContextAlignment: stageAlignment,
             CheckItems: checkItems,
             Disclaimer: disclaimer,
             HumanReviewRequired: true,
@@ -504,47 +566,70 @@ public class TrilingualFieldAndChatAiService : ITrilingualFieldAndChatAiService
             CreatedAt: now));
     }
 
-    private static IReadOnlyList<VisualCheckPointDto> GenerateVisualCheckPoints(string stageContext, int photoCount)
+    private bool TryParseVisionPrecheck(
+        string rawJson,
+        string fallbackStageContext,
+        out int readinessScore,
+        out string summaryText,
+        out string stageAlignment,
+        out IReadOnlyList<VisualCheckPointDto> checkItems)
     {
-        var lower = stageContext.ToLowerInvariant();
-        if (lower.Contains("foundation") || lower.Contains("substructure") || lower.Contains("footing"))
-        {
-            return new List<VisualCheckPointDto>
-            {
-                new("Rebar Spacing & Concrete Cover", "Reinforcement rebar pitch and cover block clearances visually detected within tolerance.", photoCount > 0),
-                new("Formwork & Trench Shuttering", "Trench stability, edge timber shuttering, and vertical braces detected in alignment.", photoCount > 1),
-                new("Sub-base Compaction & Moisture Barrier", "Damp-proof membrane (DPM) and compacted aggregate layer visually visible.", photoCount > 0),
-                new("Site Safety & Perimeter Trenches", "Trench safety perimeter warning flags and helmets detected on ground personnel.", true)
-            };
-        }
-        else if (lower.Contains("superstructure") || lower.Contains("column") || lower.Contains("slab") || lower.Contains("beam"))
-        {
-            return new List<VisualCheckPointDto>
-            {
-                new("Column / Beam Reinforcement Tying", "Main bars and stirrups (links) securely bound with binding wire at specified spacing.", photoCount > 0),
-                new("Formwork Props & Soffit Alignment", "Heavy-duty steel acrow props and beam bottom formwork plumb and true.", photoCount > 1),
-                new("Conduits & Service Sleeves", "Electrical conduits and plumbing sleeves embedded prior to pour closure.", photoCount > 0),
-                new("Working-at-Height Safety & Guardrails", "Catch scaffolding, safety netting, and PPE harnesses verified on working deck.", true)
-            };
-        }
-        else if (lower.Contains("masonry") || lower.Contains("brick") || lower.Contains("plaster") || lower.Contains("finishing"))
-        {
-            return new List<VisualCheckPointDto>
-            {
-                new("Course Level & Perpend Alignment", "Brickwork mortar joints uniform in thickness with vertical perpends staggered.", photoCount > 0),
-                new("Lintel & Stiffener Column Castings", "Reinforced concrete lintels placed over window and door openings.", photoCount > 1),
-                new("Wall Ties & Concrete Chasing", "Galvanized wire ties installed to concrete column interfaces.", photoCount > 0),
-                new("Scaffold Access & Dust Minimization", "Stable mobile scaffold towers and eye protection observed on masons.", true)
-            };
-        }
+        readinessScore = 0;
+        summaryText = string.Empty;
+        stageAlignment = fallbackStageContext;
+        checkItems = Array.Empty<VisualCheckPointDto>();
 
-        return new List<VisualCheckPointDto>
+        try
         {
-            new("Photographic Clarity & Illumination", photoCount > 0 ? "Evidence photos demonstrate adequate lighting and sharpness for milestone audit." : "Insufficient photo evidence uploaded for visual verification.", photoCount > 0),
-            new("Structural Element Alignment", "Visual indicators align with approved architectural/engineering construction stage.", photoCount > 0),
-            new("Workmanship & Surface Quality", "Visible surface finishes show no excessive honeycombing or structural defect indicators.", photoCount > 1),
-            new("Site Safety & Environmental Housekeeping", "Mandatory PPE compliance (helmets/vests) and clear egress pathways maintained.", true)
-        };
+            var cleaned = CleanJsonMarkdown(rawJson);
+            using var doc = JsonDocument.Parse(cleaned);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            if (root.TryGetProperty("readinessScore", out var scoreEl) && scoreEl.TryGetInt32(out var rawScore))
+            {
+                readinessScore = Math.Clamp(rawScore, 0, 100);
+            }
+
+            summaryText = root.TryGetProperty("summary", out var sumEl) && sumEl.ValueKind == JsonValueKind.String
+                ? sumEl.GetString()?.Trim() ?? string.Empty
+                : string.Empty;
+
+            stageAlignment = root.TryGetProperty("stageContextAlignment", out var alignEl) && alignEl.ValueKind == JsonValueKind.String
+                ? alignEl.GetString()?.Trim() ?? fallbackStageContext
+                : fallbackStageContext;
+
+            if (root.TryGetProperty("checkItems", out var itemsEl) && itemsEl.ValueKind == JsonValueKind.Array)
+            {
+                var list = new List<VisualCheckPointDto>();
+                foreach (var item in itemsEl.EnumerateArray().Take(6))
+                {
+                    if (item.ValueKind != JsonValueKind.Object) continue;
+                    var category = item.TryGetProperty("category", out var c) && c.ValueKind == JsonValueKind.String
+                        ? c.GetString()?.Trim()
+                        : null;
+                    var obs = item.TryGetProperty("observation", out var o) && o.ValueKind == JsonValueKind.String
+                        ? o.GetString()?.Trim()
+                        : null;
+                    var passed = item.TryGetProperty("passed", out var p) && p.ValueKind is JsonValueKind.True or JsonValueKind.False && p.GetBoolean();
+                    if (!string.IsNullOrWhiteSpace(category) && !string.IsNullOrWhiteSpace(obs))
+                    {
+                        list.Add(new VisualCheckPointDto(category!, obs!, passed));
+                    }
+                }
+                checkItems = list;
+            }
+
+            return checkItems.Count > 0 && !string.IsNullOrWhiteSpace(summaryText);
+        }
+        catch (JsonException ex)
+        {
+            _logger.LogWarning(ex, "Failed to parse Gemini Vision precheck JSON response.");
+            return false;
+        }
     }
 
     private async Task<DailyReportDraftContentDto> ExtractDailyReportDraftAsync(
