@@ -51,16 +51,30 @@ public static class DevelopmentAdminSeeder
 
         if (existing is not null)
         {
+            var forcePromote = string.Equals(
+                configuration["BuildZync:LocalDev:AdminSeed:ForcePromote"],
+                "true",
+                StringComparison.OrdinalIgnoreCase);
+            var changed = false;
             if (!string.Equals(existing.AccountCategory, AccountCategories.PlatformAdmin, StringComparison.Ordinal))
             {
+                if (!forcePromote)
+                {
+                    logger.LogWarning(
+                        "Skipping local dev PlatformAdmin seed because {Email} already exists as {Category}.",
+                        email,
+                        existing.AccountCategory);
+                    return;
+                }
+
                 logger.LogWarning(
-                    "Skipping local dev PlatformAdmin seed because {Email} already exists as {Category}.",
+                    "Force-promoting local user {Email} from {Category} to PlatformAdmin (AdminSeed:ForcePromote=true).",
                     email,
                     existing.AccountCategory);
-                return;
+                existing.AccountCategory = AccountCategories.PlatformAdmin;
+                changed = true;
             }
 
-            var changed = false;
             if (!string.Equals(existing.FullName, fullName, StringComparison.Ordinal))
             {
                 existing.FullName = fullName;

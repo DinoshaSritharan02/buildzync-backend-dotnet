@@ -32,6 +32,10 @@ public sealed record ChangeMyPasswordRequest(
     string? CurrentPassword,
     string NewPassword);
 
+public sealed record DeleteMyAccountRequest(
+    string? CurrentPassword = null,
+    string? ConfirmationText = null);
+
 public sealed record DeactivateMyAccountRequest(
     string? CurrentPassword = null,
     string? ConfirmationText = null);
@@ -102,6 +106,18 @@ internal static class IdentityAuthEndpointHelpers
             .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
             .RequireCors("BuildZyncSessionBrowser");
 
+        endpoints.MapPost("/v1/me/delete-account", DeleteMyAccount)
+            .RequireAuthorization()
+            .WithTags("Shared - Auth & Profile")
+            .WithName("DeleteMyAccount")
+            .WithSummary("Permanently deactivate and anonymize the authenticated account if no active projects are in progress")
+            .Produces(StatusCodes.Status200OK)
+            .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
+            .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
+            .Produces<ApiProblem>(StatusCodes.Status403Forbidden)
+            .Produces<ApiProblem>(StatusCodes.Status409Conflict)
+            .RequireCors("BuildZyncSessionBrowser");
+
         endpoints.MapPost("/v1/me/deactivate-account", DeactivateMyAccount)
             .RequireAuthorization()
             .WithTags("Shared - Auth & Profile")
@@ -145,10 +161,20 @@ internal static class IdentityAuthEndpointHelpers
             .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
             .RequireCors("BuildZyncSessionBrowser");
 
+        auth.MapPost("/recovery/verify", VerifyPasswordRecovery)
+            .AllowAnonymous()
+            .WithName("VerifyPasswordRecovery")
+            .WithSummary("Validate the 6-digit recovery code before the client unlocks new-password fields")
+            .Produces<PasswordRecoveryVerifyResponse>(StatusCodes.Status200OK)
+            .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
+            .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
+            .Produces<ApiProblem>(StatusCodes.Status429TooManyRequests)
+            .RequireCors("BuildZyncSessionBrowser");
+
         auth.MapPost("/recovery/complete", CompletePasswordRecovery)
             .AllowAnonymous()
             .WithName("CompletePasswordRecovery")
-            .WithSummary("Verify 6-digit recovery code, update password, and revoke active sessions")
+            .WithSummary("Re-verify recovery code, reject reused current password, update password, and revoke sessions")
             .Produces<PasswordRecoveryCompleteResponse>(StatusCodes.Status200OK)
             .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
             .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
@@ -321,6 +347,38 @@ internal static class IdentityAuthEndpointHelpers
         return result.Success
             ? Results.Ok(new { ok = true, message = "Password updated successfully." })
             : MapLifecycleFailure(result);
+    }
+
+    private static async Task<IResult> DeleteMyAccount(
+        HttpContext context,
+        DeleteMyAccountRequest? request,
+        IConfiguration configuration,
+        IActiveSessionStateResolver stateResolver,
+        AccountLifecycleService lifecycleService,
+        CancellationToken cancellationToken)
+    {
+        SessionEndpoints.NoStore(context.Response);
+        var userId = await ResolveValidatedUserIdAsync(context, stateResolver, cancellationToken);
+        if (userId is null)
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status401Unauthorized, "Authentication required", "A valid BuildZync session is required.");
+        }
+
+        var result = await lifecycleService.DeleteAccountAsync(
+            userId,
+            request?.CurrentPassword,
+            request?.ConfirmationText,
+            isSystemAutoDelete: false,
+            DateTimeOffset.UtcNow,
+            cancellationToken);
+
+        if (!result.Success)
+        {
+            return MapLifecycleFailure(result);
+        }
+
+        SessionEndpoints.ClearRefreshCookies(context.Response, SessionEndpoints.CreateRefreshCookieOptions(configuration));
+        return Results.Ok(new { ok = true, deleted = true });
     }
 
     private static async Task<IResult> DeactivateMyAccount(
@@ -569,6 +627,33 @@ internal static class IdentityAuthEndpointHelpers
         }
 
         return Results.Ok(new PasswordRecoveryStartResponse(true));
+    }
+
+    private static async Task<IResult> VerifyPasswordRecovery(
+        HttpContext context,
+        PasswordRecoveryVerifyRequest? request,
+        ContractorRegistrationService service,
+        CancellationToken cancellationToken)
+    {
+        SessionEndpoints.NoStore(context.Response);
+        if (request is null)
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Invalid request", "Recovery verification payload is required.");
+        }
+
+        var otpCode = !string.IsNullOrWhiteSpace(request.Code) ? request.Code : (request.RecoveryCode ?? string.Empty);
+        var result = await service.VerifyPasswordRecoveryAsync(
+            request.Email,
+            otpCode,
+            DateTimeOffset.UtcNow,
+            cancellationToken);
+
+        if (!result.Success)
+        {
+            return MapOperationFailure(result);
+        }
+
+        return Results.Ok(new PasswordRecoveryVerifyResponse(true));
     }
 
     private static async Task<IResult> CompletePasswordRecovery(
@@ -836,6 +921,8 @@ internal static class IdentityAuthEndpointHelpers
                 StatusCodes.Status403Forbidden,
             ContractorRegistrationRejection.InvalidCredentials or ContractorRegistrationRejection.InvalidOtp =>
                 StatusCodes.Status401Unauthorized,
+            ContractorRegistrationRejection.PasswordReuseNotAllowed =>
+                StatusCodes.Status400BadRequest,
             _ => StatusCodes.Status400BadRequest
         };
 

@@ -73,6 +73,8 @@ public interface IGoogleIdentityDirectory
         string subject,
         string clientPlatform,
         DateTimeOffset now) => null;
+
+    string? FindAccountStateByEmail(string email) => null;
 }
 
 public sealed record OidcLoginAttempt
@@ -399,6 +401,40 @@ public sealed class GoogleIdentityBindingService
 
         if (linked is null)
         {
+            if (!string.IsNullOrWhiteSpace(subject.Email))
+            {
+                var existingState = _directory.FindAccountStateByEmail(subject.Email);
+                if (string.Equals(existingState, AccountStates.Suspended, StringComparison.Ordinal))
+                {
+                    _ = _attempts.TryConsumeAtomic(
+                        attempt.AttemptId,
+                        fingerprint,
+                        command.Now,
+                        subject.Issuer,
+                        subject.Subject,
+                        subject.Email,
+                        subject.EmailVerified,
+                        null,
+                        null);
+                    return GoogleBindingDecision.Reject(GoogleBindingRejection.AccountSuspended);
+                }
+
+                if (string.Equals(existingState, AccountStates.Deactivated, StringComparison.Ordinal))
+                {
+                    _ = _attempts.TryConsumeAtomic(
+                        attempt.AttemptId,
+                        fingerprint,
+                        command.Now,
+                        subject.Issuer,
+                        subject.Subject,
+                        subject.Email,
+                        subject.EmailVerified,
+                        null,
+                        null);
+                    return GoogleBindingDecision.Reject(GoogleBindingRejection.AccountDeactivated);
+                }
+            }
+
             if (!string.IsNullOrWhiteSpace(subject.Email)
                 && _directory.EmailIsUsedByUnlinkedAccount(subject.Email, subject.Issuer, subject.Subject))
             {
