@@ -902,6 +902,7 @@ public static class OwnerWorkspaceExtendedEndpoints
         claim.Status = "Rejected";
         claim.RejectionReason = reason;
         claim.RowVersion += 1;
+        await MarkLinkedMaterialRequestsRejectedAsync(db, project.Id, null, claim.Id, reason, ct);
         await db.SaveChangesAsync(ct);
 
         return Results.Ok(claim);
@@ -1082,14 +1083,7 @@ public static class OwnerWorkspaceExtendedEndpoints
         decision.DecisionMadeAt = DateTimeOffset.UtcNow;
         decision.RowVersion += 1;
 
-        var linkedReqs = await db.Set<MaterialRequest>()
-            .Where(r => r.ProjectId == project.Id && r.LinkedDecisionId == decision.Id)
-            .ToListAsync(ct);
-        foreach (var mr in linkedReqs)
-        {
-            mr.SelectionStatus = "RejectedByOwner";
-            mr.PmDecisionNotes = reason;
-        }
+        await MarkLinkedMaterialRequestsRejectedAsync(db, project.Id, decision.Id, null, reason, ct);
         await db.SaveChangesAsync(ct);
 
         return Results.Ok(decision);
@@ -1122,9 +1116,46 @@ public static class OwnerWorkspaceExtendedEndpoints
         decision.OwnerChoiceNote = string.IsNullOrWhiteSpace(noteText) ? (approved ? "Approved by Owner" : null) : noteText;
         decision.DecisionMadeAt = DateTimeOffset.UtcNow;
         decision.RowVersion += 1;
+        if (!approved)
+        {
+            await MarkLinkedMaterialRequestsRejectedAsync(db, project.Id, decision.Id, null, noteText, ct);
+        }
         await db.SaveChangesAsync(ct);
 
         return Results.Ok(decision);
+    }
+
+    private static async Task MarkLinkedMaterialRequestsRejectedAsync(
+        BuildZyncDbContext db,
+        string projectId,
+        string? decisionId,
+        string? claimId,
+        string reason,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(decisionId) && string.IsNullOrWhiteSpace(claimId))
+            return;
+
+        var linkedReqs = await db.Set<MaterialRequest>()
+            .Where(r => r.ProjectId == projectId &&
+                        ((!string.IsNullOrWhiteSpace(decisionId) && r.LinkedDecisionId == decisionId) ||
+                         (!string.IsNullOrWhiteSpace(claimId) && r.LinkedClaimId == claimId)))
+            .ToListAsync(ct);
+
+        var formattedNote = reason.StartsWith("Rejected by Owner:", StringComparison.OrdinalIgnoreCase)
+            ? reason
+            : $"Rejected by Owner: {reason}";
+
+        foreach (var mr in linkedReqs)
+        {
+            if (mr.Status is "Ordered" or "Fulfilled")
+                continue;
+
+            mr.Status = "Rejected";
+            if (!string.IsNullOrWhiteSpace(decisionId) || mr.RequiresOwnerSelection)
+                mr.SelectionStatus = "RejectedByOwner";
+            mr.PmDecisionNotes = formattedNote;
+        }
     }
 
     private static async Task<IResult> RecordMaterialAdvanceRemittance(

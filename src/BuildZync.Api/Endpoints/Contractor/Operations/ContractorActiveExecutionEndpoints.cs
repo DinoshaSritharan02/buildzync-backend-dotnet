@@ -14,6 +14,7 @@ using BuildZync.Domain.Modules.Tender;
 using BuildZync.Domain.Modules.Workforce;
 using BuildZync.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
+using CommercialMilestoneClaim = BuildZync.Domain.Modules.Commercial.MilestoneClaim;
 
 namespace BuildZync.Api.Endpoints.Tender;
 
@@ -1089,6 +1090,47 @@ public static class ContractorActiveExecutionEndpoints
                         error = "Owner brand/specification choice must be selected and confirmed on the Mobile App before issuing a Purchase Order for this requisition."
                     });
                 }
+
+                if (!reqRow.RequiresOwnerSelection)
+                {
+                    if (string.IsNullOrWhiteSpace(reqRow.LinkedClaimId))
+                    {
+                        return Results.Conflict(new
+                        {
+                            error = "Request full payment from the Project Owner first before issuing a Purchase Order for Standard Raw Material."
+                        });
+                    }
+
+                    var claimStatus = await db.Set<MilestoneClaim>().AsNoTracking()
+                        .Where(c => c.Id == reqRow.LinkedClaimId)
+                        .Select(c => c.Status)
+                        .FirstOrDefaultAsync(ct);
+
+                    if (!string.Equals(claimStatus, "PaidAcknowledged", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(claimStatus, "Paid", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Results.Conflict(new
+                        {
+                            error = "Owner must accept & pay the Full Material Payment request (with receipt) and Contractor PM must acknowledge receipt before issuing a Purchase Order."
+                        });
+                    }
+                }
+                else if (!string.IsNullOrWhiteSpace(reqRow.LinkedClaimId))
+                {
+                    var claimStatus = await db.Set<MilestoneClaim>().AsNoTracking()
+                        .Where(c => c.Id == reqRow.LinkedClaimId)
+                        .Select(c => c.Status)
+                        .FirstOrDefaultAsync(ct);
+
+                    if (!string.Equals(claimStatus, "PaidAcknowledged", StringComparison.OrdinalIgnoreCase)
+                        && !string.Equals(claimStatus, "Paid", StringComparison.OrdinalIgnoreCase))
+                    {
+                        return Results.Conflict(new
+                        {
+                            error = "Owner must pay the linked Full Material Payment claim and Contractor PM must acknowledge receipt before issuing a Purchase Order."
+                        });
+                    }
+                }
                 if (resolvedMilestoneId is null)
                 {
                     resolvedMilestoneId = await db.Set<ProjectTask>().AsNoTracking()
@@ -1303,13 +1345,50 @@ public static class ContractorActiveExecutionEndpoints
             {
                 return Results.Conflict(new { error = "Cannot reject a requisition after a Purchase Order has been issued." });
             }
-            if (!string.IsNullOrWhiteSpace(reqRow.LinkedDecisionId) || !string.IsNullOrWhiteSpace(reqRow.LinkedClaimId))
-            {
-                return Results.Conflict(new { error = "Cannot reject a requisition after an Owner brand decision or Material Advance claim has been linked." });
-            }
+
             var reason = (input.RejectionReason ?? input.Notes ?? string.Empty).Trim();
             if (string.IsNullOrWhiteSpace(reason))
                 return Results.BadRequest(new { error = "Rejection reason is mandatory when rejecting a material requisition." });
+
+            if (!string.IsNullOrWhiteSpace(reqRow.LinkedClaimId))
+            {
+                var linkedClaim = await db.Set<CommercialMilestoneClaim>()
+                    .FirstOrDefaultAsync(c => c.Id == reqRow.LinkedClaimId && c.ProjectId == projectId, ct);
+                if (linkedClaim is not null)
+                {
+                    if (linkedClaim.Status is "Approved" or "PaidAcknowledged" or "Paid" or "Disputed")
+                    {
+                        return Results.Conflict(new { error = "Cannot reject a requisition after its Owner payment claim has been approved or paid." });
+                    }
+                    if (!string.Equals(linkedClaim.Status, "Rejected", StringComparison.OrdinalIgnoreCase))
+                    {
+                        linkedClaim.Status = "Rejected";
+                        linkedClaim.RejectionReason = reason;
+                        linkedClaim.RowVersion += 1;
+                    }
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(reqRow.LinkedDecisionId))
+            {
+                var linkedDecision = await db.Set<OwnerDecisionItem>()
+                    .FirstOrDefaultAsync(d => d.Id == reqRow.LinkedDecisionId && d.ProjectId == projectId, ct);
+                if (linkedDecision is not null)
+                {
+                    if (linkedDecision.Status is "Approved" or "Selected" or "Confirmed")
+                    {
+                        return Results.Conflict(new { error = "Cannot reject a requisition after the Project Owner has approved a brand selection." });
+                    }
+                    if (!string.Equals(linkedDecision.Status, "Rejected", StringComparison.OrdinalIgnoreCase))
+                    {
+                        linkedDecision.Status = "Rejected";
+                        linkedDecision.OwnerChoiceNote = reason;
+                        linkedDecision.DecisionMadeAt = DateTimeOffset.UtcNow;
+                        linkedDecision.RowVersion += 1;
+                    }
+                }
+            }
+
             reqRow.Status = "Rejected";
             reqRow.PmDecisionNotes = reason;
             reqRow.ReviewedByPmUserId = actor.UserId;
@@ -1408,7 +1487,7 @@ public static class ContractorActiveExecutionEndpoints
             Brand = o.Brand.Trim(),
             SupplierName = string.IsNullOrWhiteSpace(o.SupplierName) ? null : o.SupplierName.Trim(),
             UnitCostImpactMinorUnits = o.UnitCostImpactLkr * 100L,
-            ImageUrl = string.IsNullOrWhiteSpace(o.ImageUrl) ? "/assets/images/material-sample.jpg" : o.ImageUrl.Trim(),
+            ImageUrl = string.IsNullOrWhiteSpace(o.ImageUrl) ? string.Empty : o.ImageUrl.Trim(),
             Description = string.IsNullOrWhiteSpace(o.Description) ? null : o.Description.Trim(),
             IsRecommended = o.IsRecommended,
             CreatedAt = now
