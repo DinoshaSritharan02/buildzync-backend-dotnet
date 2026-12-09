@@ -287,6 +287,8 @@ public sealed class Step2SupervisorAuthIsolationTests
         {
             milestoneId = "ms_s2_b",
             title = "Pour Foundation Slab",
+            description = "Cast C30 footing concrete across grid A-D",
+            instructionText = "Verify slump test and cube samples before pour",
             assignedSupervisorId = "usr_s2_sup_unassigned",
             dueDate = "2027-01-15"
         });
@@ -303,16 +305,130 @@ public sealed class Step2SupervisorAuthIsolationTests
         var supOpsResp = await SendAsync(client, HttpMethod.Get, "/v1/supervisor/projects/prj_s2_b/operations", supToken);
         Assert.Equal(HttpStatusCode.OK, supOpsResp.StatusCode);
         var supOpsJson = await supOpsResp.Content.ReadFromJsonAsync<JsonElement>();
-        var supTaskTitles = supOpsJson.GetProperty("tasks").EnumerateArray()
-            .Select(t => t.GetProperty("title").GetString())
-            .ToArray();
+        var supTasks = supOpsJson.GetProperty("tasks").EnumerateArray().ToList();
+        var supTaskTitles = supTasks.Select(t => t.GetProperty("title").GetString()).ToArray();
         Assert.Contains("Pour Foundation Slab", supTaskTitles);
         Assert.DoesNotContain("Other Supervisor Task", supTaskTitles);
+        var assignedTask = supTasks.Single(t => t.GetProperty("title").GetString() == "Pour Foundation Slab");
+        Assert.Equal("Cast C30 footing concrete across grid A-D", assignedTask.GetProperty("description").GetString());
+        Assert.Equal("Verify slump test and cube samples before pour", assignedTask.GetProperty("instructionText").GetString());
 
         using var verifyScope = factory.Services.CreateScope();
         var workspace = verifyScope.ServiceProvider.GetRequiredService<IContractorRegistrationWorkspace>();
         var assignedIds = await workspace.FindAssignedProjectIdsAsync("usr_s2_sup_unassigned", "org_s2");
         Assert.Contains("prj_s2_b", assignedIds);
+
+        // Project workspace endpoint also scopes tasks to the assigned supervisor only
+        var wsResp = await SendAsync(client, HttpMethod.Get, "/v1/contractor/projects/prj_s2_b", supToken);
+        Assert.Equal(HttpStatusCode.OK, wsResp.StatusCode);
+        var wsJson = await wsResp.Content.ReadFromJsonAsync<JsonElement>();
+        var wsTasks = wsJson.GetProperty("tasks").EnumerateArray().ToList();
+        var wsTaskTitles = wsTasks.Select(t => t.GetProperty("title").GetString()).ToArray();
+        Assert.Contains("Pour Foundation Slab", wsTaskTitles);
+        Assert.DoesNotContain("Other Supervisor Task", wsTaskTitles);
+        var wsAssignedTask = wsTasks.Single(t => t.GetProperty("title").GetString() == "Pour Foundation Slab");
+        Assert.Equal("Verify slump test and cube samples before pour", wsAssignedTask.GetProperty("instructionText").GetString());
+    }
+
+    [Fact]
+    public async Task Supervisor_directory_deduplicates_same_email_across_active_and_pending_invites()
+    {
+        var dbName = "step2_dedup_" + Guid.NewGuid().ToString("N");
+        var sink = new CapturingOtpSink();
+        await using var factory = CreateFactory(dbName, sink);
+        using var client = factory.CreateClient();
+
+        await SeedTwoProjectOrgAsync(factory.Services);
+        using (var scope = factory.Services.CreateScope())
+        {
+            var db = scope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+            db.Users.Add(new User
+            {
+                Id = "usr_s2_dup",
+                FullName = "Dup Active Sup",
+                Email = "dup.sup@test.lk",
+                Phone = "+94775551122",
+                PasswordHash = "x",
+                AccountCategory = AccountCategories.SiteSupervisor,
+                AccountState = AccountStates.Active,
+                OrganisationId = "org_s2",
+                RegisteredAt = Now,
+                TokenVersion = 1
+            });
+            db.Set<StaffInvitation>().Add(new StaffInvitation
+            {
+                Id = "sinv_stale_dup",
+                OrgId = "org_s2",
+                InvitedByUserId = "usr_s2_pm",
+                Email = "dup.sup@test.lk",
+                Phone = "+94775551122",
+                Role = AccountCategories.SiteSupervisor,
+                FullName = "Dup Active Sup",
+                Status = "Pending",
+                ExpiresAt = Now.AddDays(5),
+                CreatedAt = Now.AddDays(-1),
+                InviteTokenHash = "hash_dup_1",
+                AssignedProjectIdsJson = "[]"
+            });
+            db.Set<StaffInvitation>().Add(new StaffInvitation
+            {
+                Id = "sinv_pending_only_1",
+                OrgId = "org_s2",
+                InvitedByUserId = "usr_s2_pm",
+                Email = "pending.only@test.lk",
+                Phone = "+94775553344",
+                Role = AccountCategories.SiteSupervisor,
+                FullName = "Pending Only",
+                Status = "Pending",
+                ExpiresAt = Now.AddDays(6),
+                CreatedAt = Now.AddHours(-2),
+                InviteTokenHash = "hash_po_1",
+                AssignedProjectIdsJson = "[]"
+            });
+            db.Set<StaffInvitation>().Add(new StaffInvitation
+            {
+                Id = "sinv_pending_only_2",
+                OrgId = "org_s2",
+                InvitedByUserId = "usr_s2_pm",
+                Email = "pending.only@test.lk",
+                Phone = "+94775553344",
+                Role = AccountCategories.SiteSupervisor,
+                FullName = "Pending Only",
+                Status = "Pending",
+                ExpiresAt = Now.AddDays(5),
+                CreatedAt = Now.AddDays(-2),
+                InviteTokenHash = "hash_po_2",
+                AssignedProjectIdsJson = "[]"
+            });
+            await db.SaveChangesAsync();
+        }
+
+        var pmToken = await IssueSessionAsync(factory.Services, "usr_s2_pm", AccountCategories.ContractorPm, "org_s2");
+
+        foreach (var endpoint in new[] { "/v1/contractor/supervisors", "/v1/contractor/staff" })
+        {
+            var resp = await SendAsync(client, HttpMethod.Get, endpoint, pmToken);
+            Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+            var json = await resp.Content.ReadFromJsonAsync<JsonElement>();
+            var list = json.GetProperty("supervisors").EnumerateArray().ToList();
+
+            var dupMatches = list.Where(s => string.Equals(s.GetProperty("email").GetString(), "dup.sup@test.lk", StringComparison.OrdinalIgnoreCase)).ToList();
+            Assert.Single(dupMatches);
+            Assert.Equal("Active", dupMatches[0].GetProperty("status").GetString());
+
+            var pendingMatches = list.Where(s => string.Equals(s.GetProperty("email").GetString(), "pending.only@test.lk", StringComparison.OrdinalIgnoreCase)).ToList();
+            Assert.Single(pendingMatches);
+        }
+
+        // Duplicate invite for existing pending email must also fail with 409 Conflict
+        var dupInviteResp = await SendJsonAsync(client, HttpMethod.Post, "/v1/contractor/staff/invitations", pmToken, new
+        {
+            fullName = "Pending Only",
+            email = "pending.only@test.lk",
+            role = "SiteSupervisor",
+            assignedProjectIds = Array.Empty<string>()
+        });
+        Assert.Equal(HttpStatusCode.Conflict, dupInviteResp.StatusCode);
     }
 
     private static async Task SeedTwoProjectOrgAsync(IServiceProvider services)

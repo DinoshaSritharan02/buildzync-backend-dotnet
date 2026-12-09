@@ -897,6 +897,23 @@ public sealed class ContractorRegistrationService(
         invitation.AcceptedAt = now;
         invitation.AcceptedUserId = user.Id;
 
+        var siblingInvitations = await workspace.ListStaffInvitationsByOrgAsync(invitation.OrgId, cancellationToken);
+        foreach (var sibling in siblingInvitations)
+        {
+            if (string.Equals(sibling.Id, invitation.Id, StringComparison.Ordinal))
+            {
+                continue;
+            }
+            var siblingEmail = sibling.Email.Trim().ToLowerInvariant();
+            if (string.Equals(siblingEmail, normalizedEmail, StringComparison.Ordinal)
+                && string.Equals(sibling.Status, "Pending", StringComparison.OrdinalIgnoreCase)
+                && sibling.RevokedAt is null)
+            {
+                sibling.Status = "Revoked";
+                sibling.RevokedAt = now;
+            }
+        }
+
         var orgProjects = await workspace.ListOrganisationProjectsAsync(invitation.OrgId, cancellationToken);
         var validOrgProjectIds = new HashSet<string>(orgProjects.Select(p => p.Id), StringComparer.Ordinal);
         var assignedIds = (lookup.AssignedProjectIds.Count > 0
@@ -1406,8 +1423,13 @@ public sealed class ContractorRegistrationService(
         }
 
         var org = pmGate.Organisation!;
-        var existingPending = await workspace.FindPendingStaffInvitationByEmailAsync(org.Id, normalizedEmail, cancellationToken);
-        if (existingPending is not null && existingPending.ExpiresAt > now)
+        var orgInvitations = await workspace.ListStaffInvitationsByOrgAsync(org.Id, cancellationToken);
+        var matchingPendingInvitations = orgInvitations
+            .Where(i => string.Equals(i.Email.Trim(), normalizedEmail, StringComparison.OrdinalIgnoreCase)
+                        && string.Equals(i.Status, "Pending", StringComparison.OrdinalIgnoreCase)
+                        && i.RevokedAt is null)
+            .ToList();
+        if (matchingPendingInvitations.Any(i => i.ExpiresAt > now))
         {
             return (
                 false,
@@ -1417,6 +1439,11 @@ public sealed class ContractorRegistrationService(
                 Array.Empty<BuildZync.Domain.Modules.Projects.Project>(),
                 "A pending invitation already exists for this work email. Use Resend Invitation if needed.",
                 null);
+        }
+
+        foreach (var stalePending in matchingPendingInvitations)
+        {
+            stalePending.Status = "Expired";
         }
 
         var orgProjects = await workspace.ListOrganisationProjectsAsync(org.Id, cancellationToken);
