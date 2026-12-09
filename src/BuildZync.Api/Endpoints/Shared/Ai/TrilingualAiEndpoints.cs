@@ -287,6 +287,7 @@ public static class TrilingualAiEndpoints
         "not-found" => Results.NotFound(new { error = code, message }),
         "forbidden" => Results.Json(new { error = code, message }, statusCode: StatusCodes.Status403Forbidden),
         "invalid-request" => Results.BadRequest(new { error = code, message }),
+        "ai-unavailable" or "ai-provider-failed" => Results.Json(new { error = code, message }, statusCode: StatusCodes.Status503ServiceUnavailable),
         _ => Results.Json(new { error = code ?? "failed", message = message ?? "AI operation could not be completed." }, statusCode: StatusCodes.Status500InternalServerError)
     };
 }

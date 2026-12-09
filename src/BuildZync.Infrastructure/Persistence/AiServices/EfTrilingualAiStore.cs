@@ -1,4 +1,6 @@
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using BuildZync.Application.Abstractions;
 using BuildZync.Application.Features.AiServices;
 using BuildZync.Contracts.Modules.AiServices;
 using BuildZync.Application.TestSupport;
@@ -17,13 +19,22 @@ namespace BuildZync.Infrastructure.Persistence.AiServices;
 
 public class EfTrilingualAiStore : ITrilingualAiStore
 {
+    private const int MaxVisionImages = 3;
+    private const int MaxImageBytes = 8 * 1024 * 1024;
+    private static readonly Regex FileDownloadAssetRegex = new(@"/v1/files/(?:dev-download/|uploads/)?([^/?]+)", RegexOptions.IgnoreCase | RegexOptions.Compiled);
+
     private readonly BuildZyncDbContext _db;
     private readonly IConfiguration? _configuration;
+    private readonly IObjectStorageService? _objectStorage;
 
-    public EfTrilingualAiStore(BuildZyncDbContext db, IConfiguration? configuration = null)
+    public EfTrilingualAiStore(
+        BuildZyncDbContext db,
+        IConfiguration? configuration = null,
+        IObjectStorageService? objectStorage = null)
     {
         _db = db;
         _configuration = configuration;
+        _objectStorage = objectStorage;
     }
 
     private bool IsSyntheticEnabled() =>
@@ -303,6 +314,130 @@ public class EfTrilingualAiStore : ITrilingualAiStore
             PhotoAssetIds: photos);
     }
 
+    public async Task<IReadOnlyList<string>> FindTaskEvidenceRefsAsync(
+        string projectId,
+        string taskId,
+        bool publishedOnly,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(projectId) || string.IsNullOrWhiteSpace(taskId))
+        {
+            return [];
+        }
+
+        var resolvedProject = await FindDatabaseProjectAsync(projectId, cancellationToken);
+        var targetProjectId = resolvedProject?.Id ?? projectId;
+
+        var taskQuery = _db.Set<ProjectTask>().AsNoTracking()
+            .Where(t => t.ProjectId == targetProjectId && t.Id == taskId);
+        if (publishedOnly)
+        {
+            taskQuery = taskQuery.Where(t => t.PublishedToOwner);
+        }
+
+        var task = await taskQuery.FirstOrDefaultAsync(cancellationToken);
+        if (task is null || string.IsNullOrWhiteSpace(task.EvidencePhotos) || task.EvidencePhotos == "[]")
+        {
+            return [];
+        }
+
+        try
+        {
+            return JsonSerializer.Deserialize<List<string>>(task.EvidencePhotos) ?? [];
+        }
+        catch
+        {
+            return [];
+        }
+    }
+
+    public async Task<IReadOnlyList<GeminiInlineMedia>> ResolveEvidenceImagesAsync(
+        string projectId,
+        IReadOnlyList<string> photoRefs,
+        CancellationToken cancellationToken)
+    {
+        if (photoRefs is null || photoRefs.Count == 0)
+        {
+            return [];
+        }
+
+        var resolvedProject = await FindDatabaseProjectAsync(projectId, cancellationToken);
+        var targetProjectId = resolvedProject?.Id ?? projectId;
+
+        var result = new List<GeminiInlineMedia>(MaxVisionImages);
+        foreach (var raw in photoRefs)
+        {
+            if (result.Count >= MaxVisionImages) break;
+            var trimmed = raw?.Trim();
+            if (string.IsNullOrWhiteSpace(trimmed)) continue;
+
+            if (trimmed.StartsWith("data:image/", StringComparison.OrdinalIgnoreCase))
+            {
+                var semiIdx = trimmed.IndexOf(";base64,", StringComparison.OrdinalIgnoreCase);
+                if (semiIdx > 5)
+                {
+                    var mime = trimmed[5..semiIdx].ToLowerInvariant();
+                    var b64 = trimmed[(semiIdx + ";base64,".Length)..].Trim();
+                    if ((mime is "image/jpeg" or "image/jpg" or "image/png" or "image/webp") && b64.Length > 16)
+                    {
+                        try
+                        {
+                            var rawBytes = Convert.FromBase64String(b64);
+                            if (rawBytes.Length > 0 && rawBytes.Length <= MaxImageBytes)
+                            {
+                                result.Add(new GeminiInlineMedia(mime == "image/jpg" ? "image/jpeg" : mime, b64));
+                                continue;
+                            }
+                        }
+                        catch (FormatException)
+                        {
+                            // Ignore malformed base64 URI
+                        }
+                    }
+                }
+            }
+
+            if (_objectStorage is not null)
+            {
+                string? candidateAssetId = null;
+                if (trimmed.StartsWith("fil_", StringComparison.OrdinalIgnoreCase)
+                    || trimmed.StartsWith("fa_", StringComparison.OrdinalIgnoreCase)
+                    || Guid.TryParse(trimmed, out _))
+                {
+                    candidateAssetId = trimmed;
+                }
+                else
+                {
+                    var match = FileDownloadAssetRegex.Match(trimmed);
+                    if (match.Success)
+                    {
+                        candidateAssetId = Uri.UnescapeDataString(match.Groups[1].Value);
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(candidateAssetId))
+                {
+                    var asset = await _db.Set<FileAsset>().AsNoTracking()
+                        .FirstOrDefaultAsync(
+                            a => a.Id == candidateAssetId && (a.ProjectId == targetProjectId || a.ProjectId == null),
+                            cancellationToken);
+                    if (asset is not null
+                        && !string.IsNullOrWhiteSpace(asset.ObjectKey)
+                        && asset.MimeType.StartsWith("image/", StringComparison.OrdinalIgnoreCase))
+                    {
+                        var bytes = await _objectStorage.TryReadBytesAsync(asset.ObjectKey, cancellationToken);
+                        if (bytes is { Length: > 0 and <= MaxImageBytes })
+                        {
+                            result.Add(new GeminiInlineMedia(asset.MimeType.ToLowerInvariant(), Convert.ToBase64String(bytes)));
+                        }
+                    }
+                }
+            }
+        }
+
+        return result;
+    }
+
     public async Task<VisualMilestonePrecheckResponse?> FindSavedTaskVisualPrecheckAsync(
         string projectId,
         string taskId,
@@ -319,8 +454,9 @@ public class EfTrilingualAiStore : ITrilingualAiStore
         var existing = await _db.Set<AiGeneratedOutput>().AsNoTracking()
             .Where(o => o.ProjectId == targetProjectId
                 && o.OutputKind == "TaskVisualPrecheck"
+                && o.PromptVersion == "v2.0-gemini-vision-visual-precheck"
                 && o.SourceEntityId == taskId)
-            .OrderBy(o => o.CreatedAt)
+            .OrderByDescending(o => o.CreatedAt)
             .FirstOrDefaultAsync(cancellationToken);
 
         if (existing is null || string.IsNullOrWhiteSpace(existing.OutputJson))

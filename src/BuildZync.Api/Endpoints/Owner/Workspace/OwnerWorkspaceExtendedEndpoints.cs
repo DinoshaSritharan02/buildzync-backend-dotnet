@@ -37,7 +37,11 @@ public sealed record OwnerStandardMaterialDecisionInput(
 public sealed record OwnerMaterialAdvanceRemittanceInput(
     string ReferenceNumber,
     string? ReceiptName = null,
-    long? AmountMinorUnits = null);
+    long? AmountMinorUnits = null,
+    string? SlipFileAssetId = null,
+    string? SlipImageUrl = null,
+    string? PaymentMethod = null,
+    string? BankName = null);
 
 public sealed record OwnerDocumentCommentInput(
     string? Comment = null,
@@ -834,6 +838,23 @@ public static class OwnerWorkspaceExtendedEndpoints
             });
         }
 
+        if (asset is not null && !string.IsNullOrWhiteSpace(presignedDownloadUrl))
+        {
+            var realFileName = asset.ObjectKey.Split('/').LastOrDefault() ?? $"{doc.DocCode}_{rev.RevisionCode}.pdf";
+            return Results.Ok(new
+            {
+                revisionId = rev.Id,
+                documentId = doc.Id,
+                fileAssetId = asset.Id,
+                fileName = realFileName,
+                mimeType = asset.MimeType,
+                sizeBytes = asset.SizeBytes,
+                downloadUrl = presignedDownloadUrl,
+                storageProvider = storage.ProviderName,
+                contentBase64 = (string?)null
+            });
+        }
+
         var fileName = $"{doc.DocCode}_{rev.RevisionCode}.txt";
         var summaryContent = $"BuildZync Controlled Document\nCode: {doc.DocCode}\nTitle: {doc.Title}\nRevision: {rev.RevisionCode}\nPublishedAt: {rev.PublishedAt ?? rev.CreatedAt:O}\n";
         var bytes = Encoding.UTF8.GetBytes(summaryContent);
@@ -881,6 +902,7 @@ public static class OwnerWorkspaceExtendedEndpoints
         claim.Status = "Rejected";
         claim.RejectionReason = reason;
         claim.RowVersion += 1;
+        await MarkLinkedMaterialRequestsRejectedAsync(db, project.Id, null, claim.Id, reason, ct);
         await db.SaveChangesAsync(ct);
 
         return Results.Ok(claim);
@@ -1061,14 +1083,7 @@ public static class OwnerWorkspaceExtendedEndpoints
         decision.DecisionMadeAt = DateTimeOffset.UtcNow;
         decision.RowVersion += 1;
 
-        var linkedReqs = await db.Set<MaterialRequest>()
-            .Where(r => r.ProjectId == project.Id && r.LinkedDecisionId == decision.Id)
-            .ToListAsync(ct);
-        foreach (var mr in linkedReqs)
-        {
-            mr.SelectionStatus = "RejectedByOwner";
-            mr.PmDecisionNotes = reason;
-        }
+        await MarkLinkedMaterialRequestsRejectedAsync(db, project.Id, decision.Id, null, reason, ct);
         await db.SaveChangesAsync(ct);
 
         return Results.Ok(decision);
@@ -1101,9 +1116,46 @@ public static class OwnerWorkspaceExtendedEndpoints
         decision.OwnerChoiceNote = string.IsNullOrWhiteSpace(noteText) ? (approved ? "Approved by Owner" : null) : noteText;
         decision.DecisionMadeAt = DateTimeOffset.UtcNow;
         decision.RowVersion += 1;
+        if (!approved)
+        {
+            await MarkLinkedMaterialRequestsRejectedAsync(db, project.Id, decision.Id, null, noteText, ct);
+        }
         await db.SaveChangesAsync(ct);
 
         return Results.Ok(decision);
+    }
+
+    private static async Task MarkLinkedMaterialRequestsRejectedAsync(
+        BuildZyncDbContext db,
+        string projectId,
+        string? decisionId,
+        string? claimId,
+        string reason,
+        CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(decisionId) && string.IsNullOrWhiteSpace(claimId))
+            return;
+
+        var linkedReqs = await db.Set<MaterialRequest>()
+            .Where(r => r.ProjectId == projectId &&
+                        ((!string.IsNullOrWhiteSpace(decisionId) && r.LinkedDecisionId == decisionId) ||
+                         (!string.IsNullOrWhiteSpace(claimId) && r.LinkedClaimId == claimId)))
+            .ToListAsync(ct);
+
+        var formattedNote = reason.StartsWith("Rejected by Owner:", StringComparison.OrdinalIgnoreCase)
+            ? reason
+            : $"Rejected by Owner: {reason}";
+
+        foreach (var mr in linkedReqs)
+        {
+            if (mr.Status is "Ordered" or "Fulfilled")
+                continue;
+
+            mr.Status = "Rejected";
+            if (!string.IsNullOrWhiteSpace(decisionId) || mr.RequiresOwnerSelection)
+                mr.SelectionStatus = "RejectedByOwner";
+            mr.PmDecisionNotes = formattedNote;
+        }
     }
 
     private static async Task<IResult> RecordMaterialAdvanceRemittance(
@@ -1203,13 +1255,18 @@ public static class OwnerWorkspaceExtendedEndpoints
                     ClaimId = claim.Id,
                     ProjectId = project.Id,
                     PaymentRef = trimmedRef,
-                    PaymentMethod = "BankTransfer",
-                    BankName = "Owner External Bank",
+                    PaymentMethod = string.IsNullOrWhiteSpace(input.PaymentMethod) ? "BankTransfer" : input.PaymentMethod.Trim(),
+                    BankName = string.IsNullOrWhiteSpace(input.BankName) ? "Bank Transfer" : input.BankName.Trim(),
                     AmountPaidMinorUnits = input.AmountMinorUnits.Value,
                     PaymentDate = DateOnly.FromDateTime(DateTime.UtcNow),
-                    SlipImageUrl = input.ReceiptName?.Trim(),
-                    PmVerificationStatus = "PendingPM",
-                    Notes = "Material Advance Remittance",
+                    SlipFileAssetId = string.IsNullOrWhiteSpace(input.SlipFileAssetId) ? null : input.SlipFileAssetId.Trim(),
+                    SlipImageUrl = !string.IsNullOrWhiteSpace(input.SlipImageUrl)
+                        ? input.SlipImageUrl.Trim()
+                        : (!string.IsNullOrWhiteSpace(input.SlipFileAssetId)
+                            ? $"/v1/files/{Uri.EscapeDataString(input.SlipFileAssetId.Trim())}/download-url"
+                            : input.ReceiptName?.Trim()),
+                    PmVerificationStatus = "Pending",
+                    Notes = string.IsNullOrWhiteSpace(input.ReceiptName) ? "Material Full Payment Remittance" : input.ReceiptName.Trim(),
                     CreatedAt = DateTimeOffset.UtcNow
                 });
                 claim.Status = "PaidSent";

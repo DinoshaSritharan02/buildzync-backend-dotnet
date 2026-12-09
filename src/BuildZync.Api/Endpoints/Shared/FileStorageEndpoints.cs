@@ -30,6 +30,8 @@ public static partial class FileStorageEndpoints
     private static readonly Dictionary<string, string[]> AllowedMimeExtensions = new(StringComparer.OrdinalIgnoreCase)
     {
         ["application/pdf"] = [".pdf"],
+        ["application/msword"] = [".doc"],
+        ["application/vnd.openxmlformats-officedocument.wordprocessingml.document"] = [".docx"],
         ["application/acad"] = [".dwg"],
         ["application/dxf"] = [".dxf"],
         ["application/vnd.ms-excel"] = [".xls", ".csv"],
@@ -39,7 +41,7 @@ public static partial class FileStorageEndpoints
         ["image/png"] = [".png"],
         ["image/jpeg"] = [".jpg", ".jpeg"],
         ["image/webp"] = [".webp"],
-        ["application/octet-stream"] = [".pdf", ".dwg", ".dxf"]
+        ["application/octet-stream"] = [".pdf", ".doc", ".docx", ".xls", ".xlsx", ".csv", ".txt", ".dwg", ".dxf"]
     };
 
     private static readonly HashSet<string> AllowedAccessClasses = new(StringComparer.Ordinal)
@@ -517,10 +519,15 @@ public static partial class FileStorageEndpoints
                 }
 
                 // For awarded projects, prevent reading unshared owner-private files (Workflow T06 §9)
+                // Allow DocumentRevision assets and Owner payment receipt slips attached to project claims.
                 if (string.Equals(asset.AccessClass, "ProjectPrivate", StringComparison.Ordinal))
                 {
-                    return await db.Set<DocumentRevision>().AsNoTracking()
+                    var inDocRev = await db.Set<DocumentRevision>().AsNoTracking()
                         .AnyAsync(r => r.FileAssetId == asset.Id && r.ProjectId == asset.ProjectId, ct);
+                    if (inDocRev) return true;
+
+                    return await db.Set<ExternalPaymentRecord>().AsNoTracking()
+                        .AnyAsync(p => p.SlipFileAssetId == asset.Id && p.ProjectId == asset.ProjectId, ct);
                 }
 
                 return true;
