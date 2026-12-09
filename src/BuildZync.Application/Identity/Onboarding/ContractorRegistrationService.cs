@@ -840,7 +840,12 @@ public sealed class ContractorRegistrationService(
         var existingUser = await workspace.FindUserByEmailAsync(normalizedEmail, cancellationToken);
         if (existingUser is not null && existingUser.AccountState == AccountStates.Active)
         {
-            return Reject(ContractorRegistrationRejection.DuplicateEmail, "An active account with this email already exists.");
+            var msg = string.Equals(existingUser.AccountCategory, AccountCategories.SiteSupervisor, StringComparison.Ordinal)
+                ? string.Equals(existingUser.OrganisationId, invitation.OrgId, StringComparison.Ordinal)
+                    ? "This supervisor is already active in your organisation. Assign them directly to the project."
+                    : "This supervisor is currently active with another contracting firm. They can accept a new firm invite once released."
+                : "An active account with this email already exists.";
+            return Reject(ContractorRegistrationRejection.DuplicateEmail, msg);
         }
 
         var fullName = string.IsNullOrWhiteSpace(rawFullName) ? invitation.FullName : rawFullName.Trim();
@@ -880,18 +885,16 @@ public sealed class ContractorRegistrationService(
         }
         user.LastLoginAt = now;
 
-        var membership = isNewUser
-            ? new OrganisationMembership
-            {
-                Id = "mem_" + Guid.NewGuid().ToString("N"),
-                OrgId = invitation.OrgId,
-                UserId = user.Id,
-                MembershipRole = category,
-                Status = "Active",
-                JoinedAt = now,
-                CreatedAt = now
-            }
-            : null;
+        var membership = new OrganisationMembership
+        {
+            Id = "mem_" + Guid.NewGuid().ToString("N"),
+            OrgId = invitation.OrgId,
+            UserId = user.Id,
+            MembershipRole = category,
+            Status = "Active",
+            JoinedAt = now,
+            CreatedAt = now
+        };
 
         invitation.Status = "Accepted";
         invitation.AcceptedAt = now;
@@ -1409,20 +1412,31 @@ public sealed class ContractorRegistrationService(
             ? "SiteEngineer"
             : AccountCategories.SiteSupervisor;
 
+        var org = pmGate.Organisation!;
         var existingUser = await workspace.FindUserByEmailAsync(normalizedEmail, cancellationToken);
         if (existingUser is not null)
         {
-            return (
-                false,
-                ContractorRegistrationRejection.DuplicateEmail,
-                null,
-                null,
-                Array.Empty<BuildZync.Domain.Modules.Projects.Project>(),
-                "An account with this work email already exists in BuildZync.",
-                null);
+            var isRevokedSupervisor =
+                string.Equals(existingUser.AccountCategory, AccountCategories.SiteSupervisor, StringComparison.Ordinal)
+                && !string.Equals(existingUser.AccountState, AccountStates.Active, StringComparison.Ordinal);
+            if (!isRevokedSupervisor)
+            {
+                var msg = string.Equals(existingUser.AccountCategory, AccountCategories.SiteSupervisor, StringComparison.Ordinal)
+                    ? string.Equals(existingUser.OrganisationId, org.Id, StringComparison.Ordinal)
+                        ? "This supervisor is already active in your organisation. Assign them directly to the project."
+                        : "This supervisor is currently active with another contracting firm. They can accept a new firm invite once released."
+                    : "An active account with this email already exists in BuildZync.";
+                return (
+                    false,
+                    ContractorRegistrationRejection.DuplicateEmail,
+                    null,
+                    null,
+                    Array.Empty<BuildZync.Domain.Modules.Projects.Project>(),
+                    msg,
+                    null);
+            }
         }
 
-        var org = pmGate.Organisation!;
         var orgInvitations = await workspace.ListStaffInvitationsByOrgAsync(org.Id, cancellationToken);
         var matchingPendingInvitations = orgInvitations
             .Where(i => string.Equals(i.Email.Trim(), normalizedEmail, StringComparison.OrdinalIgnoreCase)
