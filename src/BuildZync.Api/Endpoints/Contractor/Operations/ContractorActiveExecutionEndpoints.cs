@@ -227,13 +227,9 @@ public static class ContractorActiveExecutionEndpoints
         }
         await db.SaveChangesAsync(ct);
 
-        var users = new Dictionary<string, string>();
-        if (assigneeId is not null)
-        {
-            var nm = await db.Users.Where(u => u.Id == assigneeId).Select(u => u.FullName).FirstOrDefaultAsync(ct);
-            if (nm is not null) users[assigneeId] = nm;
-        }
-        return Results.Created($"/v1/contractor/projects/{projectId}/tasks/{task.Id}", ContractorOperationsEndpoints.MapProjectTaskPublic(task, users, directivesByTaskId));
+        var (users, profiles, fallbackProfile) = await ContractorOperationsEndpoints.LoadTaskAssigneeProfilesAsync(
+            db, http, projectId, [assigneeId], ct);
+        return Results.Created($"/v1/contractor/projects/{projectId}/tasks/{task.Id}", ContractorOperationsEndpoints.MapProjectTaskPublic(task, users, directivesByTaskId, profiles, fallbackProfile));
     }
 
     private static bool IsMilestonePendingForEdit(Milestone ms) =>
@@ -502,14 +498,10 @@ public static class ContractorActiveExecutionEndpoints
         }
         await db.SaveChangesAsync(ct);
 
-        var users = new Dictionary<string, string>();
-        if (task.AssignedToUserId is not null)
-        {
-            var nm = await db.Users.Where(u => u.Id == task.AssignedToUserId).Select(u => u.FullName).FirstOrDefaultAsync(ct);
-            if (nm is not null) users[task.AssignedToUserId] = nm;
-        }
+        var (users, profiles, fallbackProfile) = await ContractorOperationsEndpoints.LoadTaskAssigneeProfilesAsync(
+            db, http, projectId, [task.AssignedToUserId], ct);
         var directivesByTaskId = await ContractorOperationsEndpoints.LoadTaskDirectivesAsync(db, projectId, ct);
-        return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(task, users, directivesByTaskId));
+        return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(task, users, directivesByTaskId, profiles, fallbackProfile));
     }
 
     private static async Task<IResult> PublishTaskToOwner(string projectId, string taskId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
@@ -622,7 +614,9 @@ public static class ContractorActiveExecutionEndpoints
             OccurredAt = now
         });
         await db.SaveChangesAsync(ct);
-        return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(task, new Dictionary<string, string>()));
+        var (users, profiles, fallbackProfile) = await ContractorOperationsEndpoints.LoadTaskAssigneeProfilesAsync(
+            db, http, projectId, [task.AssignedToUserId], ct);
+        return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(task, users, null, profiles, fallbackProfile));
     }
 
     private static async Task<IResult> ReturnTaskForCorrection(string projectId, string taskId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
@@ -673,7 +667,9 @@ public static class ContractorActiveExecutionEndpoints
             });
         }
         await db.SaveChangesAsync(ct);
-        return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(task, new Dictionary<string, string>()));
+        var (users, profiles, fallbackProfile) = await ContractorOperationsEndpoints.LoadTaskAssigneeProfilesAsync(
+            db, http, projectId, [task.AssignedToUserId], ct);
+        return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(task, users, null, profiles, fallbackProfile));
     }
 
     private static async Task<IResult> DispatchRectificationTask(string projectId, string taskId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
