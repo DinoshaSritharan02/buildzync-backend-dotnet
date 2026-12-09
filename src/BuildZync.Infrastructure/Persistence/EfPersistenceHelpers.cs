@@ -200,6 +200,16 @@ public static class DbIdCodec
                 projectIds.Add(id);
             }
 
+            var taskProjects = await db.Set<BuildZync.Domain.Modules.Execution.ProjectTask>()
+                .AsNoTracking()
+                .Where(t => t.AssignedToUserId == userId)
+                .Select(t => t.ProjectId)
+                .ToListAsync(cancellationToken);
+            foreach (var id in taskProjects)
+            {
+                projectIds.Add(id);
+            }
+
             return projectIds.Select(ToGuid).Distinct().ToList();
         }
 

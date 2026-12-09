@@ -34,9 +34,21 @@ public sealed class EfContractorRegistrationWorkspace(BuildZyncDbContext dbConte
             .Select(a => a.ProjectId)
             .ToListAsync(cancellationToken);
 
-        if (staffProjectIds.Count > 0 || string.IsNullOrWhiteSpace(organisationId))
+        var taskProjectIds = await dbContext.Set<BuildZync.Domain.Modules.Execution.ProjectTask>()
+            .AsNoTracking()
+            .Where(t => t.AssignedToUserId == userId)
+            .Select(t => t.ProjectId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+
+        var combinedIds = staffProjectIds
+            .Concat(taskProjectIds)
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+
+        if (combinedIds.Length > 0 || string.IsNullOrWhiteSpace(organisationId))
         {
-            return staffProjectIds.Distinct(StringComparer.Ordinal).ToArray();
+            return combinedIds;
         }
 
         return await dbContext.Projects

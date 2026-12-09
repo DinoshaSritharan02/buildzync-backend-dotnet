@@ -293,11 +293,18 @@ public static class OwnerWorkspaceEndpoints
             claims = claims.Select(c =>
             {
                 var brk = RetentionPolicyCalculator.ComputeClaimBreakdown(c.ClaimType, c.TotalClaimedMinorUnits, retentionPct);
+                var milestoneTitle = c.MilestoneId is not null
+                    ? milestones.FirstOrDefault(m => m.Id == c.MilestoneId)?.Title
+                    : null;
+                milestoneTitle ??= string.Equals(c.ClaimType, "MaterialAdvance", StringComparison.OrdinalIgnoreCase)
+                    ? "Material Advance"
+                    : "Project Work Stage";
                 return new
                 {
                     id = c.Id,
                     projectId = c.ProjectId,
                     milestoneId = c.MilestoneId,
+                    milestoneTitle,
                     claimNumber = c.ClaimNumber,
                     claimType = c.ClaimType,
                     baseAmountMinorUnits = c.BaseAmountMinorUnits,
@@ -319,7 +326,32 @@ public static class OwnerWorkspaceEndpoints
                 };
             }).ToArray(),
             payments,
-            variations,
+            variations = variations.Select(v => new
+            {
+                id = v.Id,
+                projectId = v.ProjectId,
+                relatedMilestoneId = v.RelatedMilestoneId,
+                relatedMilestoneTitle = v.RelatedMilestoneId is not null
+                    ? milestones.FirstOrDefault(m => m.Id == v.RelatedMilestoneId)?.Title
+                    : null,
+                requestCode = v.RequestCode,
+                title = v.Title,
+                description = v.Description,
+                costImpactMinorUnits = v.CostImpactMinorUnits,
+                timeImpactDays = v.TimeImpactDays,
+                initiatorRole = v.InitiatorRole,
+                initiatorUserId = v.InitiatorUserId,
+                status = v.Status,
+                ownerApprovalStatus = v.OwnerApprovalStatus,
+                contractorApprovalStatus = v.ContractorApprovalStatus,
+                appliedToContract = v.AppliedToContract,
+                approvedAt = v.ApprovedAt,
+                decidedByOwnerUserId = v.DecidedByOwnerUserId,
+                rejectionReason = v.RejectionReason,
+                proposalVersion = v.ProposalVersion,
+                createdAt = v.CreatedAt,
+                rowVersion = v.RowVersion
+            }).ToArray(),
             documents,
             decisions = decisions.Select(d => new { decision = d, options = options.Where(o => o.DecisionItemId == d.Id).ToArray() }).ToArray(),
             chatThreads = threads,
@@ -703,9 +735,20 @@ public static class OwnerWorkspaceEndpoints
         var now = DateTimeOffset.UtcNow;
         decision.SelectedOptionId = option.Id;
         decision.OwnerChoiceNote = input.ChoiceNote?.Trim();
+        decision.CostImpactMinorUnits = option.UnitCostImpactMinorUnits;
         decision.Status = "Selected";
         decision.DecisionMadeAt = now;
 
+        var linkedReqs = await db.Set<MaterialRequest>()
+            .Where(r => r.ProjectId == projectId && r.LinkedDecisionId == decision.Id)
+            .ToListAsync(ct);
+        foreach (var mr in linkedReqs)
+        {
+            mr.SelectionStatus = "OwnerConfirmed";
+            mr.SelectedOptionName = string.IsNullOrWhiteSpace(option.Brand)
+                ? option.OptionName
+                : $"{option.Brand} · {option.OptionName}";
+        }
         VariationRequest? linkedVariation = null;
         if (option.UnitCostImpactMinorUnits != 0L)
         {
@@ -744,6 +787,7 @@ public static class OwnerWorkspaceEndpoints
                 {
                     Id = "var_" + Guid.NewGuid().ToString("N")[..14],
                     ProjectId = projectId,
+                    RelatedMilestoneId = decision.MilestoneId,
                     RequestCode = reqCode,
                     Title = $"Finish Upgrade: {decision.Title} ({option.OptionName})",
                     Description = $"{marker} Owner selected {option.OptionName} ({option.Brand}) with cost delta LKR {option.UnitCostImpactMinorUnits / 100m:N2}.",

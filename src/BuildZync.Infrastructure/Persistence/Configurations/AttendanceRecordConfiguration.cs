@@ -31,6 +31,13 @@ public class AttendanceRecordConfiguration : IEntityTypeConfiguration<Attendance
         builder.Property(row => row.CreatedAt).HasColumnName("created_at").HasColumnType("timestamptz");
         builder.Property(row => row.UpdatedAt).HasColumnName("updated_at").HasColumnType("timestamptz");
         builder.Property(row => row.CorrectionReason).HasColumnName("correction_reason").HasColumnType("text");
+        builder.Property(row => row.MilestoneId).HasColumnName("milestone_id").HasMaxLength(64);
+        builder.Property(row => row.TaskId).HasColumnName("task_id").HasMaxLength(64);
+        builder.Property(row => row.OvertimeHours).HasColumnName("overtime_hours").HasColumnType("numeric(4,2)").HasPrecision(4, 2).HasDefaultValue(0.00m);
+        builder.Property(row => row.PayrollExpenseId).HasColumnName("payroll_expense_id").HasMaxLength(64);
+        builder.Property(row => row.SettledByUserId).HasColumnName("settled_by_user_id").HasMaxLength(64);
+        builder.Property(row => row.PayrollSettledAt).HasColumnName("payroll_settled_at").HasColumnType("timestamptz");
         builder.HasIndex(row => new { row.ProjectId, row.WorkforceMemberId, row.Date, row.ShiftType }).IsUnique();
+        builder.HasIndex(row => new { row.ProjectId, row.PayrollSettledAt });
     }
 }

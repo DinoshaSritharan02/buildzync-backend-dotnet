@@ -190,6 +190,126 @@ public sealed class AccountLifecycleTests
     }
 
     [Fact]
+    public async Task DeactivateAccount_BlocksWithActiveProject_AndRevokesSessionsWhenSafe()
+    {
+        var (db, service, hasher) = CreateHarness();
+        await using var _ = db;
+        var now = DateTimeOffset.UtcNow;
+
+        var ownerWithActive = new User
+        {
+            Id = "usr_deact_active",
+            FullName = "Owner Busy",
+            Email = "owner.busy@gmail.com",
+            Phone = "+94771112233",
+            PasswordHash = hasher.HashPassword("Pass@1234"),
+            AccountCategory = AccountCategories.ProjectOwner,
+            AccountState = AccountStates.Active,
+            RegisteredAt = now.AddDays(-30)
+        };
+        var ownerCompletedOnly = new User
+        {
+            Id = "usr_deact_safe",
+            FullName = "Owner Free",
+            Email = "owner.free@gmail.com",
+            Phone = "+94774445566",
+            Address = "Colombo",
+            PasswordHash = hasher.HashPassword("Pass@1234"),
+            AccountCategory = AccountCategories.ProjectOwner,
+            AccountState = AccountStates.Active,
+            RegisteredAt = now.AddDays(-30)
+        };
+        var googleOnlyOwner = new User
+        {
+            Id = "usr_deact_google",
+            FullName = "Google Owner",
+            Email = "owner.google@gmail.com",
+            Phone = "+94775556677",
+            PasswordHash = null,
+            AccountCategory = AccountCategories.ProjectOwner,
+            AccountState = AccountStates.Active,
+            RegisteredAt = now.AddDays(-10)
+        };
+        var admin = new User
+        {
+            Id = "usr_admin_deact",
+            FullName = "Admin User",
+            Email = "admin@buildzync.lk",
+            Phone = "+94770000001",
+            PasswordHash = hasher.HashPassword("Pass@1234"),
+            AccountCategory = AccountCategories.PlatformAdmin,
+            AccountState = AccountStates.Active,
+            RegisteredAt = now.AddDays(-90)
+        };
+        db.Users.AddRange(ownerWithActive, ownerCompletedOnly, googleOnlyOwner, admin);
+        db.Projects.AddRange(
+            new Project
+            {
+                Id = "proj_active_deact_1",
+                OwnerUserId = ownerWithActive.Id,
+                Title = "Villa Build",
+                ProjectCode = "PRJ-001",
+                ProjectType = "Residential",
+                Location = "Kandy",
+                District = "Kandy",
+                Status = "InProgress",
+                CreatedAt = now.AddDays(-20),
+                UpdatedAt = now
+            },
+            new Project
+            {
+                Id = "proj_done_deact_1",
+                OwnerUserId = ownerCompletedOnly.Id,
+                Title = "Old Build",
+                ProjectCode = "PRJ-002",
+                ProjectType = "Residential",
+                Location = "Galle",
+                District = "Galle",
+                Status = "COMPLETED",
+                CreatedAt = now.AddDays(-200),
+                UpdatedAt = now.AddDays(-10)
+            });
+        db.Set<AuthSession>().Add(new AuthSession
+        {
+            Id = "sess_deact_safe",
+            UserId = ownerCompletedOnly.Id,
+            RefreshTokenHash = "h_deact",
+            FamilyId = "fam_deact",
+            CreatedAt = now.AddDays(-1),
+            ExpiresAt = now.AddDays(7),
+            FamilyExpiresAt = now.AddDays(30)
+        });
+        await db.SaveChangesAsync();
+
+        var blocked = await service.DeactivateAccountAsync(ownerWithActive.Id, "Pass@1234", null, now);
+        Assert.False(blocked.Success);
+        Assert.Equal(AccountLifecycleFailure.Conflict, blocked.Failure);
+
+        var adminBlocked = await service.DeactivateAccountAsync(admin.Id, "Pass@1234", null, now);
+        Assert.False(adminBlocked.Success);
+        Assert.Equal(AccountLifecycleFailure.Forbidden, adminBlocked.Failure);
+
+        var wrongPw = await service.DeactivateAccountAsync(ownerCompletedOnly.Id, "WrongPass", null, now);
+        Assert.False(wrongPw.Success);
+
+        var deactivatedOk = await service.DeactivateAccountAsync(ownerCompletedOnly.Id, "Pass@1234", null, now);
+        Assert.True(deactivatedOk.Success);
+
+        var deactivatedUser = await db.Users.SingleAsync(u => u.Id == ownerCompletedOnly.Id);
+        Assert.Equal(AccountStates.Deactivated, deactivatedUser.AccountState);
+        Assert.Equal("Owner Free", deactivatedUser.FullName);
+        Assert.Equal("owner.free@gmail.com", deactivatedUser.Email);
+        Assert.NotNull((await db.Set<AuthSession>().SingleAsync(s => s.Id == "sess_deact_safe")).RevokedAt);
+
+        var wrongConfirm = await service.DeactivateAccountAsync(googleOnlyOwner.Id, null, "DELETE", now);
+        Assert.False(wrongConfirm.Success);
+
+        var googleDeactivatedOk = await service.DeactivateAccountAsync(googleOnlyOwner.Id, null, "DEACTIVATE", now);
+        Assert.True(googleDeactivatedOk.Success);
+        Assert.Equal(AccountStates.Deactivated, (await db.Users.SingleAsync(u => u.Id == googleOnlyOwner.Id)).AccountState);
+    }
+
+    [Fact]
     public async Task PurgeInactiveAccounts_DeletesOnly180DayInactiveNonAdminWithoutActiveProjects()
     {
         var (db, service, hasher) = CreateHarness();

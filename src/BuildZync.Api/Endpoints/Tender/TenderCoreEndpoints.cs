@@ -25,6 +25,7 @@ using BuildZync.Domain.Modules.Tender;
 using BuildZync.Domain.Modules.Tender.PrivateInvitation;
 using BuildZync.Domain.Modules.Tender.Quotations;
 using BuildZync.Infrastructure.Persistence;
+using BuildZync.Infrastructure.Workers;
 using Microsoft.EntityFrameworkCore;
 
 namespace BuildZync.Api.Endpoints.Tender;
@@ -177,6 +178,15 @@ public static class TenderCoreEndpoints
         return endpoints;
     }
 
+    private static async Task PurgeExpiredTendersIfAvailableAsync(HttpContext http, CancellationToken cancellationToken)
+    {
+        var cleanup = http.RequestServices.GetService<ExpiredTenderCleanupService>();
+        if (cleanup is not null)
+        {
+            await cleanup.PurgeExpiredTendersAsync(cancellationToken: cancellationToken);
+        }
+    }
+
     private static async Task<IResult> ListOwnerProjects(
         HttpContext http,
         OwnerDraftApplicationService drafts,
@@ -185,6 +195,10 @@ public static class TenderCoreEndpoints
         CancellationToken cancellationToken)
     {
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
+        if (resolved.Actor is not null)
+        {
+            await PurgeExpiredTendersIfAvailableAsync(http, cancellationToken);
+        }
         var (gate, projects) = await drafts.ListForOwnerAsync(resolved.Actor, cancellationToken);
         if (!gate.Succeeded)
         {
@@ -842,6 +856,10 @@ public static class TenderCoreEndpoints
         CancellationToken cancellationToken)
     {
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
+        if (resolved.Actor is not null)
+        {
+            await PurgeExpiredTendersIfAvailableAsync(http, cancellationToken);
+        }
         var outcome = await service.ReadForOwnerAsync(resolved.Actor, projectId, cancellationToken);
         if (!outcome.Succeeded || outcome.Invitations is null)
         {
@@ -913,7 +931,7 @@ public static class TenderCoreEndpoints
             {
                 InvitationStatuses.Awarded or InvitationStatuses.NotSelected or "Cancelled" or "Declined" or "Expired" => inv.Status,
                 _ when quote is not null => "QuoteSubmitted",
-                InvitationStatuses.Invited when nowUtc > timing.ExpiresAt => "Expired",
+                InvitationStatuses.Invited or "Accepted" when nowUtc > timing.ExpiresAt || inv.SubmissionDeadline < DateOnly.FromDateTime(nowUtc.UtcDateTime) => "Expired",
                 InvitationStatuses.Invited => "PendingResponse",
                 _ => inv.Status
             };
@@ -1114,6 +1132,10 @@ public static class TenderCoreEndpoints
         CancellationToken cancellationToken)
     {
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
+        if (resolved.Actor is not null)
+        {
+            await PurgeExpiredTendersIfAvailableAsync(http, cancellationToken);
+        }
         var outcome = await service.ListOwnAsync(resolved.Actor, cancellationToken);
         if (!outcome.Succeeded || outcome.Invitations is null)
         {
@@ -1183,6 +1205,10 @@ public static class TenderCoreEndpoints
         CancellationToken cancellationToken)
     {
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
+        if (resolved.Actor is not null)
+        {
+            await PurgeExpiredTendersIfAvailableAsync(http, cancellationToken);
+        }
         var outcome = await service.ListOwnAsync(resolved.Actor, cancellationToken);
         if (!outcome.Succeeded || outcome.Invitations is null)
         {
@@ -1237,15 +1263,32 @@ public static class TenderCoreEndpoints
             .ToListAsync(cancellationToken);
 
         var nowUtc = DateTimeOffset.UtcNow;
+        var todayUtc = DateOnly.FromDateTime(nowUtc.UtcDateTime);
+        var submittedInvIds = (await db.Set<Quotation>().AsNoTracking()
+            .Where(q => invIds.Contains(q.TenderInvitationId) && q.Status == QuotationStatuses.Submitted)
+            .Select(q => q.TenderInvitationId)
+            .Distinct()
+            .ToListAsync(cancellationToken))
+            .ToHashSet(StringComparer.Ordinal);
+
         var enriched = invitations.Select(inv =>
         {
             projects.TryGetValue(inv.ProjectId, out var proj);
             rounds.TryGetValue(inv.TenderRoundId, out var rnd);
             orgs.TryGetValue(inv.OrgId, out var org);
             var timing = TenderResponseMaps.ResolveTimingWindows(inv, rnd);
-            var effectiveInboxStatus = inv.Status == "Invited"
-                ? (nowUtc > timing.ExpiresAt ? "Expired" : "PendingResponse")
-                : inv.Status;
+            var hasSubmittedQuote = submittedInvIds.Contains(inv.Id)
+                || string.Equals(inv.Status, "Submitted", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(inv.Status, "QuoteSubmitted", StringComparison.OrdinalIgnoreCase);
+            var isSubmissionClosed = inv.SubmissionDeadline < todayUtc || nowUtc > timing.ExpiresAt;
+            var effectiveInboxStatus = inv.Status switch
+            {
+                "Awarded" or "NotSelected" or "Cancelled" or "Declined" or "Expired" => inv.Status,
+                _ when hasSubmittedQuote => "QuoteSubmitted",
+                "Invited" => isSubmissionClosed ? "Expired" : "PendingResponse",
+                "Accepted" when isSubmissionClosed => "Expired",
+                _ => inv.Status
+            };
             User? owner = proj?.OwnerUserId != null && owners.TryGetValue(proj.OwnerUserId, out var ow) ? ow : null;
             var scopeVer = rnd?.ScopeVersion ?? 1;
             var roundAddenda = addenda.Where(a => a.TenderRoundId == inv.TenderRoundId).ToList();
@@ -1340,6 +1383,10 @@ public static class TenderCoreEndpoints
         CancellationToken cancellationToken)
     {
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
+        if (resolved.Actor is not null)
+        {
+            await PurgeExpiredTendersIfAvailableAsync(http, cancellationToken);
+        }
         var outcome = await service.ReadOwnAsync(resolved.Actor, tenderId, cancellationToken);
         if (!outcome.Succeeded || outcome.Invitations is null || outcome.Invitations.Count != 1)
         {
@@ -2633,6 +2680,7 @@ public static class TenderCoreEndpoints
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.Owner) return ProblemResult("wrong-role", http.TraceIdentifier);
+        await PurgeExpiredTendersIfAvailableAsync(http, cancellationToken);
 
         var rounds = await db.Set<TenderRound>().AsNoTracking()
             .Where(r => r.OwnerUserId == resolved.Actor.UserId)
@@ -2748,6 +2796,7 @@ public static class TenderCoreEndpoints
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         if (resolved.Actor is null) return ProblemResult("unauthenticated", http.TraceIdentifier);
         if (resolved.Actor.Role != ActorRole.Owner) return ProblemResult("wrong-role", http.TraceIdentifier);
+        await PurgeExpiredTendersIfAvailableAsync(http, cancellationToken);
 
         var project = await db.Projects.AsNoTracking()
             .SingleOrDefaultAsync(p => p.Id == projectId && p.OwnerUserId == resolved.Actor.UserId, cancellationToken);

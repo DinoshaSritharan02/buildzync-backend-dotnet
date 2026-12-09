@@ -31,7 +31,8 @@ public sealed record AccountPurgeResult(int DeletedCount, int SkippedActiveProje
 
 /// <summary>
 /// Manages authenticated user self-service account security and lifecycle operations:
-/// password updates, safe account deletion (anonymize + revoke), and 180-day inactive account cleanup.
+/// password updates, safe account deactivation, safe account deletion (anonymize + revoke),
+/// and 180-day inactive account cleanup.
 /// </summary>
 public sealed class AccountLifecycleService(
     BuildZyncDbContext dbContext,
@@ -39,7 +40,6 @@ public sealed class AccountLifecycleService(
     ILogger<AccountLifecycleService> logger)
 {
     public const int DefaultInactiveDeleteDays = 180;
-
     private static readonly HashSet<string> ActiveProjectStatuses = new(StringComparer.OrdinalIgnoreCase)
     {
         "ACTIVE",
@@ -216,6 +216,86 @@ public sealed class AccountLifecycleService(
         return AccountLifecycleResult.Ok();
     }
 
+    public async Task<AccountLifecycleResult> DeactivateAccountAsync(
+        string userId,
+        string? currentPassword,
+        string? confirmationText,
+        DateTimeOffset now,
+        CancellationToken cancellationToken = default)
+    {
+        var user = await dbContext.Users
+            .SingleOrDefaultAsync(u => u.Id == userId, cancellationToken)
+            .ConfigureAwait(false);
+
+        if (user is null)
+        {
+            return AccountLifecycleResult.Fail(AccountLifecycleFailure.NotFound, "Account not found.");
+        }
+
+        if (string.Equals(user.AccountState, AccountStates.Deactivated, StringComparison.Ordinal))
+        {
+            return AccountLifecycleResult.Fail(AccountLifecycleFailure.InvalidInput, "Account is already deactivated.");
+        }
+
+        if (string.Equals(user.AccountCategory, AccountCategories.PlatformAdmin, StringComparison.Ordinal))
+        {
+            return AccountLifecycleResult.Fail(
+                AccountLifecycleFailure.Forbidden,
+                "Platform administrator accounts cannot be deactivated through self-service.");
+        }
+
+        if (!string.IsNullOrWhiteSpace(user.PasswordHash))
+        {
+            if (string.IsNullOrEmpty(currentPassword) || !passwordHasher.VerifyPassword(currentPassword, user.PasswordHash))
+            {
+                return AccountLifecycleResult.Fail(
+                    AccountLifecycleFailure.InvalidInput,
+                    "Enter your current password to confirm account deactivation.");
+            }
+        }
+        else if (!string.Equals(confirmationText?.Trim(), "DEACTIVATE", StringComparison.OrdinalIgnoreCase))
+        {
+            return AccountLifecycleResult.Fail(
+                AccountLifecycleFailure.InvalidInput,
+                "Type DEACTIVATE to confirm account deactivation.");
+        }
+
+        if (await HasBlockingActiveProjectAsync(user, cancellationToken).ConfigureAwait(false))
+        {
+            return AccountLifecycleResult.Fail(
+                AccountLifecycleFailure.Conflict,
+                "You have an active project in progress. Complete or hand over the project before deactivating your account.");
+        }
+
+        // Deactivate account: revokes all active sessions/challenges and blocks sign-in
+        // while preserving historical project, agreement, and identity records.
+        user.AccountState = AccountStates.Deactivated;
+        user.TokenVersion++;
+
+        var sessions = await dbContext.Set<AuthSession>()
+            .Where(s => s.UserId == user.Id && s.RevokedAt == null)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        foreach (var session in sessions)
+        {
+            session.RevokedAt = now;
+        }
+
+        var unconsumedChallenges = await dbContext.Set<AuthChallenge>()
+            .Where(c => c.UserId == user.Id && c.ConsumedAt == null)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        foreach (var challenge in unconsumedChallenges)
+        {
+            challenge.ConsumedAt = now;
+        }
+
+        await dbContext.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        logger.LogInformation("Deactivated account {UserId}.", user.Id);
+
+        return AccountLifecycleResult.Ok();
+    }
+
     public async Task<AccountPurgeResult> PurgeInactiveAccountsAsync(
         int inactiveDays,
         DateTimeOffset now,
@@ -284,7 +364,6 @@ public sealed class AccountLifecycleService(
 
         return new AccountPurgeResult(deleted, skippedActive, skippedAdmin);
     }
-
     private async Task<bool> HasBlockingActiveProjectAsync(User user, CancellationToken cancellationToken)
     {
         var ownedProjects = await dbContext.Projects

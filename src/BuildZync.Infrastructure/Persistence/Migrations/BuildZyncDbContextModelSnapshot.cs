@@ -2345,6 +2345,11 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasColumnType("character varying(64)")
                         .HasColumnName("logged_by_user_id");
 
+                    b.Property<string>("MilestoneId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("milestone_id");
+
                     b.Property<string>("OrgId")
                         .IsRequired()
                         .HasMaxLength(64)
@@ -3198,6 +3203,11 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasColumnType("date")
                         .HasColumnName("due_date");
 
+                    b.Property<string>("MilestoneId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("milestone_id");
+
                     b.Property<string>("OwnerChoiceNote")
                         .HasColumnType("text")
                         .HasColumnName("owner_choice_note");
@@ -3699,6 +3709,11 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                     b.Property<string>("RejectionReason")
                         .HasColumnType("text")
                         .HasColumnName("rejection_reason");
+
+                    b.Property<string>("RelatedMilestoneId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("related_milestone_id");
 
                     b.Property<string>("RequestCode")
                         .IsRequired()
@@ -5423,6 +5438,11 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasDefaultValue("[]")
                         .HasColumnName("assigned_project_ids");
 
+                    b.Property<string>("AvatarUrl")
+                        .HasMaxLength(1024)
+                        .HasColumnType("character varying(1024)")
+                        .HasColumnName("avatar_url");
+
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamptz")
                         .HasColumnName("created_at");
@@ -5588,6 +5608,11 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasColumnType("date")
                         .HasColumnName("expected_delivery_date");
 
+                    b.Property<string>("ExpenseId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("expense_id");
+
                     b.Property<DateTimeOffset>("IssuedAt")
                         .HasColumnType("timestamptz")
                         .HasColumnName("issued_at");
@@ -5603,17 +5628,39 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasColumnType("jsonb")
                         .HasColumnName("items");
 
+                    b.Property<string>("LinkedVariationId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("linked_variation_id");
+
                     b.Property<string>("MaterialRequestId")
                         .IsRequired()
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)")
                         .HasColumnName("material_request_id");
 
+                    b.Property<string>("MilestoneId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("milestone_id");
+
                     b.Property<string>("OrgId")
                         .IsRequired()
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)")
                         .HasColumnName("org_id");
+
+                    b.Property<DateTimeOffset?>("PaidAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("paid_at");
+
+                    b.Property<string>("PaymentStatus")
+                        .IsRequired()
+                        .ValueGeneratedOnAdd()
+                        .HasMaxLength(32)
+                        .HasColumnType("character varying(32)")
+                        .HasDefaultValue("PendingDisbursement")
+                        .HasColumnName("payment_status");
 
                     b.Property<string>("PoNumber")
                         .IsRequired()
@@ -5926,6 +5973,11 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasColumnType("timestamptz")
                         .HasColumnName("created_at");
 
+                    b.Property<string>("LinkedClaimId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("linked_claim_id");
+
                     b.Property<string>("LinkedDecisionId")
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)")
@@ -5940,6 +5992,10 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                     b.Property<DateOnly>("NeedByDate")
                         .HasColumnType("date")
                         .HasColumnName("need_by_date");
+
+                    b.Property<string>("PmDecisionNotes")
+                        .HasColumnType("text")
+                        .HasColumnName("pm_decision_notes");
 
                     b.Property<string>("ProjectId")
                         .IsRequired()
@@ -7718,11 +7774,37 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasDefaultValue(true)
                         .HasColumnName("is_present");
 
+                    b.Property<string>("MilestoneId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("milestone_id");
+
+                    b.Property<decimal>("OvertimeHours")
+                        .ValueGeneratedOnAdd()
+                        .HasPrecision(4, 2)
+                        .HasColumnType("numeric(4,2)")
+                        .HasDefaultValue(0.00m)
+                        .HasColumnName("overtime_hours");
+
+                    b.Property<string>("PayrollExpenseId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("payroll_expense_id");
+
+                    b.Property<DateTimeOffset?>("PayrollSettledAt")
+                        .HasColumnType("timestamptz")
+                        .HasColumnName("payroll_settled_at");
+
                     b.Property<string>("ProjectId")
                         .IsRequired()
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)")
                         .HasColumnName("project_id");
+
+                    b.Property<string>("SettledByUserId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("settled_by_user_id");
 
                     b.Property<string>("ShiftType")
                         .IsRequired()
@@ -7737,6 +7819,11 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)")
                         .HasColumnName("supervisor_user_id");
+
+                    b.Property<string>("TaskId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("task_id");
 
                     b.Property<DateTimeOffset?>("UpdatedAt")
                         .HasColumnType("timestamptz")
@@ -7761,6 +7848,8 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                     b.HasIndex("SupervisorUserId");
 
                     b.HasIndex("WorkforceMemberId");
+
+                    b.HasIndex("ProjectId", "PayrollSettledAt");
 
                     b.HasIndex("ProjectId", "WorkforceMemberId", "Date", "ShiftType")
                         .IsUnique();
@@ -8079,6 +8168,11 @@ namespace BuildZync.Infrastructure.Persistence.Migrations
                         .HasMaxLength(64)
                         .HasColumnType("character varying(64)")
                         .HasColumnName("id");
+
+                    b.Property<string>("AssignedProjectId")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("assigned_project_id");
 
                     b.Property<DateTimeOffset>("CreatedAt")
                         .HasColumnType("timestamptz")
