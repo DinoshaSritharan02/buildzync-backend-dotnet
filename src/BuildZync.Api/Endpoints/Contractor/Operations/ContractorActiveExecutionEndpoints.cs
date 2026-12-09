@@ -578,12 +578,7 @@ public static class ContractorActiveExecutionEndpoints
             });
         }
 
-        var ms = await db.Set<Milestone>().FirstOrDefaultAsync(m => m.Id == task.MilestoneId && m.ProjectId == projectId, ct);
-        if (ms is not null && (ms.Status == "Pending" || ms.Status == "CorrectionRequired" || ms.Status == "InProgress"))
-        {
-            var otherUnpublished = await db.Set<ProjectTask>().AnyAsync(t => t.ProjectId == projectId && t.MilestoneId == ms.Id && t.Id != task.Id && !t.PublishedToOwner, ct);
-            ms.Status = otherUnpublished ? "InProgress" : "Reported";
-        }
+        await OwnerWorkspaceEndpoints.SyncMilestoneStatusFromTasksAsync(db, projectId, task.MilestoneId, now, ct);
 
         if (!string.IsNullOrWhiteSpace(project.OwnerUserId))
         {
@@ -1931,6 +1926,11 @@ public static class ContractorActiveExecutionEndpoints
 
         if (string.Equals(input.Action, "publish", StringComparison.OrdinalIgnoreCase))
         {
+            var (allMilestonesAccepted, _, _) = await ContractorOperationsEndpoints.GetMilestoneCompletionGateAsync(db, projectId, ct);
+            if (!allMilestonesAccepted)
+            {
+                return Results.Conflict(new { errorCode = "HND_MILESTONES_INCOMPLETE", error = "All project milestones and tasks must reach 100% Owner acceptance before publishing Digital Handover." });
+            }
             if (await db.Set<ProjectTask>().AsNoTracking().AnyAsync(t => t.ProjectId == projectId && (t.OwnerIssueStatus == "Flagged" || t.OwnerIssueStatus == "Open"), ct))
             {
                 return Results.Conflict(new { errorCode = "HND_OPEN_ISSUES_REMAIN", error = "Cannot publish handover while Owner-flagged defects remain unresolved." });
@@ -1954,6 +1954,27 @@ public static class ContractorActiveExecutionEndpoints
             handover.Status = "Draft";
             handover.ReturnReason = null;
             handover.PackageVersion = Math.Max(1, handover.PackageVersion) + 1;
+        }
+
+        if (!string.IsNullOrWhiteSpace(input.Notes) && input.Notes.TrimStart().StartsWith("{", StringComparison.Ordinal))
+        {
+            try
+            {
+                using var snap = JsonDocument.Parse(input.Notes);
+                if (snap.RootElement.TryGetProperty("warranties", out var wArr) && wArr.ValueKind == JsonValueKind.Array && wArr.GetArrayLength() > 0)
+                {
+                    var firstWar = wArr[0];
+                    if (firstWar.TryGetProperty("documentUrl", out var wUrl) && !string.IsNullOrWhiteSpace(wUrl.GetString()))
+                        handover.WarrantyDocsPackUrl = wUrl.GetString();
+                }
+                if (snap.RootElement.TryGetProperty("documents", out var dArr) && dArr.ValueKind == JsonValueKind.Array && dArr.GetArrayLength() > 0)
+                {
+                    var firstDoc = dArr[0];
+                    if (firstDoc.TryGetProperty("documentUrl", out var dUrl) && !string.IsNullOrWhiteSpace(dUrl.GetString()))
+                        handover.CompletionCertificateUrl = dUrl.GetString();
+                }
+            }
+            catch (JsonException) { }
         }
 
         db.Set<HandoverEvent>().Add(new HandoverEvent

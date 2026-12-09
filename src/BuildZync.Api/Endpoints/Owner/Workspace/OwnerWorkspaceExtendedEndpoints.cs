@@ -1620,48 +1620,205 @@ public static class OwnerWorkspaceExtendedEndpoints
             .AsNoTracking()
             .FirstOrDefaultAsync(r => r.ProjectId == project.Id && r.OwnerUserId == ownerUserId, ct);
 
-        var checklistItems = new[]
-        {
-            new
-            {
-                id = $"chk_cert_{handover.Id}",
-                title = "Completion Certificate",
-                description = "Formal practical completion certificate from Contractor PM",
-                isCompleted = !string.IsNullOrWhiteSpace(handover.CompletionCertificateUrl) || handover.CompletionFileAssetId is not null,
-                isRequired = true,
-                documentTitle = "Practical Completion Certificate",
-                documentSubtitle = handover.Status,
-                authorOrIssuer = "Contractor PM",
-                documentType = "Certificate"
-            },
-            new
-            {
-                id = $"chk_warr_{handover.Id}",
-                title = "Warranty & Guarantees Pack",
-                description = "MEP, waterproofing, and structural warranties",
-                isCompleted = !string.IsNullOrWhiteSpace(handover.WarrantyDocsPackUrl) || handover.WarrantyFileAssetId is not null || publishedDocs.Count > 0,
-                isRequired = true,
-                documentTitle = "Warranty Dossier",
-                documentSubtitle = "Standard 12-Month Defect Liability",
-                authorOrIssuer = "Contractor PM",
-                documentType = "Warranty"
-            },
-            new
-            {
-                id = $"chk_keys_{handover.Id}",
-                title = "Keys & Physical Handover",
-                description = "Site access keys and final settlement status",
-                isCompleted = handover.KeysHandedOverDate is not null || handover.FinalPaymentCleared,
-                isRequired = false,
-                documentTitle = "Key Handover Schedule",
-                documentSubtitle = handover.KeysHandedOverDate?.ToString("yyyy-MM-dd") ?? "Pending date",
-                authorOrIssuer = "Contractor PM",
-                documentType = "Schedule"
-            }
-        };
+        var checklistItems = new List<object>();
+        var warrantyDocs = new List<object>();
+        var asBuiltDrawings = new List<object>();
+        var operationManuals = new List<object>();
 
-        var warrantyDocs = publishedDocs
-            .Select(d => new
+        var snapshotJson = events
+            .Where(e => e.EventType == "PackageMetadataSnapshot" && !string.IsNullOrWhiteSpace(e.Reason))
+            .Select(e => e.Reason!)
+            .LastOrDefault();
+
+        if (!string.IsNullOrWhiteSpace(snapshotJson))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(snapshotJson);
+                var root = doc.RootElement;
+
+                static string GetStr(JsonElement el, string prop, string fallback = "") =>
+                    el.TryGetProperty(prop, out var v) && v.ValueKind == JsonValueKind.String
+                        ? (v.GetString() ?? fallback)
+                        : fallback;
+
+                if (root.TryGetProperty("checklistItems", out var chkEl) && chkEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in chkEl.EnumerateArray())
+                    {
+                        var isComp = item.TryGetProperty("isCompleted", out var compProp) && compProp.ValueKind == JsonValueKind.True;
+                        var isReq = !item.TryGetProperty("isRequired", out var reqProp) || reqProp.ValueKind == JsonValueKind.True;
+                        var title = GetStr(item, "title", "Closeout Requirement");
+                        checklistItems.Add(new
+                        {
+                            id = GetStr(item, "id", $"chk_{Guid.NewGuid():N}"),
+                            title,
+                            description = GetStr(item, "description"),
+                            isCompleted = isComp,
+                            isRequired = isReq,
+                            documentTitle = GetStr(item, "linkedDocTitle", title),
+                            documentSubtitle = GetStr(item, "category", "Handover"),
+                            authorOrIssuer = GetStr(item, "completedByName", "Contractor PM"),
+                            documentType = GetStr(item, "linkedDocType", GetStr(item, "category", "Document"))
+                        });
+                    }
+                }
+
+                if (root.TryGetProperty("warranties", out var warEl) && warEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var w in warEl.EnumerateArray())
+                    {
+                        var yrs = w.TryGetProperty("durationYears", out var yEl) && yEl.TryGetInt32(out var y) ? y : 1;
+                        var fileName = GetStr(w, "fileName", "Warranty-Certificate.pdf");
+                        var docUrl = GetStr(w, "documentUrl");
+                        warrantyDocs.Add(new
+                        {
+                            id = GetStr(w, "id", $"war_{Guid.NewGuid():N}"),
+                            title = GetStr(w, "title", "Manufacturer Warranty"),
+                            documentType = "Warranty",
+                            category = "warranty",
+                            version = 1,
+                            publicationDate = handover.SubmittedAt ?? handover.CreatedAt,
+                            issuedDate = GetStr(w, "issueDate", handover.CreatedAt.ToString("yyyy-MM-dd")),
+                            expiryOrPeriod = $"{yrs} Year(s) · Exp {GetStr(w, "expiryDate", "DLP")}",
+                            authorOrIssuer = GetStr(w, "provider", "Contractor PM"),
+                            subtitle = fileName,
+                            fileSize = fileName,
+                            downloadUrl = string.IsNullOrWhiteSpace(docUrl) ? null : docUrl
+                        });
+                    }
+                }
+
+                if (root.TryGetProperty("asBuiltDrawings", out var dwgEl) && dwgEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var d in dwgEl.EnumerateArray())
+                    {
+                        var fileName = GetStr(d, "fileName", "AsBuilt-Drawing.pdf");
+                        var docUrl = GetStr(d, "documentUrl");
+                        asBuiltDrawings.Add(new
+                        {
+                            id = GetStr(d, "id", $"asb_{Guid.NewGuid():N}"),
+                            title = GetStr(d, "title", "As-Built Drawing"),
+                            documentType = GetStr(d, "discipline", "As-Built"),
+                            category = "drawing",
+                            version = 1,
+                            publicationDate = handover.SubmittedAt ?? handover.CreatedAt,
+                            issuedDate = GetStr(d, "publishedDate", handover.CreatedAt.ToString("yyyy-MM-dd")),
+                            expiryOrPeriod = GetStr(d, "revision", "Rev A"),
+                            authorOrIssuer = "Contractor PM",
+                            subtitle = $"{GetStr(d, "drawingNumber")} · {fileName}".Trim(' ', '·'),
+                            fileSize = fileName,
+                            downloadUrl = string.IsNullOrWhiteSpace(docUrl) ? null : docUrl
+                        });
+                    }
+                }
+
+                if (root.TryGetProperty("documents", out var docsEl) && docsEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var docItem in docsEl.EnumerateArray())
+                    {
+                        var fileName = GetStr(docItem, "fileName", "Handover-Document.pdf");
+                        var docUrl = GetStr(docItem, "documentUrl");
+                        var cat = GetStr(docItem, "category", "Closeout Document");
+                        var targetList = string.Equals(cat, "Warranty", StringComparison.OrdinalIgnoreCase)
+                            ? warrantyDocs
+                            : operationManuals;
+                        targetList.Add(new
+                        {
+                            id = GetStr(docItem, "id", $"hdoc_{Guid.NewGuid():N}"),
+                            title = GetStr(docItem, "title", fileName),
+                            documentType = cat,
+                            category = "manual",
+                            version = 1,
+                            publicationDate = handover.SubmittedAt ?? handover.CreatedAt,
+                            issuedDate = GetStr(docItem, "uploadedAt", handover.CreatedAt.ToString("yyyy-MM-dd")),
+                            expiryOrPeriod = GetStr(docItem, "notes", "Official Handover"),
+                            authorOrIssuer = "Contractor PM",
+                            subtitle = fileName,
+                            fileSize = fileName,
+                            downloadUrl = string.IsNullOrWhiteSpace(docUrl) ? null : docUrl
+                        });
+                    }
+                }
+
+                if (root.TryGetProperty("manualDocuments", out var manEl) && manEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var man in manEl.EnumerateArray())
+                    {
+                        if (man.ValueKind == JsonValueKind.String)
+                        {
+                            var name = man.GetString();
+                            if (!string.IsNullOrWhiteSpace(name))
+                            {
+                                operationManuals.Add(new
+                                {
+                                    id = $"man_{Math.Abs(name.GetHashCode())}",
+                                    title = name,
+                                    documentType = "Manual / Closeout",
+                                    category = "manual",
+                                    version = 1,
+                                    publicationDate = handover.SubmittedAt ?? handover.CreatedAt,
+                                    issuedDate = handover.CreatedAt.ToString("yyyy-MM-dd"),
+                                    expiryOrPeriod = "Handover File",
+                                    authorOrIssuer = "Contractor PM",
+                                    subtitle = name,
+                                    fileSize = "Attached",
+                                    downloadUrl = (string?)null
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            catch (JsonException) { }
+        }
+
+        if (checklistItems.Count == 0)
+        {
+            checklistItems.AddRange(new object[]
+            {
+                new
+                {
+                    id = $"chk_cert_{handover.Id}",
+                    title = "Completion Certificate",
+                    description = "Formal practical completion certificate from Contractor PM",
+                    isCompleted = !string.IsNullOrWhiteSpace(handover.CompletionCertificateUrl) || handover.CompletionFileAssetId is not null || operationManuals.Count > 0,
+                    isRequired = true,
+                    documentTitle = "Practical Completion Certificate",
+                    documentSubtitle = handover.Status,
+                    authorOrIssuer = "Contractor PM",
+                    documentType = "Certificate"
+                },
+                new
+                {
+                    id = $"chk_warr_{handover.Id}",
+                    title = "Warranty & Guarantees Pack",
+                    description = "MEP, waterproofing, and structural warranties",
+                    isCompleted = !string.IsNullOrWhiteSpace(handover.WarrantyDocsPackUrl) || handover.WarrantyFileAssetId is not null || warrantyDocs.Count > 0 || publishedDocs.Count > 0,
+                    isRequired = true,
+                    documentTitle = "Warranty Dossier",
+                    documentSubtitle = "Standard 12-Month Defect Liability",
+                    authorOrIssuer = "Contractor PM",
+                    documentType = "Warranty"
+                },
+                new
+                {
+                    id = $"chk_keys_{handover.Id}",
+                    title = "Keys & Physical Handover",
+                    description = "Site access keys and final settlement status",
+                    isCompleted = handover.KeysHandedOverDate is not null || handover.FinalPaymentCleared,
+                    isRequired = false,
+                    documentTitle = "Key Handover Schedule",
+                    documentSubtitle = handover.KeysHandedOverDate?.ToString("yyyy-MM-dd") ?? "Pending date",
+                    authorOrIssuer = "Contractor PM",
+                    documentType = "Schedule"
+                }
+            });
+        }
+
+        if (warrantyDocs.Count == 0 && publishedDocs.Count > 0)
+        {
+            warrantyDocs.AddRange(publishedDocs.Select(d => new
             {
                 id = d.Id,
                 title = d.Title,
@@ -1675,7 +1832,8 @@ public static class OwnerWorkspaceExtendedEndpoints
                 subtitle = d.DocCode,
                 fileSize = "Published",
                 downloadUrl = d.FileUrl
-            }).ToList();
+            }));
+        }
 
         var returnedEvent = events.LastOrDefault(e => e.EventType.Contains("Return", StringComparison.OrdinalIgnoreCase));
 
@@ -1693,8 +1851,8 @@ public static class OwnerWorkspaceExtendedEndpoints
             dossierSummary = $"Practical completion dossier for {project.Title}.",
             checklistItems,
             warrantyDocuments = warrantyDocs,
-            asBuiltDrawings = Array.Empty<object>(),
-            operationManuals = Array.Empty<object>(),
+            asBuiltDrawings,
+            operationManuals,
             outstandingDefects,
             returnReason = handover.ReturnReason,
             returnedAt = returnedEvent?.OccurredAt,

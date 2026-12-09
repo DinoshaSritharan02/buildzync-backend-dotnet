@@ -478,20 +478,6 @@ public static class SupervisorOperationsEndpoints
         return Results.Ok(MapDailyReportDto(r, uDict));
     }
 
-    private static async Task MarkParentMilestoneStartedAsync(
-        BuildZyncDbContext db,
-        string projectId,
-        string milestoneId,
-        CancellationToken ct)
-    {
-        var ms = await db.Set<Milestone>().FirstOrDefaultAsync(m => m.Id == milestoneId && m.ProjectId == projectId, ct);
-        if (ms is not null && (string.Equals(ms.Status, "Pending", StringComparison.OrdinalIgnoreCase)
-                               || string.Equals(ms.Status, "Planned", StringComparison.OrdinalIgnoreCase)))
-        {
-            ms.Status = "InProgress";
-        }
-    }
-
     private static async Task<IResult> AcknowledgeTask(string projectId, string taskId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
@@ -505,7 +491,7 @@ public static class SupervisorOperationsEndpoints
         t.Status = "InProgress";
         t.ActualStartDate ??= DateOnly.FromDateTime(DateTime.UtcNow);
         t.UpdatedAt = DateTimeOffset.UtcNow;
-        await MarkParentMilestoneStartedAsync(db, projectId, t.MilestoneId, ct);
+        await OwnerWorkspaceEndpoints.SyncMilestoneStatusFromTasksAsync(db, projectId, t.MilestoneId, t.UpdatedAt, ct);
         await db.SaveChangesAsync(ct);
         return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(t, new Dictionary<string, string>()));
     }
@@ -527,7 +513,7 @@ public static class SupervisorOperationsEndpoints
         t.ActualStartDate ??= DateOnly.FromDateTime(DateTime.UtcNow);
         t.OwnerIssueNote = $"[{input.Category}] {input.Reason.Trim()}";
         t.UpdatedAt = DateTimeOffset.UtcNow;
-        await MarkParentMilestoneStartedAsync(db, projectId, t.MilestoneId, ct);
+        await OwnerWorkspaceEndpoints.SyncMilestoneStatusFromTasksAsync(db, projectId, t.MilestoneId, t.UpdatedAt, ct);
         db.Set<TaskStateEvent>().Add(new TaskStateEvent { Id = "tse_" + Guid.NewGuid().ToString("N")[..14], TaskId = t.Id, ProjectId = projectId, EventType = "BlockerFlagged", ToState = "Blocked", ActorUserId = actor.UserId, Reason = t.OwnerIssueNote, OccurredAt = DateTimeOffset.UtcNow });
         await db.SaveChangesAsync(ct);
         return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(t, new Dictionary<string, string>()));
@@ -595,7 +581,7 @@ public static class SupervisorOperationsEndpoints
         t.UpdatedAt = now;
         t.RowVersion += 1;
 
-        await MarkParentMilestoneStartedAsync(db, projectId, t.MilestoneId, ct);
+        await OwnerWorkspaceEndpoints.SyncMilestoneStatusFromTasksAsync(db, projectId, t.MilestoneId, t.UpdatedAt, ct);
         db.Set<TaskStateEvent>().Add(new TaskStateEvent { Id = "tse_" + Guid.NewGuid().ToString("N")[..14], TaskId = t.Id, ProjectId = projectId, EventType = "CompletionSubmitted", ToState = "ReportedComplete", ActorUserId = actor.UserId, Reason = input.Notes?.Trim(), OccurredAt = now });
         await db.SaveChangesAsync(ct);
         return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(t, new Dictionary<string, string>()));
@@ -642,7 +628,7 @@ public static class SupervisorOperationsEndpoints
         t.PublishedAt = DateTimeOffset.UtcNow;
         t.UpdatedAt = DateTimeOffset.UtcNow;
         t.RowVersion += 1;
-        await MarkParentMilestoneStartedAsync(db, projectId, t.MilestoneId, ct);
+        await OwnerWorkspaceEndpoints.SyncMilestoneStatusFromTasksAsync(db, projectId, t.MilestoneId, t.UpdatedAt, ct);
         await db.SaveChangesAsync(ct);
         return Results.Ok(ContractorOperationsEndpoints.MapProjectTaskPublic(t, new Dictionary<string, string>()));
     }

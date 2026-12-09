@@ -257,6 +257,233 @@ public sealed class Step7HandoverAndFullLifecycleE2eTests
         Assert.Equal(HttpStatusCode.Created, matureRetRes.StatusCode);
     }
 
+    [Fact]
+    public async Task Task_acceptance_drives_100pct_milestone_progression_handover_documents_and_owner_review()
+    {
+        var dbName = "step7_progress_handover_" + Guid.NewGuid().ToString("N");
+        await using var factory = CreateFactory(dbName);
+        await SeedActorsAsync(factory.Services);
+
+        using (var seedScope = factory.Services.CreateScope())
+        {
+            var db = seedScope.ServiceProvider.GetRequiredService<BuildZyncDbContext>();
+            db.Projects.Add(new Project
+            {
+                Id = "prj_s7_e2e",
+                ProjectCode = "BZ-S7-PROG",
+                OwnerUserId = "usr_s7_owner",
+                AwardedContractorOrgId = "org_s7",
+                Title = "Lotus Villa Progress & Handover",
+                Location = "Colombo",
+                District = "Colombo",
+                ProjectType = "Residential",
+                Status = "ACTIVE",
+                ApprovedContractMinorUnits = 200_000_000L,
+                BaselineBudgetMinorUnits = 200_000_000L,
+                CreatedAt = Now,
+                UpdatedAt = Now,
+                RowVersion = 1L
+            });
+            db.Set<StaffAssignment>().Add(new StaffAssignment
+            {
+                Id = "sa_s7_e2e_sup",
+                ProjectId = "prj_s7_e2e",
+                UserId = "usr_s7_sup",
+                OrgId = "org_s7",
+                AssignedRole = AccountCategories.SiteSupervisor,
+                AssignedByUserId = "usr_s7_pm",
+                IsActive = true,
+                AssignedAt = Now
+            });
+            db.Set<WorkPackage>().Add(new WorkPackage
+            {
+                Id = "wp_s7_e2e",
+                ProjectId = "prj_s7_e2e",
+                Code = "WP-S7",
+                Title = "Full Villa Works",
+                DisplayOrder = 1,
+                CreatedAt = Now
+            });
+            db.Set<Milestone>().AddRange(
+                new Milestone
+                {
+                    Id = "ms_s7_1",
+                    ProjectId = "prj_s7_e2e",
+                    WorkPackageId = "wp_s7_e2e",
+                    Title = "Roof Full Work",
+                    SequenceOrder = 1,
+                    WeightPercentage = 50,
+                    TargetDate = new DateOnly(2026, 12, 3),
+                    Status = "Pending",
+                    PlannedAmountMinorUnits = 100_000_000L,
+                    CreatedAt = Now
+                },
+                new Milestone
+                {
+                    Id = "ms_s7_2",
+                    ProjectId = "prj_s7_e2e",
+                    WorkPackageId = "wp_s7_e2e",
+                    Title = "Mid Work Finishes",
+                    SequenceOrder = 2,
+                    WeightPercentage = 50,
+                    TargetDate = new DateOnly(2026, 12, 26),
+                    Status = "Pending",
+                    PlannedAmountMinorUnits = 100_000_000L,
+                    CreatedAt = Now
+                });
+            db.Set<ProjectTask>().AddRange(
+                new ProjectTask
+                {
+                    Id = "tsk_s7_1a",
+                    ProjectId = "prj_s7_e2e",
+                    MilestoneId = "ms_s7_1",
+                    WorkPackageId = "wp_s7_e2e",
+                    TaskCode = "T-101",
+                    Title = "Column Rebur",
+                    Status = "Pending",
+                    CompletionPct = 0,
+                    AssignedToUserId = "usr_s7_sup",
+                    CreatedAt = Now,
+                    UpdatedAt = Now
+                },
+                new ProjectTask
+                {
+                    Id = "tsk_s7_1b",
+                    ProjectId = "prj_s7_e2e",
+                    MilestoneId = "ms_s7_1",
+                    WorkPackageId = "wp_s7_e2e",
+                    TaskCode = "T-102",
+                    Title = "Roof Deck Concrete",
+                    Status = "Pending",
+                    CompletionPct = 0,
+                    AssignedToUserId = "usr_s7_sup",
+                    CreatedAt = Now,
+                    UpdatedAt = Now
+                },
+                new ProjectTask
+                {
+                    Id = "tsk_s7_2a",
+                    ProjectId = "prj_s7_e2e",
+                    MilestoneId = "ms_s7_2",
+                    WorkPackageId = "wp_s7_e2e",
+                    TaskCode = "T-201",
+                    Title = "External Plastering",
+                    Status = "Pending",
+                    CompletionPct = 0,
+                    AssignedToUserId = "usr_s7_sup",
+                    CreatedAt = Now,
+                    UpdatedAt = Now
+                });
+            await db.SaveChangesAsync();
+        }
+
+        var pmToken = await IssueSessionAsync(factory.Services, "usr_s7_pm", AccountCategories.ContractorPm);
+        var supToken = await IssueSessionAsync(factory.Services, "usr_s7_sup", AccountCategories.SiteSupervisor);
+        var ownerToken = await IssueSessionAsync(factory.Services, "usr_s7_owner", AccountCategories.ProjectOwner);
+        using var client = factory.CreateClient();
+
+        // 1. Initially all milestones (including Pending) and ALL tasks appear with real statuses; Handover publish is blocked!
+        var snap0 = await (await SendAsync(client, HttpMethod.Get, "/v1/owner/projects/prj_s7_e2e/workspace", ownerToken))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        Assert.False(snap0.GetProperty("project").GetProperty("allMilestonesAccepted").GetBoolean());
+        var ms0List = snap0.GetProperty("milestones").EnumerateArray().ToList();
+        Assert.Equal(2, ms0List.Count);
+        Assert.Equal("Pending", ms0List[0].GetProperty("status").GetString());
+        Assert.Equal(2, ms0List[0].GetProperty("wbsTasks").GetArrayLength());
+        Assert.All(ms0List[0].GetProperty("wbsTasks").EnumerateArray(), t => Assert.Equal("Pending", t.GetProperty("status").GetString()));
+        Assert.Null(ms0List[0].GetProperty("aiCheck").ValueKind == JsonValueKind.Null ? null : "non-null");
+
+        var blockedHnd = await SendJsonAsync(client, HttpMethod.Post, "/v1/contractor/projects/prj_s7_e2e/handover/package", pmToken, new
+        {
+            action = "publish",
+            notes = "{}"
+        });
+        Assert.Equal(HttpStatusCode.Conflict, blockedHnd.StatusCode);
+
+        // 2. Supervisor completes tsk_s7_1a -> becomes PendingPMVerification in wbsTasks; PM publishes -> Owner accepts -> Roof Full Work = 50%
+        Assert.Equal(HttpStatusCode.OK, (await SendJsonAsync(client, HttpMethod.Post, "/v1/supervisor/projects/prj_s7_e2e/tasks/tsk_s7_1a/submit-completion", supToken, new
+        {
+            photos = new[] { "/v1/files/r1a.jpg" },
+            completionNotes = "Rebar done"
+        })).StatusCode);
+
+        var snapPmReview = await (await SendAsync(client, HttpMethod.Get, "/v1/owner/projects/prj_s7_e2e/workspace", ownerToken))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        var t1aBeforePublish = snapPmReview.GetProperty("milestones")[0].GetProperty("wbsTasks").EnumerateArray().Single(x => x.GetProperty("id").GetString() == "tsk_s7_1a");
+        Assert.Equal("PendingPMVerification", t1aBeforePublish.GetProperty("status").GetString());
+
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(client, HttpMethod.Post, "/v1/contractor/projects/prj_s7_e2e/wbs/tasks/tsk_s7_1a/publish", pmToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(client, HttpMethod.Post, "/v1/owner/projects/prj_s7_e2e/tasks/tsk_s7_1a/accept", ownerToken)).StatusCode);
+
+        var snapHalf = await (await SendAsync(client, HttpMethod.Get, "/v1/owner/projects/prj_s7_e2e/workspace", ownerToken))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(50.0, snapHalf.GetProperty("milestones")[0].GetProperty("acceptedProgress").GetDouble());
+        Assert.Equal(1, snapHalf.GetProperty("milestones")[0].GetProperty("acceptedTasksCount").GetInt32());
+        Assert.Equal(2, snapHalf.GetProperty("milestones")[0].GetProperty("totalTasksCount").GetInt32());
+
+        // 3. Complete & Accept remaining tasks in BOTH milestones -> each reaches 100% Accepted and Handover unlocks
+        Assert.Equal(HttpStatusCode.OK, (await SendJsonAsync(client, HttpMethod.Post, "/v1/supervisor/projects/prj_s7_e2e/tasks/tsk_s7_1b/submit-completion", supToken, new { photos = new[] { "/v1/files/r1b.jpg" }, completionNotes = "Slab poured" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(client, HttpMethod.Post, "/v1/contractor/projects/prj_s7_e2e/wbs/tasks/tsk_s7_1b/publish", pmToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(client, HttpMethod.Post, "/v1/owner/projects/prj_s7_e2e/tasks/tsk_s7_1b/accept", ownerToken)).StatusCode);
+
+        Assert.Equal(HttpStatusCode.OK, (await SendJsonAsync(client, HttpMethod.Post, "/v1/supervisor/projects/prj_s7_e2e/tasks/tsk_s7_2a/submit-completion", supToken, new { photos = new[] { "/v1/files/r2a.jpg" }, completionNotes = "Plastering done" })).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(client, HttpMethod.Post, "/v1/contractor/projects/prj_s7_e2e/wbs/tasks/tsk_s7_2a/publish", pmToken)).StatusCode);
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(client, HttpMethod.Post, "/v1/owner/projects/prj_s7_e2e/tasks/tsk_s7_2a/accept", ownerToken)).StatusCode);
+
+        var snapDone = await (await SendAsync(client, HttpMethod.Get, "/v1/owner/projects/prj_s7_e2e/workspace", ownerToken))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        Assert.True(snapDone.GetProperty("project").GetProperty("allMilestonesAccepted").GetBoolean());
+        Assert.Equal("Accepted", snapDone.GetProperty("milestones")[0].GetProperty("status").GetString());
+        Assert.Equal(100.0, snapDone.GetProperty("milestones")[0].GetProperty("acceptedProgress").GetDouble());
+        Assert.Equal("Accepted", snapDone.GetProperty("milestones")[1].GetProperty("status").GetString());
+        Assert.Equal(100.0, snapDone.GetProperty("milestones")[1].GetProperty("acceptedProgress").GetDouble());
+
+        // 4. Contractor PM publishes Handover with real uploaded Warranties, As-Builts & Completion Cert Documents -> Owner sees docs, acknowledges, and submits rating/review
+        var pkgSnapshotJson = JsonSerializer.Serialize(new
+        {
+            warranties = new[]
+            {
+                new { id = "war_1", title = "Sika 10-Year Roof Warranty", provider = "Sika Lanka", durationYears = 10, issueDate = "2026-12-10", expiryDate = "2036-12-10", fileName = "Sika-Warranty.pdf", documentUrl = "/v1/files/ast_w1/download-url" }
+            },
+            asBuiltDrawings = new[]
+            {
+                new { id = "asb_1", drawingNumber = "ARC-ASB-01", title = "Final As-Built Villa Layout", discipline = "Architectural", revision = "Rev C", publishedDate = "2026-12-10", fileName = "ARC-ASB-01.pdf", documentUrl = "/v1/files/ast_d1/download-url" }
+            },
+            documents = new[]
+            {
+                new { id = "hdoc_1", title = "Municipal Completion & COC Pack", category = "CompletionCertificate", fileName = "COC-Signed.pdf", documentUrl = "/v1/files/ast_c1/download-url", uploadedAt = "2026-12-10", notes = "Signed closeout" }
+            }
+        });
+
+        var pubHndRes = await SendJsonAsync(client, HttpMethod.Post, "/v1/contractor/projects/prj_s7_e2e/handover/package", pmToken, new
+        {
+            action = "publish",
+            notes = pkgSnapshotJson
+        });
+        Assert.Equal(HttpStatusCode.OK, pubHndRes.StatusCode);
+
+        var ownerHnd = await (await SendAsync(client, HttpMethod.Get, "/v1/owner/projects/prj_s7_e2e/handover", ownerToken))
+            .Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Sika 10-Year Roof Warranty", ownerHnd.GetProperty("warrantyDocuments")[0].GetProperty("title").GetString());
+        Assert.Equal("Final As-Built Villa Layout", ownerHnd.GetProperty("asBuiltDrawings")[0].GetProperty("title").GetString());
+        Assert.Equal("Municipal Completion & COC Pack", ownerHnd.GetProperty("operationManuals")[0].GetProperty("title").GetString());
+
+        Assert.Equal(HttpStatusCode.OK, (await SendAsync(client, HttpMethod.Post, "/v1/owner/projects/prj_s7_e2e/handover/acknowledge", ownerToken)).StatusCode);
+
+        var revRes = await SendJsonAsync(client, HttpMethod.Post, "/v1/owner/projects/prj_s7_e2e/reviews", ownerToken, new
+        {
+            overallRating = 5,
+            punctualityRating = 5,
+            qualityRating = 5,
+            budgetRating = 5,
+            comment = "All milestones and handover warranty documents delivered cleanly."
+        });
+        Assert.Equal(HttpStatusCode.OK, revRes.StatusCode);
+        var revJson = await revRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(5.0, revJson.GetProperty("ownerRating").GetDouble());
+        Assert.Equal("All milestones and handover warranty documents delivered cleanly.", revJson.GetProperty("ownerReviewComment").GetString());
+    }
+
     private static async Task SeedActorsAsync(IServiceProvider services)
     {
         using var scope = services.CreateScope();
