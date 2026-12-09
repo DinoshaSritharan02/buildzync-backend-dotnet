@@ -1,4 +1,6 @@
+using BuildZync.Application.Identity.Onboarding;
 using BuildZync.Domain.Modules.Identity;
+using BuildZync.Domain.Modules.Organisations;
 using BuildZync.Domain.Modules.Projects;
 using BuildZync.Infrastructure.Identity;
 using BuildZync.Infrastructure.Persistence;
@@ -251,5 +253,124 @@ public sealed class AccountLifecycleTests
         Assert.Equal(AccountStates.Deactivated, (await db.Users.SingleAsync(u => u.Id == staleUser.Id)).AccountState);
         Assert.Equal(AccountStates.Active, (await db.Users.SingleAsync(u => u.Id == activeViaSession.Id)).AccountState);
         Assert.Equal(AccountStates.Active, (await db.Users.SingleAsync(u => u.Id == staleAdmin.Id)).AccountState);
+    }
+
+    private sealed class NoOpOtpSink : IOtpNotificationSink
+    {
+        public Task DeliverRegistrationOtpAsync(
+            string email,
+            string fullName,
+            string code,
+            DateTimeOffset expiresAt,
+            CancellationToken cancellationToken = default) => Task.CompletedTask;
+    }
+
+    [Fact]
+    public async Task Model1SupervisorLifecycle_RevokeSuspendsAndAllowsCrossFirmReinviteWithSameCredentials()
+    {
+        var dbName = $"bz_sup_model1_{Guid.NewGuid():N}";
+        await using var db = new BuildZyncDbContext(
+            new DbContextOptionsBuilder<BuildZyncDbContext>().UseInMemoryDatabase(dbName).Options);
+        var now = DateTimeOffset.UtcNow;
+        var hasher = new Pbkdf2ContractorPasswordHasher();
+        var workspace = new EfContractorRegistrationWorkspace(db);
+        var regService = new ContractorRegistrationService(workspace, hasher, new NoOpOtpSink());
+
+        var orgA = new Organisation
+        {
+            Id = "org_a",
+            LegalName = "Firm A Builders",
+            TradingName = "Firm A",
+            BusinessRegNo = "PV-1001",
+            CidaGrade = "C2",
+            LocationSummary = "Colombo",
+            HeadOfficeAddress = "10 Main St, Colombo",
+            ServiceCategories = ["Residential"],
+            ServiceDistricts = ["Colombo"],
+            VerificationState = "Verified",
+            OwnerPmUserId = "pm_a",
+            CreatedAt = now
+        };
+        var orgB = new Organisation
+        {
+            Id = "org_b",
+            LegalName = "Firm B Builders",
+            TradingName = "Firm B",
+            BusinessRegNo = "PV-1002",
+            CidaGrade = "C2",
+            LocationSummary = "Kandy",
+            HeadOfficeAddress = "20 Hill St, Kandy",
+            ServiceCategories = ["Residential"],
+            ServiceDistricts = ["Kandy"],
+            VerificationState = "Verified",
+            OwnerPmUserId = "pm_b",
+            CreatedAt = now
+        };
+        var pmA = new User
+        {
+            Id = "pm_a",
+            FullName = "PM A",
+            Email = "pma.builders@gmail.com",
+            Phone = "+94771000001",
+            PasswordHash = hasher.HashPassword("Pass@1234"),
+            AccountCategory = AccountCategories.ContractorPm,
+            AccountState = AccountStates.Active,
+            OrganisationId = orgA.Id,
+            RegisteredAt = now
+        };
+        var pmB = new User
+        {
+            Id = "pm_b",
+            FullName = "PM B",
+            Email = "pmb.builders@gmail.com",
+            Phone = "+94771000002",
+            PasswordHash = hasher.HashPassword("Pass@1234"),
+            AccountCategory = AccountCategories.ContractorPm,
+            AccountState = AccountStates.Active,
+            OrganisationId = orgB.Id,
+            RegisteredAt = now
+        };
+        db.Organisations.AddRange(orgA, orgB);
+        db.Users.AddRange(pmA, pmB);
+        await db.SaveChangesAsync();
+
+        // 1. Firm A invites supervisor adam.sup@gmail.com and adam accepts.
+        var invA = await regService.CreateStaffInvitationAsync(
+            pmA.Id, "Adam Perera", "adam.sup@gmail.com", "+94771234567", AccountCategories.SiteSupervisor,
+            Array.Empty<string>(), "https://buildzync-contractor.pages.dev", now);
+        Assert.True(invA.Success);
+        var tokenA = Uri.UnescapeDataString(invA.ActivationUrl!.Split("/staff-invite/")[1]);
+
+        var acceptA = await regService.AcceptStaffInvitationAsync(tokenA, "Adam Perera", "+94771234567", "SamePass@123", now);
+        Assert.True(acceptA.Success);
+        var supId = acceptA.User!.Id;
+        Assert.Equal(orgA.Id, acceptA.User.OrganisationId);
+
+        // 2. While active under Firm A, Firm B cannot invite adam.sup@gmail.com.
+        var blockedByB = await regService.CreateStaffInvitationAsync(
+            pmB.Id, "Adam Perera", "adam.sup@gmail.com", "+94771234567", AccountCategories.SiteSupervisor,
+            Array.Empty<string>(), "https://buildzync-contractor.pages.dev", now);
+        Assert.False(blockedByB.Success);
+        Assert.Contains("another contracting firm", blockedByB.ErrorMessage, StringComparison.OrdinalIgnoreCase);
+
+        // 3. Firm A revokes adam -> suspended & sessions invalidated.
+        var revoked = await regService.RevokeStaffAccessAsync(pmA.Id, supId, "Released from Firm A project", now);
+        Assert.True(revoked.Success);
+        var suspendedAdam = await db.Users.SingleAsync(u => u.Id == supId);
+        Assert.Equal(AccountStates.Suspended, suspendedAdam.AccountState);
+
+        // 4. Now Firm B invites adam.sup@gmail.com -> succeeds, and adam re-activates with SAME name & password.
+        var invB = await regService.CreateStaffInvitationAsync(
+            pmB.Id, "Adam Perera", "adam.sup@gmail.com", "+94771234567", AccountCategories.SiteSupervisor,
+            Array.Empty<string>(), "https://buildzync-contractor.pages.dev", now.AddMinutes(5));
+        Assert.True(invB.Success);
+        var tokenB = Uri.UnescapeDataString(invB.ActivationUrl!.Split("/staff-invite/")[1]);
+
+        var acceptB = await regService.AcceptStaffInvitationAsync(tokenB, "Adam Perera", "+94771234567", "SamePass@123", now.AddMinutes(6));
+        Assert.True(acceptB.Success);
+        var reactivated = await db.Users.SingleAsync(u => u.Id == supId);
+        Assert.Equal(AccountStates.Active, reactivated.AccountState);
+        Assert.Equal(orgB.Id, reactivated.OrganisationId);
+        Assert.True(await db.Set<OrganisationMembership>().AnyAsync(m => m.OrgId == orgB.Id && m.UserId == supId && m.Status == "Active"));
     }
 }

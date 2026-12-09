@@ -269,7 +269,15 @@ public sealed class EfContractorRegistrationWorkspace(BuildZyncDbContext dbConte
 
         if (membership is not null)
         {
-            dbContext.Set<OrganisationMembership>().Add(membership);
+            var hasActiveOrgMembership = await dbContext.Set<OrganisationMembership>()
+                .AsNoTracking()
+                .AnyAsync(
+                    m => m.OrgId == membership.OrgId && m.UserId == membership.UserId && m.Status == "Active",
+                    cancellationToken);
+            if (!hasActiveOrgMembership)
+            {
+                dbContext.Set<OrganisationMembership>().Add(membership);
+            }
         }
 
         if (assignments is { Count: > 0 })

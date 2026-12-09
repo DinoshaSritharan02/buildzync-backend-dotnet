@@ -106,6 +106,16 @@ public static class ContractorAuthEndpoints
             .Produces<ApiProblem>(StatusCodes.Status403Forbidden)
             .RequireCors("BuildZyncSessionBrowser");
 
+        contractorStaff.MapPost("/{supervisorUserId}/assignments", AssignSupervisorToProjects)
+            .WithName("AssignSupervisorToProjects")
+            .WithSummary("Assign an active site supervisor in the organisation to one or more construction projects")
+            .Produces(StatusCodes.Status200OK)
+            .Produces<ApiProblem>(StatusCodes.Status400BadRequest)
+            .Produces<ApiProblem>(StatusCodes.Status401Unauthorized)
+            .Produces<ApiProblem>(StatusCodes.Status403Forbidden)
+            .Produces<ApiProblem>(StatusCodes.Status404NotFound)
+            .RequireCors("BuildZyncSessionBrowser");
+
         return endpoints;
     }
 
@@ -612,6 +622,100 @@ public static class ContractorAuthEndpoints
         }
 
         return Results.Ok(new { ok = true });
+    }
+
+    private sealed record AssignSupervisorProjectsRequest(string[]? ProjectIds);
+
+    private static async Task<IResult> AssignSupervisorToProjects(
+        HttpContext context,
+        string supervisorUserId,
+        AssignSupervisorProjectsRequest? request,
+        IActiveSessionStateResolver stateResolver,
+        BuildZyncDbContext db,
+        CancellationToken cancellationToken)
+    {
+        SessionEndpoints.NoStore(context.Response);
+        var pmUserId = await IdentityAuthEndpointHelpers.ResolveValidatedUserIdAsync(context, stateResolver, cancellationToken);
+        if (pmUserId is null)
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status401Unauthorized, "Authentication required", "A valid BuildZync session is required.");
+        }
+
+        var pmUser = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == pmUserId, cancellationToken);
+        if (pmUser is null || pmUser.AccountCategory != AccountCategories.ContractorPm || string.IsNullOrWhiteSpace(pmUser.OrganisationId))
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status403Forbidden, "Forbidden", "Only a Contractor PM can assign supervisors to projects.");
+        }
+
+        var projectIds = (request?.ProjectIds ?? Array.Empty<string>())
+            .Where(id => !string.IsNullOrWhiteSpace(id))
+            .Select(id => id.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToArray();
+        if (projectIds.Length == 0)
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Project required", "Select at least one construction project to assign.");
+        }
+
+        var supervisor = await db.Users.AsNoTracking().FirstOrDefaultAsync(
+            u => u.Id == supervisorUserId
+                 && u.OrganisationId == pmUser.OrganisationId
+                 && u.AccountCategory != AccountCategories.ContractorPm,
+            cancellationToken);
+        if (supervisor is null)
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status404NotFound, "Supervisor not found", "No matching site supervisor was found in your organisation.");
+        }
+
+        if (!string.Equals(supervisor.AccountState, AccountStates.Active, StringComparison.Ordinal))
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Supervisor not active", "This supervisor account is revoked or inactive. Re-invite them to restore access.");
+        }
+
+        var validProjectIds = await db.Projects.AsNoTracking()
+            .Where(p => p.AwardedContractorOrgId == pmUser.OrganisationId && projectIds.Contains(p.Id))
+            .Select(p => p.Id)
+            .ToListAsync(cancellationToken);
+        if (validProjectIds.Count == 0)
+        {
+            return SessionEndpoints.Problem(StatusCodes.Status400BadRequest, "Invalid projects", "None of the selected projects belong to your organisation.");
+        }
+
+        var existingActiveIds = (await db.Set<StaffAssignment>().AsNoTracking()
+            .Where(a => a.OrgId == pmUser.OrganisationId && a.UserId == supervisor.Id && a.IsActive && validProjectIds.Contains(a.ProjectId))
+            .Select(a => a.ProjectId)
+            .ToListAsync(cancellationToken))
+            .ToHashSet(StringComparer.Ordinal);
+
+        var now = DateTimeOffset.UtcNow;
+        var assignedCount = 0;
+        foreach (var projectId in validProjectIds)
+        {
+            if (existingActiveIds.Contains(projectId))
+            {
+                continue;
+            }
+
+            db.Set<StaffAssignment>().Add(new StaffAssignment
+            {
+                Id = "asg_" + Guid.NewGuid().ToString("N"),
+                OrgId = pmUser.OrganisationId,
+                UserId = supervisor.Id,
+                ProjectId = projectId,
+                AssignedRole = supervisor.AccountCategory,
+                AssignedByUserId = pmUser.Id,
+                IsActive = true,
+                AssignedAt = now
+            });
+            assignedCount++;
+        }
+
+        if (assignedCount > 0)
+        {
+            await db.SaveChangesAsync(cancellationToken);
+        }
+
+        return Results.Ok(new { ok = true, assignedCount });
     }
 
     private static string ResolveActivationBaseUrl(HttpContext context, IConfiguration configuration)
