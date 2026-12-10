@@ -36,6 +36,10 @@ public static class OwnerWorkspaceEndpoints
         var owner = app.MapGroup("")
             .WithTags("Owner - Workspace");
 
+        owner.MapGet("/v1/owner/project-invites", ListOwnerProjectInvites);
+        owner.MapPost("/v1/owner/project-invites/{inviteId}/accept", AcceptOwnerProjectInvite);
+        owner.MapPost("/v1/owner/project-invites/claim", ClaimOwnerProjectByCode);
+        owner.MapPost("/v1/owner/project-invites/{inviteId}/decline", DeclineOwnerProjectInvite);
         owner.MapGet("/v1/owner/projects/{projectId}/workspace", GetOwnerWorkspaceSnapshot);
 
         owner.MapPost("/v1/owner/projects/{projectId}/tasks/{taskId}/accept", AcceptPublishedTask);
@@ -1278,5 +1282,211 @@ public static class OwnerWorkspaceEndpoints
 
         await db.SaveChangesAsync(ct);
         return Results.Ok(handover);
+    }
+
+    private sealed record ClaimProjectInviteInput(string? InviteCode);
+    private sealed record DeclineProjectInviteInput(string? Reason);
+
+    private static async Task<IResult> ListOwnerProjectInvites(
+        HttpContext http,
+        BuildZyncDbContext db,
+        CancellationToken ct)
+    {
+        var (actor, error) = await ResolveOwnerAsync(http, ct);
+        if (error is not null || actor is null) return error!;
+
+        var owner = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == actor.UserId, ct);
+        if (owner is null) return Results.Unauthorized();
+
+        var ownerEmail = owner.Email.Trim().ToLowerInvariant();
+        var now = DateTimeOffset.UtcNow;
+        var inviteRows = await PrivateProjectLinkingHelper.LoadAllActiveInviteRowsAsync(db, ct);
+
+        var seenProjects = new HashSet<string>(StringComparer.Ordinal);
+        var matchedInvites = new List<PrivateProjectInviteRecord>();
+        foreach (var (_, inv) in inviteRows)
+        {
+            if (!seenProjects.Add(inv.ProjectId)) continue;
+            if (inv.Status is not ("PendingOwnerLink" or "PendingClaim")) continue;
+            if (inv.ExpiresAt <= now) continue;
+            if (string.IsNullOrWhiteSpace(inv.InvitedOwnerEmail)
+                || !string.Equals(inv.InvitedOwnerEmail.Trim(), ownerEmail, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+            matchedInvites.Add(inv);
+        }
+
+        if (matchedInvites.Count == 0)
+        {
+            return Results.Ok(new { items = Array.Empty<object>() });
+        }
+
+        var projIds = matchedInvites.Select(i => i.ProjectId).ToArray();
+        var projects = await db.Projects.AsNoTracking()
+            .Where(p => projIds.Contains(p.Id) && p.OwnerUserId == null)
+            .ToDictionaryAsync(p => p.Id, ct);
+
+        var items = new List<object>();
+        foreach (var inv in matchedInvites)
+        {
+            if (!projects.TryGetValue(inv.ProjectId, out var proj)) continue;
+            items.Add(await PrivateProjectLinkingHelper.BuildOwnerInviteDtoAsync(db, inv, proj, ct));
+        }
+
+        return Results.Ok(new { items });
+    }
+
+    private static async Task<IResult> AcceptOwnerProjectInvite(
+        string inviteId,
+        HttpContext http,
+        BuildZyncDbContext db,
+        CancellationToken ct)
+    {
+        var (actor, error) = await ResolveOwnerAsync(http, ct);
+        if (error is not null || actor is null) return error!;
+
+        var owner = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == actor.UserId, ct);
+        if (owner is null) return Results.Unauthorized();
+
+        var inviteRows = await PrivateProjectLinkingHelper.LoadAllActiveInviteRowsAsync(db, ct);
+        var match = inviteRows.FirstOrDefault(x => string.Equals(x.Invite.Id, inviteId, StringComparison.Ordinal));
+        if (match.Row is null || match.Invite is null) return Results.NotFound(new { error = "Project invitation not found." });
+
+        var (row, inv) = match;
+        if (inv.Status is not ("PendingOwnerLink" or "PendingClaim"))
+        {
+            return Results.Conflict(new { error = $"Invitation is already '{inv.Status}'." });
+        }
+        var now = DateTimeOffset.UtcNow;
+        if (inv.ExpiresAt <= now)
+        {
+            return Results.Conflict(new { error = "Invitation has expired. Ask the Contractor PM to resend a fresh code." });
+        }
+        if (!string.IsNullOrWhiteSpace(inv.InvitedOwnerEmail)
+            && !string.Equals(inv.InvitedOwnerEmail.Trim(), owner.Email.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.Forbid();
+        }
+
+        var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == inv.ProjectId, ct);
+        if (project is null) return Results.NotFound();
+        if (!string.IsNullOrWhiteSpace(project.OwnerUserId) && !string.Equals(project.OwnerUserId, owner.Id, StringComparison.Ordinal))
+        {
+            return Results.Conflict(new { error = "This project is already connected to another Owner account." });
+        }
+
+        var agreement = await PrivateProjectLinkingHelper.BindOwnerAndActivateAgreementAsync(db, row, inv, project, owner, now, ct);
+        await db.SaveChangesAsync(ct);
+
+        return Results.Ok(new
+        {
+            projectId = project.Id,
+            agreementId = agreement.Id,
+            status = "Linked"
+        });
+    }
+
+    private static async Task<IResult> ClaimOwnerProjectByCode(
+        HttpContext http,
+        BuildZyncDbContext db,
+        CancellationToken ct)
+    {
+        var (actor, error) = await ResolveOwnerAsync(http, ct);
+        if (error is not null || actor is null) return error!;
+
+        var owner = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == actor.UserId, ct);
+        if (owner is null) return Results.Unauthorized();
+
+        var input = await http.Request.ReadFromJsonAsync<ClaimProjectInviteInput>(ct);
+        var normalizedCode = (input?.InviteCode ?? string.Empty).Trim().ToUpperInvariant();
+        if (string.IsNullOrWhiteSpace(normalizedCode))
+        {
+            return Results.BadRequest(new { error = "Enter a valid project join code (e.g. BZ-XXXXXX)." });
+        }
+
+        var row = await db.Set<ProjectStatusHistory>()
+            .Where(h => h.PreviousStatus == PrivateProjectLinkingHelper.HistoryKindActive && h.NewStatus == normalizedCode)
+            .OrderByDescending(h => h.CreatedAt)
+            .FirstOrDefaultAsync(ct);
+        var inv = row is null ? null : PrivateProjectLinkingHelper.TryDeserialize(row.ReasonOrNotes);
+        if (row is null || inv is null)
+        {
+            return Results.NotFound(new { error = "No active project invitation matched that join code." });
+        }
+        if (inv.Status is not ("PendingOwnerLink" or "PendingClaim"))
+        {
+            return Results.Conflict(new { error = $"This join code is already '{inv.Status}'." });
+        }
+        var now = DateTimeOffset.UtcNow;
+        if (inv.ExpiresAt <= now)
+        {
+            return Results.Conflict(new { error = "This join code has expired. Ask your Contractor PM for a new one." });
+        }
+
+        var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == inv.ProjectId, ct);
+        if (project is null) return Results.NotFound();
+        if (!string.IsNullOrWhiteSpace(project.OwnerUserId) && !string.Equals(project.OwnerUserId, owner.Id, StringComparison.Ordinal))
+        {
+            return Results.Conflict(new { error = "This project is already linked to another Owner account." });
+        }
+
+        var agreement = await PrivateProjectLinkingHelper.BindOwnerAndActivateAgreementAsync(db, row, inv, project, owner, now, ct);
+        await db.SaveChangesAsync(ct);
+
+        return Results.Ok(new
+        {
+            projectId = project.Id,
+            agreementId = agreement.Id,
+            title = project.Title,
+            status = "Linked"
+        });
+    }
+
+    private static async Task<IResult> DeclineOwnerProjectInvite(
+        string inviteId,
+        HttpContext http,
+        BuildZyncDbContext db,
+        CancellationToken ct)
+    {
+        var (actor, error) = await ResolveOwnerAsync(http, ct);
+        if (error is not null || actor is null) return error!;
+
+        var owner = await db.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Id == actor.UserId, ct);
+        if (owner is null) return Results.Unauthorized();
+
+        var inviteRows = await PrivateProjectLinkingHelper.LoadAllActiveInviteRowsAsync(db, ct);
+        var match = inviteRows.FirstOrDefault(x => string.Equals(x.Invite.Id, inviteId, StringComparison.Ordinal));
+        if (match.Row is null || match.Invite is null) return Results.NotFound();
+
+        var (row, inv) = match;
+        if (!string.IsNullOrWhiteSpace(inv.InvitedOwnerEmail)
+            && !string.Equals(inv.InvitedOwnerEmail.Trim(), owner.Email.Trim(), StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.Forbid();
+        }
+        if (inv.Status is not ("PendingOwnerLink" or "PendingClaim"))
+        {
+            return Results.Conflict(new { error = $"Invitation is already '{inv.Status}'." });
+        }
+
+        var input = await http.Request.ReadFromJsonAsync<DeclineProjectInviteInput>(ct);
+        var now = DateTimeOffset.UtcNow;
+        inv.Status = "Declined";
+        inv.DeclinedAt = now;
+        inv.DeclineReason = input?.Reason?.Trim();
+        inv.UpdatedAt = now;
+        row.ReasonOrNotes = PrivateProjectLinkingHelper.SerializePayload(inv);
+
+        var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == inv.ProjectId, ct);
+        if (project is not null && project.OwnerUserId is null)
+        {
+            project.PrivateOwnerLinkStatus = "Declined";
+            project.UpdatedAt = now;
+            project.RowVersion += 1;
+        }
+
+        await db.SaveChangesAsync(ct);
+        return Results.Ok(new { id = inv.Id, status = "Declined" });
     }
 }

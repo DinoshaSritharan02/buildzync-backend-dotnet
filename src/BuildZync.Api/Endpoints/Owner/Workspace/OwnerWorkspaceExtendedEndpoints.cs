@@ -312,7 +312,9 @@ public static class OwnerWorkspaceExtendedEndpoints
 
         var list = await db.Set<Notification>()
             .AsNoTracking()
-            .Where(n => n.RecipientUserId == resolved.Actor.UserId)
+            .Where(n => n.RecipientUserId == resolved.Actor.UserId
+                && n.Category != "ChatOutbox"
+                && n.Category != "AnnouncementDelivery")
             .OrderByDescending(n => n.CreatedAt)
             .ToListAsync(ct);
 
@@ -490,10 +492,26 @@ public static class OwnerWorkspaceExtendedEndpoints
                 statusCode: StatusCodes.Status403Forbidden);
         }
 
+        var normalized = trimmed;
+        if (normalized.StartsWith("/projects/", StringComparison.OrdinalIgnoreCase))
+        {
+            var segs = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            if (segs.Length >= 4 && segs[2].Equals("decisions", StringComparison.OrdinalIgnoreCase))
+            {
+                normalized = $"/workspace/{segs[1]}/actions/decisions/{segs[3]}";
+            }
+            else if (segs.Length >= 3 && segs[2].Equals("tenders", StringComparison.OrdinalIgnoreCase))
+            {
+                normalized = $"/project/{segs[1]}/tenders";
+            }
+        }
+
         var allowedPrefix =
-            trimmed.StartsWith("/workspace/", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("/project/", StringComparison.OrdinalIgnoreCase) ||
-            trimmed.StartsWith("/owner/", StringComparison.OrdinalIgnoreCase);
+            normalized.Equals("/projects", StringComparison.OrdinalIgnoreCase) ||
+            normalized.StartsWith("/projects/", StringComparison.OrdinalIgnoreCase) ||
+            normalized.StartsWith("/workspace/", StringComparison.OrdinalIgnoreCase) ||
+            normalized.StartsWith("/project/", StringComparison.OrdinalIgnoreCase) ||
+            normalized.StartsWith("/owner/", StringComparison.OrdinalIgnoreCase);
 
         if (!allowedPrefix)
         {
@@ -503,9 +521,9 @@ public static class OwnerWorkspaceExtendedEndpoints
         }
 
         if (!string.IsNullOrWhiteSpace(expectedProjectId) &&
-            trimmed.StartsWith("/workspace/", StringComparison.OrdinalIgnoreCase))
+            normalized.StartsWith("/workspace/", StringComparison.OrdinalIgnoreCase))
         {
-            var parts = trimmed.Split('/', StringSplitOptions.RemoveEmptyEntries);
+            var parts = normalized.Split('/', StringSplitOptions.RemoveEmptyEntries);
             if (parts.Length >= 2 &&
                 !string.Equals(parts[1], expectedProjectId, StringComparison.OrdinalIgnoreCase))
             {
@@ -521,7 +539,7 @@ public static class OwnerWorkspaceExtendedEndpoints
             }
         }
 
-        return Results.Ok(new { valid = true, resolvedRoute = trimmed });
+        return Results.Ok(new { valid = true, resolvedRoute = normalized });
     }
 
     private static async Task<IResult> ListDocumentRevisions(

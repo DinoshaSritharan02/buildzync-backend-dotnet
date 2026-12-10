@@ -94,7 +94,12 @@ public sealed record ContractorDirectoryCard(
     string? CoverImageUrl,
     string? VerifiedScopeLabel,
     string VerificationState = "Verified",
-    bool IsFeaturedOnLanding = false);
+    bool IsFeaturedOnLanding = false,
+    string VerificationTier = "None",
+    string? CidaRegNo = null,
+    string? CidaSpecialty = null,
+    string? CidaExpiresAt = null,
+    bool IsCidaActive = false);
 
 public sealed record ContractorDirectoryResponse(
     bool PageApplied,

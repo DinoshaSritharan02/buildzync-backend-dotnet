@@ -105,7 +105,15 @@ public sealed record CompanyBoqEstimateRequest(
     string? RateMinorUnits = null,
     string? ClientOrganisationId = null,
     string? InvitationId = null,
-    string? DrawingUrl = null);
+    string? DrawingUrl = null,
+    string? BidStrategy = null,
+    bool? FlagAmbiguousAsUnpriced = null,
+    string? ScopeSummary = null,
+    string? ProjectTitle = null,
+    string? District = null,
+    string? Category = null,
+    string? SizeDescription = null,
+    string? BudgetSummary = null);
 
 public static class TenderCoreEndpoints
 {
@@ -2257,6 +2265,7 @@ public static class TenderCoreEndpoints
     private static async Task<IResult> AdvisoryDraftScope(
         HttpContext http,
         OwnerAdvisoryService advisory,
+        BuildZync.Application.Features.AiServices.IGeminiApiClient? gemini,
         CancellationToken cancellationToken)
     {
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
@@ -2268,7 +2277,88 @@ public static class TenderCoreEndpoints
         var location = req.Location ?? district;
         var description = req.OwnerDescription ?? req.Text;
         var locale = string.IsNullOrWhiteSpace(req.Locale) ? "en" : req.Locale.Trim();
+        var finishTier = string.IsNullOrWhiteSpace(req.FinishTier) ? "Semi-Luxury" : req.FinishTier.Trim();
         var workAreas = req.WorkAreas;
+
+        if (gemini is { IsConfigured: true }
+            && resolved.Actor is not null
+            && resolved.Actor.Role == ActorRole.Owner
+            && !string.IsNullOrWhiteSpace(description))
+        {
+            var langName = locale.ToLowerInvariant() switch
+            {
+                "ta" => "Tamil (with technical construction terms kept clear)",
+                "si" => "Sinhala (with technical construction terms kept clear)",
+                _ => "English"
+            };
+            var systemInstruction =
+                "You are BuildZync's Senior Quantity Surveyor & Construction Scope Architect for Sri Lanka (CIDA standards). " +
+                "Produce a thorough, practical, realistic construction project scope based strictly on the owner's input. " +
+                "Never invent binding contract prices or select a contractor. Respond with STRICT valid JSON only (no markdown fences).";
+            var prompt =
+                $"Owner Request: {description.Trim()}\n" +
+                $"Building Type: {projectType ?? "Residential"}\n" +
+                $"Finish Tier: {finishTier}\n" +
+                $"District / Location: {location ?? "Sri Lanka"}\n" +
+                $"Work Areas: {(workAreas is { Count: > 0 } ? string.Join(", ", workAreas) : "Full turnkey scope")}\n" +
+                $"Preferences: {(req.Preferences is { Count: > 0 } ? string.Join(", ", req.Preferences) : "None specified")}\n" +
+                $"Timeline Note: {req.TimelineNote ?? "Standard schedule"}\n" +
+                $"Output Language: {langName} (locale={locale})\n\n" +
+                "Return STRICT JSON with exact keys:\n" +
+                "{\n" +
+                "  \"detectedLanguage\": \"en|ta|si\",\n" +
+                "  \"summary\": \"1-2 sentence executive scope summary\",\n" +
+                "  \"generatedScope\": \"Well-structured multi-section CIDA-aligned construction scope covering Preliminaries & Site Prep, Substructure, Superstructure, Roofing, MEP (Electrical & Plumbing), Finishes, and Standard Exclusions\",\n" +
+                "  \"keyItems\": [\"5 to 8 concise trade/deliverable bullet items\"]\n" +
+                "}";
+
+            var raw = await gemini.GenerateContentAsync(prompt, systemInstruction, cancellationToken: cancellationToken);
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return Results.Problem(
+                    title: "ai-provider-failed",
+                    detail: gemini.LastErrorMessage ?? "Gemini AI could not generate the scope right now. Please check your Gemini API key and try again.",
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+
+            var cleaned = StripCodeFences(raw);
+            string generatedScope = cleaned;
+            string summary = $"AI-structured {finishTier} {projectType ?? "construction"} scope generated.";
+            string detectedLanguage = locale;
+            string[] keyItems = [];
+
+            try
+            {
+                using var parsed = JsonDocument.Parse(cleaned);
+                var root = parsed.RootElement;
+                if (root.TryGetProperty("generatedScope", out var gs) && gs.ValueKind == JsonValueKind.String)
+                    generatedScope = gs.GetString()?.Trim() ?? cleaned;
+                if (root.TryGetProperty("summary", out var sm) && sm.ValueKind == JsonValueKind.String)
+                    summary = sm.GetString()?.Trim() ?? summary;
+                if (root.TryGetProperty("detectedLanguage", out var dl) && dl.ValueKind == JsonValueKind.String)
+                    detectedLanguage = dl.GetString()?.Trim() ?? locale;
+                if (root.TryGetProperty("keyItems", out var ki) && ki.ValueKind == JsonValueKind.Array)
+                    keyItems = ki.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!.Trim()).Where(s => s.Length > 0).ToArray();
+            }
+            catch (JsonException)
+            {
+                keyItems = generatedScope.Split('\n', StringSplitOptions.RemoveEmptyEntries).Take(6).Select(l => l.Trim()).ToArray();
+            }
+
+            return JsonResult(StatusCodes.Status200OK, new
+            {
+                succeeded = true,
+                failure = (string?)null,
+                message = summary,
+                providerState = "gemini-live",
+                model = gemini.ModelId,
+                generatedScope,
+                detectedLanguage,
+                keyItems,
+                summary,
+                generatedAt = DateTimeOffset.UtcNow
+            });
+        }
 
         var result = await advisory.DraftScopeAsync(
             resolved.Actor,
@@ -2290,8 +2380,8 @@ public static class TenderCoreEndpoints
             return AdvisoryOutcomeToResult(false, result.Failure, result, http.TraceIdentifier);
         }
 
-        var keyItems = (result.Sections ?? []).Select(s => s.Text).ToArray();
-        var generatedScope = keyItems.Length > 0
+        var fallbackKeyItems = (result.Sections ?? []).Select(s => s.Text).ToArray();
+        var fallbackGeneratedScope = fallbackKeyItems.Length > 0
             ? string.Join("\n\n", (result.Sections ?? []).Select(s => $"[{s.Code}] {s.Text}"))
             : result.Message;
 
@@ -2303,9 +2393,9 @@ public static class TenderCoreEndpoints
             result.Disposition,
             result.Sections,
             result.Limitations,
-            generatedScope,
+            generatedScope = fallbackGeneratedScope,
             detectedLanguage = req.Locale ?? "en",
-            keyItems,
+            keyItems = fallbackKeyItems,
             summary = result.Message,
             generatedAt = DateTimeOffset.UtcNow
         });
@@ -2495,11 +2585,135 @@ public static class TenderCoreEndpoints
         string projectId,
         HttpContext http,
         CompanyVaultService vaultService,
+        BuildZyncDbContext db,
+        BuildZync.Application.Features.AiServices.IGeminiApiClient? gemini,
         CancellationToken cancellationToken)
     {
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
         var (ok, req) = await ReadJsonAsync<CompanyBoqEstimateRequest>(http.Request, cancellationToken);
         if (!ok || req is null) return ProblemResult("invalid-metadata", http.TraceIdentifier);
+
+        if (gemini is { IsConfigured: true }
+            && resolved.Actor is not null
+            && resolved.Actor.Role == ActorRole.ContractorPm
+            && string.IsNullOrWhiteSpace(req.ClientOrganisationId)
+            && string.IsNullOrWhiteSpace(req.DrawingUrl))
+        {
+            var user = await db.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Id == resolved.Actor.UserId, cancellationToken);
+            var org = user is null
+                ? null
+                : await db.Organisations.AsNoTracking().FirstOrDefaultAsync(
+                    o => o.Id == user.OrganisationId || o.OwnerPmUserId == user.Id,
+                    cancellationToken);
+            if (org is not null)
+            {
+                var project = await db.Projects.AsNoTracking().SingleOrDefaultAsync(p => p.Id == projectId, cancellationToken);
+                var vault = await db.Set<BuildZync.Domain.Modules.Administration.CompanyAiVault>().AsNoTracking()
+                    .FirstOrDefaultAsync(v => v.OrgId == org.Id && v.Status == "Active", cancellationToken);
+                var vaultDocs = vault is null
+                    ? Array.Empty<BuildZync.Domain.Modules.Administration.CompanyAiKnowledgeDoc>()
+                    : await db.Set<BuildZync.Domain.Modules.Administration.CompanyAiKnowledgeDoc>().AsNoTracking()
+                        .Where(d => d.OrgId == org.Id && d.VaultId == vault.Id)
+                        .OrderByDescending(d => d.CreatedAt)
+                        .Take(6)
+                        .ToArrayAsync(cancellationToken);
+                var latestVaultConfig = vault is null
+                    ? null
+                    : await db.Set<BuildZync.Domain.Modules.Administration.AuditLogEvent>().AsNoTracking()
+                        .Where(a => a.EntityType == "CompanyAiVault" && a.EntityId == vault.Id && a.AfterSnapshotJson != null)
+                        .OrderByDescending(a => a.OccurredAt)
+                        .Select(a => a.AfterSnapshotJson)
+                        .FirstOrDefaultAsync(cancellationToken);
+
+                var bidStrategy = string.IsNullOrWhiteSpace(req.BidStrategy) ? "Balanced" : req.BidStrategy.Trim();
+                var flagUnpriced = req.FlagAmbiguousAsUnpriced ?? false;
+                var projTitle = project?.Title ?? req.ProjectTitle ?? "Construction Project";
+                var projType = project?.ProjectType ?? req.Category ?? "Residential";
+                var projDistrict = project?.District ?? req.District ?? "Colombo";
+                var projScope = !string.IsNullOrWhiteSpace(req.ScopeSummary)
+                    ? req.ScopeSummary.Trim()
+                    : (!string.IsNullOrWhiteSpace(req.Assumptions) ? req.Assumptions.Trim() : $"{projTitle} ({projType} in {projDistrict})");
+                var projSize = !string.IsNullOrWhiteSpace(req.SizeDescription)
+                    ? req.SizeDescription.Trim()
+                    : "2,500 sq.ft";
+                var projBudget = !string.IsNullOrWhiteSpace(req.BudgetSummary)
+                    ? req.BudgetSummary.Trim()
+                    : (project?.BaselineBudgetMinorUnits is > 0 ? $"LKR {project.BaselineBudgetMinorUnits / 100.0m:N0}" : "Undisclosed");
+
+                var vaultContext = !string.IsNullOrWhiteSpace(latestVaultConfig)
+                    ? latestVaultConfig
+                    : $"Default Sri Lankan CIDA contractor rates (~7,200 LKR/sq.ft base, 10% margin, 8% overhead).";
+                var docContext = vaultDocs.Length > 0
+                    ? string.Join("; ", vaultDocs.Select(d => $"{d.DocumentTitle} ({d.DocType})"))
+                    : "None uploaded";
+
+                var systemInstruction =
+                    "You are BuildZync's Senior Sri Lankan Quantity Surveyor generating an itemized Bill of Quantities (BOQ) draft for a Contractor PM. " +
+                    "Ground your rates in the contractor's Company AI Vault profile and Sri Lankan LKR market pricing. " +
+                    "Respond with STRICT valid JSON only (no markdown fences).";
+                var prompt =
+                    $"Contractor Firm: {org.TradingName} (CIDA: {org.CidaGrade})\n" +
+                    $"Bid Strategy: {bidStrategy} (CompetitiveWin = tighter margin, Balanced = target margin, Conservative = higher contingency)\n" +
+                    $"Flag Ambiguous Items As Unpriced (null amountLkr): {flagUnpriced}\n" +
+                    $"Company AI Vault Pricing Profile: {vaultContext}\n" +
+                    $"Company Knowledge Docs: {docContext}\n\n" +
+                    $"Project Title: {projTitle}\n" +
+                    $"Category: {projType}\n" +
+                    $"District: {projDistrict}\n" +
+                    $"Estimated Area: {projSize}\n" +
+                    $"Owner Budget Hint: {projBudget}\n" +
+                    $"Scope & Assumptions: {projScope}\n\n" +
+                    "Generate 6 to 10 realistic trade-level BOQ line items tailored specifically to this project scope. " +
+                    "Return STRICT JSON with exact keys:\n" +
+                    "{\n" +
+                    "  \"estimatedSqFt\": 2500,\n" +
+                    "  \"directCostLkr\": 15000000,\n" +
+                    "  \"overheadAmountLkr\": 1200000,\n" +
+                    "  \"profitMarginAmountLkr\": 1500000,\n" +
+                    "  \"recommendedTotalLkr\": 17700000,\n" +
+                    "  \"effectiveMarginPct\": 10,\n" +
+                    "  \"recommendedMonths\": 9,\n" +
+                    "  \"companyDnaSummary\": \"1 sentence explaining how the firm's vault rates & strategy shaped this estimate\",\n" +
+                    "  \"budgetComparisonNote\": \"1 sentence comparing recommendedTotalLkr vs Owner budget (or null if undisclosed)\",\n" +
+                    "  \"suggestedClarificationQuestion\": \"1 practical technical RFI question the PM should ask the Owner before final submission\",\n" +
+                    "  \"inclusions\": [\"3-5 standard inclusions\"],\n" +
+                    "  \"exclusions\": [\"3-5 standard exclusions\"],\n" +
+                    "  \"lineItems\": [\n" +
+                    "    { \"id\": \"boq-1\", \"title\": \"Short Trade Title\", \"description\": \"Detailed spec\", \"quantity\": 1, \"unit\": \"Item\", \"unitRate\": 1500000, \"amountLkr\": 1500000 }\n" +
+                    "  ]\n" +
+                    "}";
+
+                var raw = await gemini.GenerateContentAsync(prompt, systemInstruction, cancellationToken: cancellationToken);
+                if (string.IsNullOrWhiteSpace(raw))
+                {
+                    return Results.Problem(
+                        title: "ai-provider-failed",
+                        detail: gemini.LastErrorMessage ?? "Gemini AI could not generate the BOQ draft right now.",
+                        statusCode: StatusCodes.Status503ServiceUnavailable);
+                }
+
+                var cleaned = StripCodeFences(raw);
+                try
+                {
+                    using var parsed = JsonDocument.Parse(cleaned);
+                    var root = parsed.RootElement;
+                    var parsedObj = JsonSerializer.Deserialize<Dictionary<string, object?>>(root.GetRawText(), Json) ?? [];
+                    parsedObj["orgId"] = org.Id;
+                    parsedObj["companyName"] = org.TradingName;
+                    parsedObj["bidStrategy"] = bidStrategy;
+                    parsedObj["providerState"] = "gemini-live";
+                    parsedObj["model"] = gemini.ModelId;
+                    return JsonResult(StatusCodes.Status200OK, parsedObj);
+                }
+                catch (JsonException)
+                {
+                    return Results.Problem(
+                        title: "ai-malformed-response",
+                        detail: "Gemini returned an invalid BOQ JSON structure. Please try generating again.",
+                        statusCode: StatusCodes.Status502BadGateway);
+                }
+            }
+        }
 
         var result = await vaultService.DraftBoqAsync(
             resolved.Actor,
@@ -2513,6 +2727,19 @@ public static class TenderCoreEndpoints
                 req.DrawingUrl),
             cancellationToken);
         return AdvisoryOutcomeToResult(result.Succeeded, result.Failure, result, http.TraceIdentifier);
+    }
+
+    private static string StripCodeFences(string raw)
+    {
+        var text = raw.Trim();
+        if (text.StartsWith("```", StringComparison.Ordinal))
+        {
+            var nl = text.IndexOf('\n');
+            if (nl >= 0) text = text[(nl + 1)..];
+            if (text.EndsWith("```", StringComparison.Ordinal)) text = text[..^3];
+            text = text.Trim();
+        }
+        return text;
     }
 
     private static async Task<(bool Authorized, Quotation? Quote, string? RecipientUserId)> ResolveClarificationAccessAsync(

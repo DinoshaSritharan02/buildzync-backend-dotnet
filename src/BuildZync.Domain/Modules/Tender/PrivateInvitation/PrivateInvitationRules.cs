@@ -14,6 +14,15 @@ public static class PrivateInvitationRules
             return false;
         }
 
+        // 3-Tier Trust Badge model: IdentityVerified, BusinessVerified, and CidaVerified remain eligible
+        // (an expired CIDA certificate auto-downgrades to BusinessVerified rather than hiding the contractor).
+        var storedTier = ContractorVerificationTiers.Normalize(organisation.VerificationTier);
+        if (storedTier != ContractorVerificationTiers.None)
+        {
+            return true;
+        }
+
+        // Legacy fallback for organisations without an explicit VerificationTier
         return organisation.VerificationExpiresAt is not DateOnly expiry || expiry >= asOf;
     }
 
@@ -28,11 +37,13 @@ public static class PrivateInvitationRules
         var cards = organisations
             .Where(organisation => IsEligible(organisation, asOf))
             .Where(organisation => !filter.FeaturedOnly || organisation.FeaturedOnLanding)
-            .Where(organisation => district is null || organisation.ServiceDistricts.Contains(district, StringComparer.Ordinal))
-            .Where(organisation => grade is null || string.Equals(organisation.CidaGrade, grade, StringComparison.Ordinal))
+            .Where(organisation => district is null
+                || organisation.ServiceDistricts.Contains("All Island", StringComparer.OrdinalIgnoreCase)
+                || organisation.ServiceDistricts.Contains(district, StringComparer.OrdinalIgnoreCase))
+            .Where(organisation => grade is null || (organisation.GetEffectiveVerificationTier(asOf) == ContractorVerificationTiers.CidaVerified && string.Equals(organisation.CidaGrade, grade, StringComparison.Ordinal)))
             .Where(organisation => category is null || organisation.ServiceCategories.Contains(category, StringComparer.Ordinal))
             .OrderBy(organisation => organisation.Id, StringComparer.Ordinal)
-            .Select(ToPublicCard)
+            .Select(organisation => ToPublicCard(organisation, asOf))
             .ToArray();
         return PrivateInvitationOutcome.Found(cards);
     }
@@ -402,11 +413,21 @@ public static class PrivateInvitationRules
         return PrivateInvitationOutcome.Visible([]);
     }
 
-    private static ContractorPublicCard ToPublicCard(Organisation organisation) =>
-        new(
+    private static ContractorPublicCard ToPublicCard(Organisation organisation, DateOnly asOf)
+    {
+        var effectiveTier = organisation.GetEffectiveVerificationTier(asOf);
+        var isCidaActive = effectiveTier == ContractorVerificationTiers.CidaVerified;
+        var effectiveGrade = isCidaActive ? organisation.CidaGrade : string.Empty;
+        var effectiveScope = organisation.IsCidaExpired(asOf)
+            ? ContractorVerificationTiers.DefaultScopeLabel(ContractorVerificationTiers.BusinessVerified)
+            : (!string.IsNullOrWhiteSpace(organisation.VerifiedScopeLabel)
+                ? organisation.VerifiedScopeLabel
+                : ContractorVerificationTiers.DefaultScopeLabel(effectiveTier, effectiveGrade));
+
+        return new ContractorPublicCard(
             organisation.Id,
             organisation.TradingName,
-            organisation.CidaGrade,
+            effectiveGrade,
             organisation.LocationSummary,
             organisation.ServiceCategories.ToArray(),
             organisation.ServiceDistricts.ToArray(),
@@ -418,9 +439,15 @@ public static class PrivateInvitationRules
             organisation.Bio,
             organisation.ThumbnailUrl,
             organisation.CoverImageUrl,
-            organisation.VerifiedScopeLabel,
+            effectiveScope,
             organisation.VerificationState,
-            organisation.FeaturedOnLanding);
+            organisation.FeaturedOnLanding,
+            effectiveTier,
+            isCidaActive ? organisation.CidaRegNo : null,
+            isCidaActive ? organisation.CidaSpecialty : null,
+            (organisation.CidaExpiresAt ?? organisation.VerificationExpiresAt)?.ToString("yyyy-MM-dd"),
+            isCidaActive);
+    }
 
     private static TenderInvitation Copy(TenderInvitation source) => new()
     {

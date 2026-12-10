@@ -51,7 +51,9 @@ public static class ContractorOperationsEndpoints
 
         ops.MapGet("/v1/contractor/dashboard", GetDashboard);
         ops.MapGet("/v1/contractor/projects", ListProjects);
+        ops.MapPost("/v1/contractor/projects", CreateContractorProject);
         ops.MapGet("/v1/contractor/projects/{projectId}", GetProjectWorkspace);
+        ops.MapPost("/v1/contractor/projects/{projectId}/owner-invite", UpdateProjectOwnerInvite);
 
         ops.MapGet("/v1/contractor/clients/kpis", GetClientKpis);
         ops.MapGet("/v1/contractor/clients/{clientKey}/finance", GetClientFinance);
@@ -360,10 +362,12 @@ public static class ContractorOperationsEndpoints
         var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => projIds.Contains(t.ProjectId)).ToListAsync(ct);
 
         var coverUrls = await TenderCoreEndpoints.ResolveProjectCoverUrlsAsync(projIds, http, db, storage, ct);
+        var invitesByProj = await PrivateProjectLinkingHelper.LoadLatestInvitesByProjectAsync(db, projIds, ct);
 
         var items = projects.Select(p =>
         {
             User? owner = p.OwnerUserId is not null && owners.TryGetValue(p.OwnerUserId, out var o) ? o : null;
+            invitesByProj.TryGetValue(p.Id, out var invite);
             var pMilestones = listMilestones.Where(m => m.ProjectId == p.Id).ToList();
             var pTasks = tasks.Where(t => t.ProjectId == p.Id).ToList();
             var progress = (int)Math.Round(ProjectProgressCalculator.Compute(p.Status, pMilestones, pTasks).ReportedProgress);
@@ -374,10 +378,19 @@ public static class ContractorOperationsEndpoints
             {
                 id = p.Id,
                 name = p.Title,
-                clientName = owner?.FullName ?? "Private Owner",
-                clientContactEmail = owner?.Email ?? string.Empty,
+                clientName = owner?.FullName
+                    ?? (!string.IsNullOrWhiteSpace(invite?.InvitedOwnerName)
+                        ? $"{invite.InvitedOwnerName} (Pending Link)"
+                        : p.OriginType == "ContractorOriginated"
+                            ? "Owner Link Pending"
+                            : "Private Owner"),
+                clientContactEmail = owner?.Email ?? invite?.InvitedOwnerEmail ?? string.Empty,
                 district = p.District,
                 location = p.Location,
+                originType = p.OriginType == "ContractorOriginated" ? "ContractorOriginated" : "OwnerProject",
+                privateOwnerLinkStatus = p.PrivateOwnerLinkStatus,
+                inviteCode = invite?.InviteCode,
+                invitedOwnerEmail = invite?.InvitedOwnerEmail,
                 status = normalizedStatus,
                 contractValueMinorUnits = p.ApprovedContractMinorUnits.ToString(),
                 currency = "LKR",
@@ -441,6 +454,8 @@ public static class ContractorOperationsEndpoints
 
         var wsCoverUrls = await TenderCoreEndpoints.ResolveProjectCoverUrlsAsync([project.Id], http, db, storage, ct);
         wsCoverUrls.TryGetValue(project.Id, out var wsCoverUrl);
+        var wsInvites = await PrivateProjectLinkingHelper.LoadLatestInvitesByProjectAsync(db, [project.Id], ct);
+        wsInvites.TryGetValue(project.Id, out var wsInvite);
 
         return Results.Ok(new
         {
@@ -448,10 +463,19 @@ public static class ContractorOperationsEndpoints
             {
                 id = project.Id,
                 name = project.Title,
-                clientName = owner?.FullName ?? "Owner",
-                clientContactEmail = owner?.Email ?? string.Empty,
+                clientName = owner?.FullName
+                    ?? (!string.IsNullOrWhiteSpace(wsInvite?.InvitedOwnerName)
+                        ? $"{wsInvite.InvitedOwnerName} (Pending Link)"
+                        : project.OriginType == "ContractorOriginated"
+                            ? "Owner Link Pending"
+                            : "Owner"),
+                clientContactEmail = owner?.Email ?? wsInvite?.InvitedOwnerEmail ?? string.Empty,
                 district = project.District,
                 location = project.Location,
+                originType = project.OriginType == "ContractorOriginated" ? "ContractorOriginated" : "OwnerProject",
+                privateOwnerLinkStatus = project.PrivateOwnerLinkStatus,
+                inviteCode = wsInvite?.InviteCode,
+                invitedOwnerEmail = wsInvite?.InvitedOwnerEmail,
                 status = NormalizeProjectStatus(project.Status),
                 contractValueMinorUnits = project.ApprovedContractMinorUnits.ToString(),
                 baselineContractLkr = (project.BaselineBudgetMinorUnits ?? project.ApprovedContractMinorUnits) / 100m,
@@ -1016,7 +1040,9 @@ public static class ContractorOperationsEndpoints
                         ? $"Material Full Payment {c.ClaimNumber}"
                         : string.Equals(c.ClaimType, "LabourDraw", StringComparison.OrdinalIgnoreCase)
                             ? $"Milestone Salary Claim {c.ClaimNumber}"
-                            : $"Interim Valuation {c.ClaimNumber}",
+                            : c.VariationAmountMinorUnits > 0 && c.BaseAmountMinorUnits == 0
+                                ? $"Variation Extra Claim {c.ClaimNumber}"
+                                : $"Interim Valuation {c.ClaimNumber}",
                     supportingEvidenceTitle = $"{c.ClaimNumber} Breakdown & Sign-Off",
                     evidenceFiles = Array.Empty<string>(),
                     claimAmountLkr = claimedLkr,
@@ -1146,12 +1172,21 @@ public static class ContractorOperationsEndpoints
             var msTasks = await db.Set<ProjectTask>().AsNoTracking()
                 .Where(t => t.ProjectId == projectId && t.MilestoneId == milestoneId)
                 .ToListAsync(ct);
-            if (msTasks.Count > 0 && !msTasks.Any(t => t.CompletionPct > 0 || t.SupervisorSignedOff || t.PublishedToOwner || t.OwnerAccepted))
+            var hasWbsProgress = msTasks.Count == 0
+                || msTasks.Any(t => t.CompletionPct > 0 || t.SupervisorSignedOff || t.PublishedToOwner || t.OwnerAccepted);
+            if (!hasWbsProgress)
             {
-                return Results.Conflict(new
+                var hasAttendance = await db.Set<AttendanceRecord>().AsNoTracking()
+                    .AnyAsync(a => a.ProjectId == projectId && a.IsPresent && (a.MilestoneId == null || a.MilestoneId == milestoneId), ct);
+                var hasLockedMuster = await db.Set<AttendanceMusterVerification>().AsNoTracking()
+                    .AnyAsync(m => m.ProjectId == projectId && m.VerificationStatus == "VerifiedLocked", ct);
+                if (!hasAttendance && !hasLockedMuster)
                 {
-                    error = "At least one WBS task in this milestone must have completed/verified execution progress before requesting a Labour Salary Draw."
-                });
+                    return Results.Conflict(new
+                    {
+                        error = "At least one WBS task must have progress or workers must have logged daily attendance before requesting a Labour Salary Draw."
+                    });
+                }
             }
         }
 
@@ -1589,7 +1624,45 @@ public static class ContractorOperationsEndpoints
         var receipts = await db.Set<MaterialReceipt>().AsNoTracking().Where(r => r.ProjectId == projectId).OrderByDescending(r => r.CreatedAt).ToListAsync(ct);
         var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => t.ProjectId == projectId).ToDictionaryAsync(t => t.Id, ct);
         var milestones = await db.Set<Milestone>().AsNoTracking().Where(m => m.ProjectId == projectId).ToDictionaryAsync(m => m.Id, m => m.Title, ct);
-        var claimStatuses = await db.Set<MilestoneClaim>().AsNoTracking().Where(c => c.ProjectId == projectId).ToDictionaryAsync(c => c.Id, c => c.Status, ct);
+        var linkedClaimIds = requests
+            .Where(r => !string.IsNullOrWhiteSpace(r.LinkedClaimId))
+            .Select(r => r.LinkedClaimId!)
+            .Distinct()
+            .ToArray();
+        var claimsById = linkedClaimIds.Length == 0
+            ? new Dictionary<string, MilestoneClaim>()
+            : await db.Set<MilestoneClaim>().AsNoTracking()
+                .Where(c => c.ProjectId == projectId && linkedClaimIds.Contains(c.Id))
+                .ToDictionaryAsync(c => c.Id, ct);
+        var claimStatuses = claimsById.ToDictionary(kv => kv.Key, kv => kv.Value.Status);
+        var claimAmountsLkr = isSupervisor
+            ? new Dictionary<string, decimal>()
+            : claimsById.ToDictionary(kv => kv.Key, kv => kv.Value.TotalClaimedMinorUnits / 100m);
+        var claimPayments = (isSupervisor || linkedClaimIds.Length == 0)
+            ? new List<ExternalPaymentRecord>()
+            : await db.Set<ExternalPaymentRecord>().AsNoTracking()
+                .Where(p => p.ProjectId == projectId && linkedClaimIds.Contains(p.ClaimId))
+                .OrderByDescending(p => p.CreatedAt)
+                .ToListAsync(ct);
+        var procSlipAssetIds = claimPayments
+            .Where(p => !string.IsNullOrWhiteSpace(p.SlipFileAssetId))
+            .Select(p => p.SlipFileAssetId!)
+            .Distinct()
+            .ToArray();
+        var procSlipAssets = procSlipAssetIds.Length == 0
+            ? new Dictionary<string, FileAsset>()
+            : await db.Set<FileAsset>().AsNoTracking()
+                .Where(a => procSlipAssetIds.Contains(a.Id))
+                .ToDictionaryAsync(a => a.Id, ct);
+        var claimRemittances = claimPayments
+            .GroupBy(p => p.ClaimId)
+            .ToDictionary(
+                g => g.Key,
+                g =>
+                {
+                    var picked = g.FirstOrDefault(p => p.PmVerificationStatus != "Verified") ?? g.First();
+                    return MapRemittanceDto(picked, procSlipAssets);
+                });
         var decisions = await db.Set<OwnerDecisionItem>().AsNoTracking().Where(d => d.ProjectId == projectId).OrderByDescending(d => d.CreatedAt).ToListAsync(ct);
         var decisionIds = decisions.Select(d => d.Id).ToArray();
         var decisionOptions = decisionIds.Length == 0
@@ -1603,7 +1676,7 @@ public static class ContractorOperationsEndpoints
         var vendorLookup = vendors.ToDictionary(v => v.Id, v => v.VendorName);
         var poLookup = pos.ToDictionary(p => p.Id);
 
-        var mappedRequests = requests.Select(r => MapMaterialRequestDto(r, users, tasks, milestones, claimStatuses)).ToArray();
+        var mappedRequests = requests.Select(r => MapMaterialRequestDto(r, users, tasks, milestones, claimStatuses, claimAmountsLkr, claimRemittances)).ToArray();
         var mappedPos = pos.Select(po => MapPurchaseOrderDto(po, vendorLookup, users, receipts, isSupervisor, milestones)).ToArray();
         var mappedReceipts = receipts.Select(rc => MapMaterialReceiptDto(rc, poLookup, users)).ToArray();
         var mappedDecisions = decisions.Select(d =>
@@ -1805,7 +1878,9 @@ public static class ContractorOperationsEndpoints
 
         var isSupervisor = actor.Role == ActorRole.SiteSupervisor;
         var rows = await db.Set<Notification>().AsNoTracking()
-            .Where(n => n.RecipientUserId == actor.UserId)
+            .Where(n => n.RecipientUserId == actor.UserId
+                && n.Category != "ChatOutbox"
+                && n.Category != "AnnouncementDelivery")
             .OrderByDescending(n => n.CreatedAt)
             .Take(50)
             .ToListAsync(ct);
@@ -1813,6 +1888,17 @@ public static class ContractorOperationsEndpoints
         var items = rows.Select(n =>
         {
             var route = n.DeepLinkRoute ?? (isSupervisor ? "/supervisor/dashboard" : "/contractor/dashboard");
+            if (!isSupervisor)
+            {
+                if (route.StartsWith("/tenders/", StringComparison.OrdinalIgnoreCase) || route.Equals("/tenders", StringComparison.OrdinalIgnoreCase))
+                {
+                    route = "/contractor/tenders";
+                }
+                else if (route.StartsWith("/projects/", StringComparison.OrdinalIgnoreCase))
+                {
+                    route = "/contractor" + route;
+                }
+            }
             if (isSupervisor && (route.Contains("finance", StringComparison.OrdinalIgnoreCase)
                 || route.Contains("variation", StringComparison.OrdinalIgnoreCase)
                 || route.Contains("tenders", StringComparison.OrdinalIgnoreCase)
@@ -2077,7 +2163,9 @@ public static class ContractorOperationsEndpoints
         Dictionary<string, string> users,
         Dictionary<string, ProjectTask>? tasks = null,
         Dictionary<string, string>? milestones = null,
-        Dictionary<string, string>? claimStatuses = null)
+        Dictionary<string, string>? claimStatuses = null,
+        Dictionary<string, decimal>? claimAmountsLkr = null,
+        Dictionary<string, object>? claimRemittances = null)
     {
         ProjectTask? task = null;
         if (tasks is not null) tasks.TryGetValue(r.TaskId, out task);
@@ -2085,6 +2173,12 @@ public static class ContractorOperationsEndpoints
         var milestoneTitle = milestoneId is not null && milestones is not null && milestones.TryGetValue(milestoneId, out var mt) ? mt : null;
         var advanceClaimStatus = !string.IsNullOrWhiteSpace(r.LinkedClaimId) && claimStatuses is not null && claimStatuses.TryGetValue(r.LinkedClaimId, out var cs)
             ? cs
+            : null;
+        decimal? advanceClaimAmountLkr = !string.IsNullOrWhiteSpace(r.LinkedClaimId) && claimAmountsLkr is not null && claimAmountsLkr.TryGetValue(r.LinkedClaimId, out var ca)
+            ? ca
+            : null;
+        object? advanceRemittance = !string.IsNullOrWhiteSpace(r.LinkedClaimId) && claimRemittances is not null && claimRemittances.TryGetValue(r.LinkedClaimId, out var cr)
+            ? cr
             : null;
         return new
         {
@@ -2110,7 +2204,9 @@ public static class ContractorOperationsEndpoints
             selectionStatus = r.SelectionStatus,
             selectedOptionName = r.SelectedOptionName,
             linkedClaimId = r.LinkedClaimId,
-            advanceClaimStatus
+            advanceClaimStatus,
+            advanceClaimAmountLkr,
+            advanceRemittance
         };
     }
 
@@ -2689,5 +2785,362 @@ public static class ContractorOperationsEndpoints
             ));
         }
         return result;
+    }
+
+    private sealed record ContractorCreateProjectMilestoneInput(
+        string? Title,
+        long PlannedAmountMinorUnits,
+        string? TargetDate);
+
+    private sealed record ContractorCreateProjectInput(
+        string? Title,
+        string? ProjectType,
+        string? Location,
+        string? District,
+        string? StartDate,
+        string? ExpectedCompletionDate,
+        long ApprovedContractMinorUnits,
+        decimal? RetentionPct,
+        int? DefectLiabilityMonths,
+        string? PaymentTermsText,
+        string? OwnerEmail,
+        string? OwnerName,
+        string? OwnerPhone,
+        ContractorCreateProjectMilestoneInput[]? Milestones);
+
+    private sealed record UpdateOwnerInviteInput(
+        string? OwnerEmail,
+        string? OwnerName,
+        string? OwnerPhone,
+        bool RegenerateCode = false);
+
+    private static async Task<IResult> CreateContractorProject(
+        HttpContext http,
+        BuildZyncDbContext db,
+        CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null || actor is null) return error!;
+        if (string.IsNullOrWhiteSpace(orgId)) return Results.Forbid();
+
+        var org = await db.Organisations.AsNoTracking().FirstOrDefaultAsync(o => o.Id == orgId, ct);
+        if (org is null) return Results.Forbid();
+        if (string.Equals(org.AccountStatus, "Suspended", StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.Json(new { title = "Organisation Suspended", detail = "Suspended organisations cannot create new projects." }, statusCode: 403);
+        }
+
+        var input = await http.Request.ReadFromJsonAsync<ContractorCreateProjectInput>(ct);
+        if (input is null
+            || string.IsNullOrWhiteSpace(input.Title)
+            || string.IsNullOrWhiteSpace(input.Location)
+            || string.IsNullOrWhiteSpace(input.District)
+            || input.ApprovedContractMinorUnits <= 0)
+        {
+            return Results.BadRequest(new { error = "title, location, district, and positive approvedContractMinorUnits are required." });
+        }
+
+        var milestoneInputs = (input.Milestones ?? [])
+            .Where(m => !string.IsNullOrWhiteSpace(m.Title))
+            .ToList();
+        if (milestoneInputs.Count == 0)
+        {
+            return Results.BadRequest(new { error = "At least one initial milestone stage is required for WBS execution." });
+        }
+
+        var retentionPct = input.RetentionPct ?? RetentionPolicyCalculator.DefaultRetentionPct;
+        if (retentionPct < 0m || retentionPct > 25m)
+        {
+            return Results.BadRequest(new { error = "retentionPct must be between 0 and 25." });
+        }
+
+        var dlpMonths = input.DefectLiabilityMonths ?? RetentionPolicyCalculator.DefaultDefectLiabilityMonths;
+        if (dlpMonths < 0 || dlpMonths > 60)
+        {
+            return Results.BadRequest(new { error = "defectLiabilityMonths must be between 0 and 60." });
+        }
+
+        var now = DateTimeOffset.UtcNow;
+        var today = DateOnly.FromDateTime(now.UtcDateTime);
+        var startDate = DateOnly.TryParse(input.StartDate, out var parsedStart) ? parsedStart : today;
+        var endDate = DateOnly.TryParse(input.ExpectedCompletionDate, out var parsedEnd) && parsedEnd >= startDate
+            ? parsedEnd
+            : startDate.AddMonths(8);
+        var handoverMonths = Math.Max(1, ((endDate.Year - startDate.Year) * 12) + (endDate.Month - startDate.Month));
+
+        var normalizedEmail = string.IsNullOrWhiteSpace(input.OwnerEmail)
+            ? null
+            : input.OwnerEmail.Trim().ToLowerInvariant();
+        User? matchedOwner = null;
+        if (normalizedEmail is not null)
+        {
+            matchedOwner = await db.Users.AsNoTracking()
+                .FirstOrDefaultAsync(u =>
+                    u.Email.ToLower() == normalizedEmail
+                    && u.AccountCategory == AccountCategories.ProjectOwner
+                    && u.AccountState == AccountStates.Active, ct);
+        }
+
+        var inviteStatus = matchedOwner is not null ? "PendingOwnerLink" : "PendingClaim";
+        var projectId = "prj_" + Guid.NewGuid().ToString("N")[..14];
+        var projectCode = "CTR-" + Guid.NewGuid().ToString("N")[..6].ToUpperInvariant();
+        var inviteCode = await PrivateProjectLinkingHelper.GenerateUniqueInviteCodeAsync(db, ct);
+
+        var project = new Project
+        {
+            Id = projectId,
+            OwnerUserId = null,
+            AwardedContractorOrgId = orgId,
+            Title = input.Title.Trim(),
+            ProjectCode = projectCode,
+            ProjectType = string.IsNullOrWhiteSpace(input.ProjectType) ? "Residential" : input.ProjectType.Trim(),
+            Location = input.Location.Trim(),
+            District = input.District.Trim(),
+            StartDate = startDate,
+            ExpectedCompletionDate = endDate,
+            RequestedHandoverMonths = handoverMonths,
+            CurrentPhase = "Execution",
+            BaselineBudgetMinorUnits = input.ApprovedContractMinorUnits,
+            ApprovedContractMinorUnits = input.ApprovedContractMinorUnits,
+            TotalPaidMinorUnits = 0,
+            Status = "ACTIVE",
+            DraftReadinessPct = 100,
+            IsPrivateTender = true,
+            CreatedAt = now,
+            UpdatedAt = now,
+            OriginType = "ContractorOriginated",
+            PrivateOwnerLinkStatus = inviteStatus,
+            OwnerRequiredStartDate = startDate
+        };
+        db.Projects.Add(project);
+
+        var wp = new WorkPackage
+        {
+            Id = "wp_" + Guid.NewGuid().ToString("N")[..14],
+            ProjectId = projectId,
+            Code = "WP-01",
+            Title = "Primary Execution Package",
+            Description = "Contractor-originated baseline work breakdown structure.",
+            DisplayOrder = 1,
+            CreatedAt = now
+        };
+        db.Set<WorkPackage>().Add(wp);
+
+        var totalMilestonePlanned = milestoneInputs.Sum(m => Math.Max(0L, m.PlannedAmountMinorUnits));
+        var fallbackWeight = Math.Round(100m / milestoneInputs.Count, 2);
+        for (var i = 0; i < milestoneInputs.Count; i++)
+        {
+            var mIn = milestoneInputs[i];
+            var mPlanned = mIn.PlannedAmountMinorUnits > 0
+                ? mIn.PlannedAmountMinorUnits
+                : input.ApprovedContractMinorUnits / milestoneInputs.Count;
+            var weight = totalMilestonePlanned > 0
+                ? Math.Round((decimal)mPlanned * 100m / totalMilestonePlanned, 2)
+                : fallbackWeight;
+            var targetDate = DateOnly.TryParse(mIn.TargetDate, out var parsedMsDate)
+                ? parsedMsDate
+                : startDate.AddMonths(Math.Max(1, (int)Math.Ceiling((double)(i + 1) * handoverMonths / milestoneInputs.Count)));
+
+            db.Set<Milestone>().Add(new Milestone
+            {
+                Id = "ms_" + Guid.NewGuid().ToString("N")[..14],
+                ProjectId = projectId,
+                WorkPackageId = wp.Id,
+                Title = mIn.Title!.Trim(),
+                SequenceOrder = i + 1,
+                WeightPercentage = weight,
+                TargetDate = targetDate,
+                Status = "Pending",
+                PlannedAmountMinorUnits = mPlanned,
+                TotalClaimableAmountMinorUnits = mPlanned,
+                CreatedAt = now
+            });
+        }
+
+        var inviteRecord = new PrivateProjectInviteRecord
+        {
+            Id = "pinv_" + Guid.NewGuid().ToString("N")[..14],
+            ProjectId = projectId,
+            OrgId = orgId,
+            CreatedByUserId = actor.UserId,
+            InviteCode = inviteCode,
+            InvitedOwnerEmail = normalizedEmail,
+            InvitedOwnerName = input.OwnerName?.Trim(),
+            InvitedOwnerPhone = input.OwnerPhone?.Trim(),
+            RetentionPct = retentionPct,
+            DefectLiabilityMonths = dlpMonths,
+            PaymentTermsText = input.PaymentTermsText?.Trim(),
+            Status = inviteStatus,
+            ExpiresAt = now.AddDays(90),
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+
+        db.Set<ProjectStatusHistory>().Add(new ProjectStatusHistory
+        {
+            Id = inviteRecord.Id,
+            ProjectId = projectId,
+            PreviousStatus = PrivateProjectLinkingHelper.HistoryKindActive,
+            NewStatus = inviteCode,
+            ChangedByUserId = actor.UserId,
+            ReasonOrNotes = PrivateProjectLinkingHelper.SerializePayload(inviteRecord),
+            CreatedAt = now
+        });
+
+        if (matchedOwner is not null)
+        {
+            db.Set<Notification>().Add(new Notification
+            {
+                Id = "ntf_" + Guid.NewGuid().ToString("N")[..14],
+                RecipientUserId = matchedOwner.Id,
+                Category = "ProjectInvite",
+                Title = "Project Workspace Invitation",
+                Body = $"{org.TradingName} invited you to connect to {project.Title} ({projectCode}). Review & accept in My Projects.",
+                DeepLinkRoute = "/projects",
+                ProjectId = projectId,
+                SourceEntityType = "Project",
+                SourceEntityId = projectId,
+                CreatedAt = now
+            });
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        return Results.Created($"/v1/contractor/projects/{projectId}", new
+        {
+            id = project.Id,
+            projectCode = project.ProjectCode,
+            name = project.Title,
+            clientName = matchedOwner?.FullName ?? input.OwnerName?.Trim() ?? "Owner Link Pending",
+            clientContactEmail = normalizedEmail ?? string.Empty,
+            district = project.District,
+            location = project.Location,
+            originType = "ContractorOriginated",
+            privateOwnerLinkStatus = inviteStatus,
+            inviteCode,
+            invitedOwnerEmail = normalizedEmail,
+            status = "ACTIVE",
+            contractValueMinorUnits = project.ApprovedContractMinorUnits.ToString(),
+            currency = "LKR",
+            startDate = startDate.ToString("yyyy-MM-dd"),
+            targetCompletionDate = endDate.ToString("yyyy-MM-dd"),
+            progressPercentage = 0,
+            organisationId = orgId,
+            milestonesCreated = milestoneInputs.Count
+        });
+    }
+
+    private static async Task<IResult> UpdateProjectOwnerInvite(
+        string projectId,
+        HttpContext http,
+        BuildZyncDbContext db,
+        CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null || actor is null) return error!;
+        if (string.IsNullOrWhiteSpace(orgId)) return Results.Forbid();
+
+        var project = await db.Projects.FirstOrDefaultAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct);
+        if (project is null) return Results.NotFound();
+        if (!string.IsNullOrWhiteSpace(project.OwnerUserId))
+        {
+            return Results.Conflict(new { error = "An Owner account is already linked to this project." });
+        }
+
+        var input = await http.Request.ReadFromJsonAsync<UpdateOwnerInviteInput>(ct);
+        if (input is null) return Results.BadRequest(new { error = "Invite details are required." });
+
+        var org = await db.Organisations.AsNoTracking().FirstOrDefaultAsync(o => o.Id == orgId, ct);
+        var existingRows = await db.Set<ProjectStatusHistory>()
+            .Where(h => h.ProjectId == projectId && h.PreviousStatus == PrivateProjectLinkingHelper.HistoryKindActive)
+            .OrderByDescending(h => h.CreatedAt)
+            .ToListAsync(ct);
+
+        var latestPayload = existingRows.Select(r => PrivateProjectLinkingHelper.TryDeserialize(r.ReasonOrNotes)).FirstOrDefault(p => p is not null);
+        var now = DateTimeOffset.UtcNow;
+
+        foreach (var old in existingRows)
+        {
+            old.PreviousStatus = PrivateProjectLinkingHelper.HistoryKindSuperseded;
+        }
+
+        var normalizedEmail = string.IsNullOrWhiteSpace(input.OwnerEmail)
+            ? latestPayload?.InvitedOwnerEmail
+            : input.OwnerEmail.Trim().ToLowerInvariant();
+        User? matchedOwner = null;
+        if (!string.IsNullOrWhiteSpace(normalizedEmail))
+        {
+            matchedOwner = await db.Users.AsNoTracking()
+                .FirstOrDefaultAsync(u =>
+                    u.Email.ToLower() == normalizedEmail
+                    && u.AccountCategory == AccountCategories.ProjectOwner
+                    && u.AccountState == AccountStates.Active, ct);
+        }
+
+        var code = input.RegenerateCode || string.IsNullOrWhiteSpace(latestPayload?.InviteCode)
+            ? await PrivateProjectLinkingHelper.GenerateUniqueInviteCodeAsync(db, ct)
+            : latestPayload!.InviteCode;
+
+        var status = matchedOwner is not null ? "PendingOwnerLink" : "PendingClaim";
+        var updatedInvite = new PrivateProjectInviteRecord
+        {
+            Id = "pinv_" + Guid.NewGuid().ToString("N")[..14],
+            ProjectId = projectId,
+            OrgId = orgId,
+            CreatedByUserId = actor.UserId,
+            InviteCode = code,
+            InvitedOwnerEmail = normalizedEmail,
+            InvitedOwnerName = input.OwnerName?.Trim() ?? latestPayload?.InvitedOwnerName,
+            InvitedOwnerPhone = input.OwnerPhone?.Trim() ?? latestPayload?.InvitedOwnerPhone,
+            RetentionPct = latestPayload?.RetentionPct ?? RetentionPolicyCalculator.DefaultRetentionPct,
+            DefectLiabilityMonths = latestPayload?.DefectLiabilityMonths ?? RetentionPolicyCalculator.DefaultDefectLiabilityMonths,
+            PaymentTermsText = latestPayload?.PaymentTermsText,
+            Status = status,
+            ExpiresAt = now.AddDays(90),
+            CreatedAt = now,
+            UpdatedAt = now
+        };
+
+        project.PrivateOwnerLinkStatus = status;
+        project.UpdatedAt = now;
+        project.RowVersion += 1;
+
+        db.Set<ProjectStatusHistory>().Add(new ProjectStatusHistory
+        {
+            Id = updatedInvite.Id,
+            ProjectId = projectId,
+            PreviousStatus = PrivateProjectLinkingHelper.HistoryKindActive,
+            NewStatus = code,
+            ChangedByUserId = actor.UserId,
+            ReasonOrNotes = PrivateProjectLinkingHelper.SerializePayload(updatedInvite),
+            CreatedAt = now
+        });
+
+        if (matchedOwner is not null)
+        {
+            db.Set<Notification>().Add(new Notification
+            {
+                Id = "ntf_" + Guid.NewGuid().ToString("N")[..14],
+                RecipientUserId = matchedOwner.Id,
+                Category = "ProjectInvite",
+                Title = "Project Workspace Invitation",
+                Body = $"{org?.TradingName ?? "Contractor"} invited you to connect to {project.Title} ({project.ProjectCode}).",
+                DeepLinkRoute = "/projects",
+                ProjectId = projectId,
+                SourceEntityType = "Project",
+                SourceEntityId = projectId,
+                CreatedAt = now
+            });
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        return Results.Ok(new
+        {
+            projectId,
+            privateOwnerLinkStatus = status,
+            inviteCode = code,
+            invitedOwnerEmail = normalizedEmail
+        });
     }
 }

@@ -13,7 +13,7 @@ public class GeminiOptions
 
     public string ApiKey { get; set; } = string.Empty;
 
-    public string Model { get; set; } = "gemini-3.5-flash-lite";
+    public string Model { get; set; } = "gemini-2.5-flash";
 
     public string Endpoint { get; set; } = "https://generativelanguage.googleapis.com/v1beta";
 
@@ -150,7 +150,7 @@ public class GeminiApiClient : IGeminiApiClient
                 };
             }
 
-            var candidateModels = new[] { _options.Model, "gemini-3.1-flash-lite", "gemini-3.5-flash-lite", "gemini-3.5-flash" }
+            var candidateModels = new[] { _options.Model, "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash" }
                 .Where(m => !string.IsNullOrWhiteSpace(m))
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .ToArray();
@@ -163,7 +163,7 @@ public class GeminiApiClient : IGeminiApiClient
                 var url = $"{_options.Endpoint.TrimEnd('/')}/models/{model}:generateContent";
 
                 using var attemptCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                attemptCts.CancelAfter(TimeSpan.FromSeconds(i == 0 ? 10 : 8));
+                attemptCts.CancelAfter(TimeSpan.FromSeconds(i == 0 ? 28 : 18));
 
                 using var request = new HttpRequestMessage(HttpMethod.Post, url)
                 {
