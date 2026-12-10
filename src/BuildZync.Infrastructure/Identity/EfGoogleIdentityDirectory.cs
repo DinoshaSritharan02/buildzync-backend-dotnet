@@ -78,6 +78,21 @@ public sealed class EfGoogleIdentityDirectory : IGoogleIdentityDirectory
         return !hasCurrentLink;
     }
 
+    public string? FindAccountStateByEmail(string email)
+    {
+        var normalized = email.Trim().ToLowerInvariant();
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            return null;
+        }
+
+        return _dbContext.Users
+            .AsNoTracking()
+            .Where(u => u.Email.ToLower() == normalized)
+            .Select(u => u.AccountState)
+            .FirstOrDefault();
+    }
+
     public LinkedGoogleAccount? TryLinkVerifiedEmailAccount(
         string email,
         string issuer,

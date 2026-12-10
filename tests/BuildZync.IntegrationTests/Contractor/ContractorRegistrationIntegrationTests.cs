@@ -512,6 +512,65 @@ public sealed class ContractorRegistrationIntegrationTests
     }
 
     [Fact]
+    public async Task PasswordRecovery_VerifyThenComplete_RejectsWrongOtpAndCurrentPasswordReuse()
+    {
+        using var rsa = RSA.Create(3072);
+        var otpSink = new CapturingOtpSink();
+        var dbName = "ContractorReg_RecoveryPolicy_" + Guid.NewGuid().ToString("N");
+        await using var factory = CreateFactory(dbName, otpSink, approveSessionIssuance: true, rsa);
+        using var client = factory.CreateClient();
+
+        using var regResp = await client.PostAsJsonAsync("/v1/auth/contractor/register", ValidRegisterRequest());
+        Assert.Equal(HttpStatusCode.Created, regResp.StatusCode);
+        using var verifyReg = await client.PostAsJsonAsync(
+            "/v1/auth/mfa/verify",
+            new ContractorVerifyOtpRequest("chamara@lankabuild.lk", otpSink.LastCode!));
+        Assert.Equal(HttpStatusCode.OK, verifyReg.StatusCode);
+
+        using var startResp = await client.PostAsJsonAsync(
+            "/v1/auth/recovery/start",
+            new PasswordRecoveryStartRequest("chamara@lankabuild.lk"));
+        Assert.Equal(HttpStatusCode.OK, startResp.StatusCode);
+        var resetCode = otpSink.LastCode!;
+
+        // Wrong OTP must fail verify (password fields stay locked on client)
+        using var badVerify = await client.PostAsJsonAsync(
+            "/v1/auth/recovery/verify",
+            new PasswordRecoveryVerifyRequest("chamara@lankabuild.lk", "000000"));
+        Assert.Equal(HttpStatusCode.Unauthorized, badVerify.StatusCode);
+
+        // Correct OTP unlocks step-2 without consuming the challenge
+        using var goodVerify = await client.PostAsJsonAsync(
+            "/v1/auth/recovery/verify",
+            new PasswordRecoveryVerifyRequest("chamara@lankabuild.lk", resetCode));
+        Assert.Equal(HttpStatusCode.OK, goodVerify.StatusCode);
+
+        // Same as registered password must be rejected; OTP remains usable
+        using var reuseResp = await client.PostAsJsonAsync(
+            "/v1/auth/recovery/complete",
+            new PasswordRecoveryCompleteRequest("chamara@lankabuild.lk", resetCode, "StrongPassword123"));
+        Assert.Equal(HttpStatusCode.BadRequest, reuseResp.StatusCode);
+        var reuseBody = await reuseResp.Content.ReadAsStringAsync();
+        Assert.Contains("different from your current password", reuseBody, StringComparison.OrdinalIgnoreCase);
+
+        // Different password succeeds with the same verified OTP
+        using var completeResp = await client.PostAsJsonAsync(
+            "/v1/auth/recovery/complete",
+            new PasswordRecoveryCompleteRequest("chamara@lankabuild.lk", resetCode, "BrandNewPassword999"));
+        Assert.Equal(HttpStatusCode.OK, completeResp.StatusCode);
+
+        using var oldPwResp = await client.PostAsJsonAsync(
+            "/v1/auth/sign-in",
+            new ContractorSignInRequest("chamara@lankabuild.lk", "StrongPassword123"));
+        Assert.Equal(HttpStatusCode.Unauthorized, oldPwResp.StatusCode);
+
+        using var newPwResp = await client.PostAsJsonAsync(
+            "/v1/auth/sign-in",
+            new ContractorSignInRequest("chamara@lankabuild.lk", "BrandNewPassword999"));
+        Assert.Equal(HttpStatusCode.OK, newPwResp.StatusCode);
+    }
+
+    [Fact]
     public async Task FirstLoginChangePassword_AllowsPendingChangeAndRefusesStandardActiveUser()
     {
         using var rsa = RSA.Create(3072);
