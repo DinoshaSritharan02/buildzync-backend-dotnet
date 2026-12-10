@@ -482,6 +482,32 @@ public static class AdminVerificationAndAuditEndpoints
             RequestId = httpContext.TraceIdentifier
         });
 
+        var recipientPmId = !string.IsNullOrWhiteSpace(org.OwnerPmUserId) ? org.OwnerPmUserId : entity.SubmittedByUserId;
+        if (!string.IsNullOrWhiteSpace(recipientPmId))
+        {
+            var notifTitle = normalizedState switch
+            {
+                "Verified" => $"Trust Badge Approved: {org.VerifiedScopeLabel}",
+                "NeedsInformation" => "Verification Correction Requested",
+                "Rejected" => "Verification Submission Rejected",
+                "Revoked" => "Verification Badge Revoked",
+                _ => "Verification Status Updated"
+            };
+            db.Set<Notification>().Add(new Notification
+            {
+                Id = "ntf_" + Guid.NewGuid().ToString("N")[..16],
+                RecipientUserId = recipientPmId,
+                Category = "Verification",
+                Title = notifTitle,
+                Body = input.Reason.Trim(),
+                SourceEntityType = "VerificationRequest",
+                SourceEntityId = entity.Id,
+                DeepLinkRoute = "/contractor/company-profile",
+                IsRead = false,
+                CreatedAt = now
+            });
+        }
+
         await db.SaveChangesAsync(cancellationToken);
 
         var applicant = await db.Users.AsNoTracking().SingleOrDefaultAsync(u => u.Id == entity.SubmittedByUserId, cancellationToken);

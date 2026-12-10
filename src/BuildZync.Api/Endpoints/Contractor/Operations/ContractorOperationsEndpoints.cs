@@ -1878,7 +1878,9 @@ public static class ContractorOperationsEndpoints
 
         var isSupervisor = actor.Role == ActorRole.SiteSupervisor;
         var rows = await db.Set<Notification>().AsNoTracking()
-            .Where(n => n.RecipientUserId == actor.UserId)
+            .Where(n => n.RecipientUserId == actor.UserId
+                && n.Category != "ChatOutbox"
+                && n.Category != "AnnouncementDelivery")
             .OrderByDescending(n => n.CreatedAt)
             .Take(50)
             .ToListAsync(ct);
@@ -1886,6 +1888,17 @@ public static class ContractorOperationsEndpoints
         var items = rows.Select(n =>
         {
             var route = n.DeepLinkRoute ?? (isSupervisor ? "/supervisor/dashboard" : "/contractor/dashboard");
+            if (!isSupervisor)
+            {
+                if (route.StartsWith("/tenders/", StringComparison.OrdinalIgnoreCase) || route.Equals("/tenders", StringComparison.OrdinalIgnoreCase))
+                {
+                    route = "/contractor/tenders";
+                }
+                else if (route.StartsWith("/projects/", StringComparison.OrdinalIgnoreCase))
+                {
+                    route = "/contractor" + route;
+                }
+            }
             if (isSupervisor && (route.Contains("finance", StringComparison.OrdinalIgnoreCase)
                 || route.Contains("variation", StringComparison.OrdinalIgnoreCase)
                 || route.Contains("tenders", StringComparison.OrdinalIgnoreCase)

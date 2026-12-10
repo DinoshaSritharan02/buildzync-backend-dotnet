@@ -29,12 +29,13 @@ public sealed class ConfiguredHttpAdvisoryModelProvider(
         AllowAutoRedirect = false
     })
     {
-        Timeout = TimeSpan.FromSeconds(15),
+        Timeout = TimeSpan.FromSeconds(35),
         MaxResponseContentBufferSize = 1024 * 1024
     };
 
     public string ProviderId => configuration["BuildZync:Ai:ProviderId"]
-        ?? (string.IsNullOrWhiteSpace(configuration["BuildZync:Ai:Endpoint"]) && !string.IsNullOrWhiteSpace(configuration["Gemini:ApiKey"])
+        ?? (string.IsNullOrWhiteSpace(configuration["BuildZync:Ai:Endpoint"])
+            && (!string.IsNullOrWhiteSpace(configuration["BuildZync:Gemini:ApiKey"]) || !string.IsNullOrWhiteSpace(configuration["Gemini:ApiKey"]))
             ? "gemini-openai-compatible"
             : "configured-http");
 
@@ -48,7 +49,10 @@ public sealed class ConfiguredHttpAdvisoryModelProvider(
     {
         var configuredEndpoint = configuration["BuildZync:Ai:Endpoint"]?.Trim();
         var configuredKey = configuration["BuildZync:Ai:ApiKey"]?.Trim();
-        var geminiKey = configuration["Gemini:ApiKey"]?.Trim();
+        var buildZyncGeminiKey = configuration["BuildZync:Gemini:ApiKey"]?.Trim();
+        var geminiKey = !string.IsNullOrWhiteSpace(buildZyncGeminiKey)
+            ? buildZyncGeminiKey
+            : configuration["Gemini:ApiKey"]?.Trim();
 
         var apiKey = !string.IsNullOrWhiteSpace(configuredKey) ? configuredKey : geminiKey;
         var endpoint = !string.IsNullOrWhiteSpace(configuredEndpoint)
@@ -66,11 +70,16 @@ public sealed class ConfiguredHttpAdvisoryModelProvider(
         }
 
         var defaultModel = string.Equals(endpoint, GeminiOpenAiCompatibleEndpoint, StringComparison.OrdinalIgnoreCase)
-            ? "gemini-3.5-flash-lite"
+            ? "gemini-2.5-flash"
             : "gpt-4o-mini";
-        var model = string.IsNullOrWhiteSpace(configuration["BuildZync:Ai:Model"])
+        var configuredModel = configuration["BuildZync:Ai:Model"]?.Trim();
+        if (string.IsNullOrWhiteSpace(configuredModel))
+        {
+            configuredModel = configuration["BuildZync:Gemini:Model"]?.Trim();
+        }
+        var model = string.IsNullOrWhiteSpace(configuredModel)
             ? defaultModel
-            : configuration["BuildZync:Ai:Model"]!.Trim();
+            : configuredModel;
         var client = httpClient ?? SharedHttpClient;
 
         var safeContext = string.IsNullOrWhiteSpace(promptContext)
@@ -181,7 +190,7 @@ public sealed class ConfiguredHttpAdvisoryModelProvider(
             }
         }
 
-        return text.Length <= 1900 ? text : text[..1900].TrimEnd() + "...";
+        return text.Length <= 8000 ? text : text[..8000].TrimEnd() + "...";
     }
 }
 

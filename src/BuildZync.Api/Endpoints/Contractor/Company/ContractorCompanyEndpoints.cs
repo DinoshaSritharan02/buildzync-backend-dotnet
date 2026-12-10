@@ -600,6 +600,27 @@ public static class ContractorCompanyEndpoints
             RequestId = http.TraceIdentifier
         });
 
+        var adminIds = await db.Users.AsNoTracking()
+            .Where(u => u.AccountCategory == AccountCategories.PlatformAdmin && u.AccountState == AccountStates.Active)
+            .Select(u => u.Id)
+            .ToArrayAsync(cancellationToken);
+        foreach (var adminId in adminIds)
+        {
+            db.Set<Notification>().Add(new Notification
+            {
+                Id = "ntf_" + Guid.NewGuid().ToString("N")[..16],
+                RecipientUserId = adminId,
+                Category = "Verification",
+                Title = $"New Verification Submission: {org.TradingName}",
+                Body = $"{org.LegalName} submitted verification evidence v{existingCount + 1} for {requestedTier}.",
+                SourceEntityType = "VerificationRequest",
+                SourceEntityId = entity.Id,
+                DeepLinkRoute = "/admin/verification",
+                IsRead = false,
+                CreatedAt = now
+            });
+        }
+
         await db.SaveChangesAsync(cancellationToken);
 
         return Results.Created(
