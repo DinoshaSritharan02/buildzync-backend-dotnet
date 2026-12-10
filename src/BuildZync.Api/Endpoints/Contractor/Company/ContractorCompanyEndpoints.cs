@@ -22,7 +22,16 @@ public sealed record ContractorCompanyUpdateRequest(
     IReadOnlyList<string>? ServiceCategories = null,
     IReadOnlyList<string>? ServiceDistricts = null,
     int? ExperienceYears = null,
-    string? CoverImageUrl = null);
+    string? CoverImageUrl = null,
+    string? FullName = null,
+    string? NicNumber = null,
+    string? Phone = null,
+    string? LegalName = null,
+    string? BusinessRegNo = null,
+    string? CidaRegNo = null,
+    string? CidaGrade = null,
+    string? CidaSpecialty = null,
+    string? CidaExpiresAt = null);
 
 public sealed record ContractorPortfolioCreateRequest(
     string Title,
@@ -49,7 +58,16 @@ public sealed record ContractorVerificationSubmitRequest(
     string? BrnDocUrl = null,
     string? TaxClearanceUrl = null,
     string? AppealStatement = null,
-    string? Notes = null);
+    string? Notes = null,
+    string? RequestedTier = null,
+    string? FullName = null,
+    string? NicNumber = null,
+    string? RegisteredBusinessName = null,
+    string? BusinessRegNo = null,
+    string? CidaRegNo = null,
+    string? CidaGrade = null,
+    string? CidaSpecialty = null,
+    string? CidaExpiresAt = null);
 
 public sealed record CompanyAiVaultConfigRequest(
     string? PricingStyle = null,
@@ -131,7 +149,7 @@ public static class ContractorCompanyEndpoints
             .ToArrayAsync(cancellationToken);
 
         var reviews = await LoadVerifiedReviewsAsync(db, org.Id, cancellationToken);
-        return Results.Ok(MapOrganisationDto(org, portfolio, reviews));
+        return Results.Ok(MapOrganisationDto(org, portfolio, reviews, user));
     }
 
     private static async Task<IResult> GetServiceCategories(
@@ -183,7 +201,7 @@ public static class ContractorCompanyEndpoints
         BuildZyncDbContext db,
         CancellationToken cancellationToken)
     {
-        var (actor, org, _, error) = await ResolveContractorOrganisationAsync(http, db, cancellationToken, asTracking: true);
+        var (actor, org, user, error) = await ResolveContractorOrganisationAsync(http, db, cancellationToken, asTracking: true);
         if (error is not null || actor is null || org is null) return error!;
 
         var (ok, req) = await ReadJsonAsync<ContractorCompanyUpdateRequest>(http.Request, cancellationToken);
@@ -193,6 +211,15 @@ public static class ContractorCompanyEndpoints
         }
 
         if (!string.IsNullOrWhiteSpace(req.TradingName)) org.TradingName = req.TradingName.Trim();
+        if (!string.IsNullOrWhiteSpace(req.LegalName)) org.LegalName = req.LegalName.Trim();
+        if (!string.IsNullOrWhiteSpace(req.BusinessRegNo)) org.BusinessRegNo = req.BusinessRegNo.Trim();
+        if (req.CidaRegNo is not null) org.CidaRegNo = string.IsNullOrWhiteSpace(req.CidaRegNo) ? null : req.CidaRegNo.Trim();
+        if (!string.IsNullOrWhiteSpace(req.CidaGrade)) org.CidaGrade = req.CidaGrade.Trim();
+        if (req.CidaSpecialty is not null) org.CidaSpecialty = string.IsNullOrWhiteSpace(req.CidaSpecialty) ? null : req.CidaSpecialty.Trim();
+        if (!string.IsNullOrWhiteSpace(req.CidaExpiresAt) && DateOnly.TryParse(req.CidaExpiresAt.Trim(), out var parsedCidaExp))
+        {
+            org.CidaExpiresAt = parsedCidaExp;
+        }
         if (!string.IsNullOrWhiteSpace(req.LocationSummary)) org.LocationSummary = req.LocationSummary.Trim();
         if (req.HeadOfficeAddress is not null) org.HeadOfficeAddress = req.HeadOfficeAddress.Trim();
         if (req.Bio is not null) org.Bio = req.Bio.Trim();
@@ -216,6 +243,18 @@ public static class ContractorCompanyEndpoints
 
         if (req.ExperienceYears is >= 0) org.ExperienceYears = req.ExperienceYears.Value;
         if (req.CoverImageUrl is not null) org.CoverImageUrl = req.CoverImageUrl.Trim();
+
+        User? trackedUser = user;
+        if (user is not null && (!string.IsNullOrWhiteSpace(req.FullName) || req.NicNumber is not null || !string.IsNullOrWhiteSpace(req.Phone)))
+        {
+            trackedUser = await db.Users.SingleOrDefaultAsync(u => u.Id == user.Id, cancellationToken);
+            if (trackedUser is not null)
+            {
+                if (!string.IsNullOrWhiteSpace(req.FullName)) trackedUser.FullName = req.FullName.Trim();
+                if (req.NicNumber is not null) trackedUser.NicNumber = string.IsNullOrWhiteSpace(req.NicNumber) ? null : req.NicNumber.Trim();
+                if (!string.IsNullOrWhiteSpace(req.Phone)) trackedUser.Phone = req.Phone.Trim();
+            }
+        }
 
         db.Set<AuditLogEvent>().Add(new AuditLogEvent
         {
@@ -241,7 +280,7 @@ public static class ContractorCompanyEndpoints
             .ToArrayAsync(cancellationToken);
 
         var reviews = await LoadVerifiedReviewsAsync(db, org.Id, cancellationToken);
-        return Results.Ok(MapOrganisationDto(org, portfolio, reviews));
+        return Results.Ok(MapOrganisationDto(org, portfolio, reviews, trackedUser));
     }
 
     private static async Task<IResult> AddPortfolioItem(
@@ -390,27 +429,60 @@ public static class ContractorCompanyEndpoints
             return ProblemResult("invalid-metadata", http.TraceIdentifier, "Valid verification submission payload is required.");
         }
 
+        var explicitTier = ContractorVerificationTiers.Normalize(req.RequestedTier);
+        var hasCidaFile = !string.IsNullOrWhiteSpace(req.CidaDocUrl)
+            || (req.Files ?? []).Any(f => (f.DocType ?? string.Empty).Contains("CIDA", StringComparison.OrdinalIgnoreCase));
+        var hasBrnFile = !string.IsNullOrWhiteSpace(req.BrnDocUrl)
+            || (req.Files ?? []).Any(f => (f.DocType ?? string.Empty).Contains("BR", StringComparison.OrdinalIgnoreCase)
+                || (f.DocType ?? string.Empty).Contains("Business", StringComparison.OrdinalIgnoreCase));
+
+        var requestedTier = explicitTier != ContractorVerificationTiers.None
+            ? explicitTier
+            : hasCidaFile
+                ? ContractorVerificationTiers.CidaVerified
+                : hasBrnFile
+                    ? ContractorVerificationTiers.BusinessVerified
+                    : ContractorVerificationTiers.IdentityVerified;
+
         var cidaDoc = req.CidaDocUrl?.Trim()
             ?? req.Files?.FirstOrDefault(f => (f.DocType ?? string.Empty).Contains("CIDA", StringComparison.OrdinalIgnoreCase))?.FileUrl
             ?? req.Files?.FirstOrDefault(f => (f.DocType ?? string.Empty).Contains("CIDA", StringComparison.OrdinalIgnoreCase))?.FileName
-            ?? req.Files?.FirstOrDefault()?.FileName
-            ?? req.DocumentFileAssetIds?.FirstOrDefault();
+            ?? string.Empty;
 
         var brnDoc = req.BrnDocUrl?.Trim()
-            ?? req.Files?.FirstOrDefault(f => (f.DocType ?? string.Empty).Contains("BR", StringComparison.OrdinalIgnoreCase) || (f.DocType ?? string.Empty).Contains("Business", StringComparison.OrdinalIgnoreCase))?.FileUrl
-            ?? req.Files?.FirstOrDefault(f => (f.DocType ?? string.Empty).Contains("BR", StringComparison.OrdinalIgnoreCase) || (f.DocType ?? string.Empty).Contains("Business", StringComparison.OrdinalIgnoreCase))?.FileName
-            ?? req.Files?.Skip(1).FirstOrDefault()?.FileName
-            ?? req.DocumentFileAssetIds?.Skip(1).FirstOrDefault()
-            ?? cidaDoc;
+            ?? req.Files?.FirstOrDefault(f => (f.DocType ?? string.Empty).Contains("BR", StringComparison.OrdinalIgnoreCase)
+                || (f.DocType ?? string.Empty).Contains("Business", StringComparison.OrdinalIgnoreCase))?.FileUrl
+            ?? req.Files?.FirstOrDefault(f => (f.DocType ?? string.Empty).Contains("BR", StringComparison.OrdinalIgnoreCase)
+                || (f.DocType ?? string.Empty).Contains("Business", StringComparison.OrdinalIgnoreCase))?.FileName
+            ?? string.Empty;
 
-        var taxDoc = req.TaxClearanceUrl?.Trim()
-            ?? req.Files?.FirstOrDefault(f => (f.DocType ?? string.Empty).Contains("Tax", StringComparison.OrdinalIgnoreCase))?.FileUrl
-            ?? req.Files?.FirstOrDefault(f => (f.DocType ?? string.Empty).Contains("Tax", StringComparison.OrdinalIgnoreCase))?.FileName;
+        var hasAnyEvidence = (req.Files is { Count: > 0 })
+            || (req.DocumentFileAssetIds is { Count: > 0 })
+            || !string.IsNullOrWhiteSpace(cidaDoc)
+            || !string.IsNullOrWhiteSpace(brnDoc);
 
-        if (string.IsNullOrWhiteSpace(cidaDoc) || string.IsNullOrWhiteSpace(brnDoc))
+        if (!hasAnyEvidence)
         {
-            return ProblemResult("invalid-metadata", http.TraceIdentifier, "CIDA license and BR certificate evidence are required.");
+            return ProblemResult("invalid-metadata", http.TraceIdentifier, "At least one verification document is required.");
         }
+
+        var trackedUser = await db.Users.SingleOrDefaultAsync(u => u.Id == user.Id, cancellationToken);
+        if (trackedUser is not null)
+        {
+            if (!string.IsNullOrWhiteSpace(req.FullName)) trackedUser.FullName = req.FullName.Trim();
+            if (!string.IsNullOrWhiteSpace(req.NicNumber)) trackedUser.NicNumber = req.NicNumber.Trim();
+        }
+        if (!string.IsNullOrWhiteSpace(req.RegisteredBusinessName)) org.LegalName = req.RegisteredBusinessName.Trim();
+        if (!string.IsNullOrWhiteSpace(req.BusinessRegNo)) org.BusinessRegNo = req.BusinessRegNo.Trim();
+        if (!string.IsNullOrWhiteSpace(req.CidaRegNo)) org.CidaRegNo = req.CidaRegNo.Trim();
+        if (!string.IsNullOrWhiteSpace(req.CidaGrade)) org.CidaGrade = req.CidaGrade.Trim();
+        if (!string.IsNullOrWhiteSpace(req.CidaSpecialty)) org.CidaSpecialty = req.CidaSpecialty.Trim();
+        if (!string.IsNullOrWhiteSpace(req.CidaExpiresAt) && DateOnly.TryParse(req.CidaExpiresAt.Trim(), out var parsedSubmitCidaExp))
+        {
+            org.CidaExpiresAt = parsedSubmitCidaExp;
+        }
+
+        var taxDoc = req.TaxClearanceUrl?.Trim();
 
         var submittedAssetIds = (req.DocumentFileAssetIds ?? [])
             .Concat((req.Files ?? []).Select(f => f.FileAssetId))
@@ -447,6 +519,18 @@ public static class ContractorCompanyEndpoints
         {
             rowVersion = 1,
             evidenceVersion = existingCount + 1,
+            requestedTier,
+            submittedMetadata = new
+            {
+                fullName = trackedUser?.FullName ?? user.FullName,
+                nicNumber = trackedUser?.NicNumber ?? user.NicNumber,
+                registeredBusinessName = org.LegalName,
+                businessRegNo = org.BusinessRegNo,
+                cidaRegNo = org.CidaRegNo,
+                cidaGrade = org.CidaGrade,
+                cidaSpecialty = org.CidaSpecialty,
+                cidaExpiresAt = org.CidaExpiresAt?.ToString("yyyy-MM-dd")
+            },
             appealStatement = (req.AppealStatement ?? req.Notes)?.Trim(),
             files = (req.Files ?? []).Select((f, idx) =>
             {
@@ -515,6 +599,27 @@ public static class ContractorCompanyEndpoints
             OccurredAt = now,
             RequestId = http.TraceIdentifier
         });
+
+        var adminIds = await db.Users.AsNoTracking()
+            .Where(u => u.AccountCategory == AccountCategories.PlatformAdmin && u.AccountState == AccountStates.Active)
+            .Select(u => u.Id)
+            .ToArrayAsync(cancellationToken);
+        foreach (var adminId in adminIds)
+        {
+            db.Set<Notification>().Add(new Notification
+            {
+                Id = "ntf_" + Guid.NewGuid().ToString("N")[..16],
+                RecipientUserId = adminId,
+                Category = "Verification",
+                Title = $"New Verification Submission: {org.TradingName}",
+                Body = $"{org.LegalName} submitted verification evidence v{existingCount + 1} for {requestedTier}.",
+                SourceEntityType = "VerificationRequest",
+                SourceEntityId = entity.Id,
+                DeepLinkRoute = "/admin/verification",
+                IsRead = false,
+                CreatedAt = now
+            });
+        }
 
         await db.SaveChangesAsync(cancellationToken);
 
@@ -952,31 +1057,55 @@ public static class ContractorCompanyEndpoints
         }).ToArray();
     }
 
-    private static object MapOrganisationDto(Organisation org, object[] portfolio, object[]? verifiedReviews = null) => new
+    private static object MapOrganisationDto(Organisation org, object[] portfolio, object[]? verifiedReviews = null, User? ownerUser = null)
     {
-        id = org.Id,
-        legalName = org.LegalName,
-        tradingName = org.TradingName,
-        businessRegNo = org.BusinessRegNo,
-        cidaGrade = org.CidaGrade,
-        ownerPmUserId = org.OwnerPmUserId,
-        locationSummary = org.LocationSummary,
-        headOfficeAddress = org.HeadOfficeAddress,
-        serviceCategories = org.ServiceCategories,
-        serviceDistricts = org.ServiceDistricts,
-        experienceYears = org.ExperienceYears,
-        onTimeRatePct = org.OnTimeRatePct ?? 0,
-        ratingAvg = org.RatingAvg ?? 0m,
-        reviewCount = org.ReviewCount,
-        bio = org.Bio ?? string.Empty,
-        coverImageUrl = org.CoverImageUrl,
-        completedBuildsCount = org.CompletedBuildsCount,
-        portfolio,
-        verifiedReviews = verifiedReviews ?? Array.Empty<object>(),
-        verificationState = FormatDisplayVerificationState(org.VerificationState),
-        verifiedScopeLabel = org.VerifiedScopeLabel ?? string.Empty,
-        verificationExpiresAt = org.VerificationExpiresAt?.ToString("yyyy-MM-dd")
-    };
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var effectiveTier = org.GetEffectiveVerificationTier(today);
+        var isCidaActive = effectiveTier == ContractorVerificationTiers.CidaVerified;
+        var isCidaExpired = org.IsCidaExpired(today);
+
+        return new
+        {
+            id = org.Id,
+            legalName = org.LegalName,
+            tradingName = org.TradingName,
+            businessRegNo = org.BusinessRegNo,
+            cidaGrade = org.CidaGrade,
+            cidaRegNo = org.CidaRegNo ?? string.Empty,
+            cidaSpecialty = org.CidaSpecialty ?? string.Empty,
+            cidaExpiresAt = (org.CidaExpiresAt ?? org.VerificationExpiresAt)?.ToString("yyyy-MM-dd"),
+            ownerPmUserId = org.OwnerPmUserId,
+            ownerFullName = ownerUser?.FullName ?? string.Empty,
+            ownerEmail = ownerUser?.Email ?? string.Empty,
+            ownerPhone = ownerUser?.Phone ?? string.Empty,
+            ownerNicNumber = ownerUser?.NicNumber ?? string.Empty,
+            isEmailVerified = ownerUser is not null && !string.IsNullOrWhiteSpace(ownerUser.Email) && string.Equals(ownerUser.AccountState, "Active", StringComparison.OrdinalIgnoreCase),
+            locationSummary = org.LocationSummary,
+            headOfficeAddress = org.HeadOfficeAddress,
+            serviceCategories = org.ServiceCategories,
+            serviceDistricts = org.ServiceDistricts,
+            experienceYears = org.ExperienceYears,
+            onTimeRatePct = org.OnTimeRatePct ?? 0,
+            ratingAvg = org.RatingAvg ?? 0m,
+            reviewCount = org.ReviewCount,
+            bio = org.Bio ?? string.Empty,
+            coverImageUrl = org.CoverImageUrl,
+            completedBuildsCount = org.CompletedBuildsCount,
+            portfolio,
+            verifiedReviews = verifiedReviews ?? Array.Empty<object>(),
+            verificationState = FormatDisplayVerificationState(org.VerificationState),
+            verificationTier = ContractorVerificationTiers.Normalize(org.VerificationTier),
+            effectiveVerificationTier = effectiveTier,
+            isCidaActive,
+            isCidaExpired,
+            verifiedScopeLabel = isCidaExpired
+                ? ContractorVerificationTiers.DefaultScopeLabel(ContractorVerificationTiers.BusinessVerified)
+                : (!string.IsNullOrWhiteSpace(org.VerifiedScopeLabel)
+                    ? org.VerifiedScopeLabel
+                    : ContractorVerificationTiers.DefaultScopeLabel(effectiveTier, org.CidaGrade)),
+            verificationExpiresAt = (org.CidaExpiresAt ?? org.VerificationExpiresAt)?.ToString("yyyy-MM-dd")
+        };
+    }
 
     private static object MapContractorVerificationResponse(
         VerificationRequest v,
@@ -986,6 +1115,8 @@ public static class ContractorCompanyEndpoints
         VerificationDecisionHistory[] decisions)
     {
         var parsedMeta = ParseChecklistState(v);
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var effectiveTier = org.GetEffectiveVerificationTier(today);
         return new
         {
             id = v.Id,
@@ -993,10 +1124,20 @@ public static class ContractorCompanyEndpoints
             companyName = org.LegalName,
             applicantName = applicant.FullName,
             applicantEmail = applicant.Email,
+            applicantPhone = applicant.Phone ?? string.Empty,
+            applicantNicNumber = applicant.NicNumber ?? string.Empty,
             businessRegNo = org.BusinessRegNo,
             cidaGrade = org.CidaGrade,
+            cidaRegNo = org.CidaRegNo ?? string.Empty,
+            cidaSpecialty = org.CidaSpecialty ?? string.Empty,
+            cidaExpiresAt = (org.CidaExpiresAt ?? org.VerificationExpiresAt)?.ToString("yyyy-MM-dd"),
             accountStateSnapshot = applicant.AccountState,
             verificationState = FormatDisplayVerificationState(v.Status),
+            requestedTier = parsedMeta.RequestedTier,
+            currentTier = ContractorVerificationTiers.Normalize(org.VerificationTier),
+            effectiveTier,
+            isCidaExpired = org.IsCidaExpired(today),
+            rejectionRationale = v.RejectionRationale,
             currentEvidenceVersion = parsedMeta.EvidenceVersion > 0 ? parsedMeta.EvidenceVersion : evidenceVersion,
             evidenceHistory = new[]
             {
@@ -1006,6 +1147,7 @@ public static class ContractorCompanyEndpoints
                     uploadedAt = v.CreatedAt.ToString("O"),
                     files = parsedMeta.Files.Select(f => new
                     {
+                        fileId = f.FileId,
                         docType = f.DocType,
                         fileName = f.FileName,
                         sizeLabel = f.SizeLabel
@@ -1019,7 +1161,7 @@ public static class ContractorCompanyEndpoints
                 evidenceVersion = parsedMeta.EvidenceVersion > 0 ? parsedMeta.EvidenceVersion : evidenceVersion,
                 decision = FormatDisplayVerificationState(d.ResultState),
                 verifiedScope = org.VerifiedScopeLabel ?? string.Empty,
-                expiresAt = org.VerificationExpiresAt?.ToString("yyyy-MM-dd"),
+                expiresAt = (org.CidaExpiresAt ?? org.VerificationExpiresAt)?.ToString("yyyy-MM-dd"),
                 reason = d.Reason ?? string.Empty,
                 adminName = "Platform Admin",
                 timestamp = d.DecidedAt.ToString("O")
@@ -1121,14 +1263,15 @@ public static class ContractorCompanyEndpoints
 
     private static object[] DefaultChecklist() =>
     [
-        new { code = "CHK-BRN", label = "Business Registration Valid", description = "Verify active Registrar of Companies BR certificate.", checked_ = false, @checked = false, notes = "" },
-        new { code = "CHK-CIDA", label = "CIDA Registration Grade Confirmed", description = "Match CIDA certificate number, expiry, and grade.", checked_ = false, @checked = false, notes = "" },
-        new { code = "CHK-TAX", label = "Tax Compliance Verified", description = "Verify TIN / tax clearance status.", checked_ = false, @checked = false, notes = "" },
-        new { code = "CHK-ID", label = "PM Identity & Authorisation", description = "Confirm Project Manager identity matches corporate authorisation.", checked_ = false, @checked = false, notes = "" }
+        new { code = "CHK-NIC-SELFIE", label = "NIC & Selfie Match", description = "Verify NIC front/back photos are clear and match the Selfie with NIC.", requiredForTiers = new[] { "IdentityVerified", "BusinessVerified", "CidaVerified" }, @checked = false, notes = "" },
+        new { code = "CHK-IDENTITY-CONTACT", label = "Identity, Contact & Scope", description = "Confirm Full Name, NIC number, verified contact, and operating districts/categories.", requiredForTiers = new[] { "IdentityVerified", "BusinessVerified", "CidaVerified" }, @checked = false, notes = "" },
+        new { code = "CHK-BR-MATCH", label = "Business Registration & Name Match", description = "Verify BR Certificate (Form 1 / Incorporation) and confirm owner/firm name matches NIC.", requiredForTiers = new[] { "BusinessVerified", "CidaVerified" }, @checked = false, notes = "" },
+        new { code = "CHK-CIDA-ACTIVE", label = "CIDA Certificate Active & Expiry", description = "Confirm active CIDA certificate, firm name matches BR, and record Grade, Specialty & Expiry Date.", requiredForTiers = new[] { "CidaVerified" }, @checked = false, notes = "" }
     ];
 
     private sealed record ParsedVerificationMeta(
         int EvidenceVersion,
+        string RequestedTier,
         string? AppealStatement,
         List<(string FileId, string DocType, string FileName, string SizeLabel)> Files,
         object[] Checklist);
@@ -1138,6 +1281,7 @@ public static class ContractorCompanyEndpoints
         var files = new List<(string, string, string, string)>();
         var checklist = DefaultChecklist();
         int version = 1;
+        string requestedTier = ContractorVerificationTiers.IdentityVerified;
         string? appeal = null;
 
         try
@@ -1147,6 +1291,11 @@ public static class ContractorCompanyEndpoints
             if (root.TryGetProperty("evidenceVersion", out var ev) && ev.TryGetInt32(out var parsedVer))
             {
                 version = parsedVer;
+            }
+            if (root.TryGetProperty("requestedTier", out var rt) && rt.ValueKind == JsonValueKind.String)
+            {
+                var norm = ContractorVerificationTiers.Normalize(rt.GetString());
+                if (norm != ContractorVerificationTiers.None) requestedTier = norm;
             }
             if (root.TryGetProperty("appealStatement", out var ap) && ap.ValueKind == JsonValueKind.String)
             {
@@ -1174,15 +1323,13 @@ public static class ContractorCompanyEndpoints
 
         if (files.Count == 0)
         {
-            files.Add(("verf_cida", "CIDA Certificate", v.CidaCertificateFileUrl, "1.0 MB"));
-            files.Add(("verf_brn", "Business Registration", v.BrnDocumentUrl, "1.0 MB"));
-            if (!string.IsNullOrWhiteSpace(v.TaxClearanceUrl))
-            {
-                files.Add(("verf_tax", "Tax Clearance", v.TaxClearanceUrl, "1.0 MB"));
-            }
+            if (!string.IsNullOrWhiteSpace(v.CidaCertificateFileUrl) && v.CidaCertificateFileUrl != "pending_upload")
+                files.Add(("verf_cida", "CIDA Certificate", v.CidaCertificateFileUrl, "1.0 MB"));
+            if (!string.IsNullOrWhiteSpace(v.BrnDocumentUrl) && v.BrnDocumentUrl != "pending_upload")
+                files.Add(("verf_brn", "Business Registration", v.BrnDocumentUrl, "1.0 MB"));
         }
 
-        return new ParsedVerificationMeta(version, appeal, files, checklist);
+        return new ParsedVerificationMeta(version, requestedTier, appeal, files, checklist);
     }
 
     private static IResult ProblemResult(string? failure, string traceId, string? detail = null)

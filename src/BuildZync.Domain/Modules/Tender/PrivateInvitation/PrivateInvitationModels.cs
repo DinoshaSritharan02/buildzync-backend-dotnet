@@ -137,7 +137,12 @@ public sealed record ContractorPublicCard(
     string? CoverImageUrl,
     string? VerifiedScopeLabel,
     string VerificationState = ContractorVerificationStates.Verified,
-    bool IsFeaturedOnLanding = false);
+    bool IsFeaturedOnLanding = false,
+    string VerificationTier = "None",
+    string? CidaRegNo = null,
+    string? CidaSpecialty = null,
+    string? CidaExpiresAt = null,
+    bool IsCidaActive = false);
 
 public sealed record ContractorDirectoryFilter(string? District, string? CidaGrade, string? Category, bool FeaturedOnly = false);
 

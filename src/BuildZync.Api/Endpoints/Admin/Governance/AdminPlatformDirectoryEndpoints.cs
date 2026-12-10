@@ -554,8 +554,16 @@ public static class AdminPlatformDirectoryEndpoints
                 || v.Status == "NeedsInformation"
                 || v.Status == "Appealed", ct);
 
+        var adminUserIds = users
+            .Where(u => u.AccountCategory == AccountCategories.PlatformAdmin)
+            .Select(u => u.Id)
+            .ToArray();
+
         var unreadNotificationsCount = await db.Set<Notification>().AsNoTracking()
-            .CountAsync(n => !n.IsRead && n.Category != "AnnouncementDelivery", ct);
+            .CountAsync(n => !n.IsRead
+                && n.Category != "AnnouncementDelivery"
+                && n.Category != "ChatOutbox"
+                && (adminUserIds.Contains(n.RecipientUserId) || n.Category == "Verification" || n.Category == "Security" || n.Category == "Governance"), ct);
 
         var scopedUsers = windowDays > 0 ? users.Where(u => u.RegisteredAt >= cutoff).ToList() : users;
         var scopedProjects = windowDays > 0 ? projects.Where(p => p.CreatedAt >= cutoff).ToList() : projects;
@@ -1082,8 +1090,16 @@ public static class AdminPlatformDirectoryEndpoints
         var (actor, error) = AdminGovernanceHttp.ResolveAdminActor(httpContext, actorFactory);
         if (error is not null || actor is null) return error!;
 
+        var adminUserIds = await db.Users.AsNoTracking()
+            .Where(u => u.AccountCategory == AccountCategories.PlatformAdmin)
+            .Select(u => u.Id)
+            .ToArrayAsync(ct);
+
         var unread = await db.Set<Notification>()
-            .Where(n => !n.IsRead && n.Category != "AnnouncementDelivery")
+            .Where(n => !n.IsRead
+                && n.Category != "AnnouncementDelivery"
+                && n.Category != "ChatOutbox"
+                && (adminUserIds.Contains(n.RecipientUserId) || n.Category == "Verification" || n.Category == "Security" || n.Category == "Governance"))
             .ToListAsync(ct);
         var now = DateTimeOffset.UtcNow;
         foreach (var item in unread)

@@ -484,6 +484,131 @@ public sealed class Step7HandoverAndFullLifecycleE2eTests
         Assert.Equal("All milestones and handover warranty documents delivered cleanly.", revJson.GetProperty("ownerReviewComment").GetString());
     }
 
+    [Fact]
+    public async Task Contractor_created_project_links_owner_by_invite_or_code_and_runs_identical_execution_flow()
+    {
+        var dbName = "ctr_proj_link_" + Guid.NewGuid().ToString("N");
+        await using var factory = CreateFactory(dbName);
+        await SeedActorsAsync(factory.Services);
+
+        var ownerToken = await IssueSessionAsync(factory.Services, "usr_s7_owner", AccountCategories.ProjectOwner);
+        var pmToken = await IssueSessionAsync(factory.Services, "usr_s7_pm", AccountCategories.ContractorPm);
+        var supToken = await IssueSessionAsync(factory.Services, "usr_s7_sup", AccountCategories.SiteSupervisor);
+        using var client = factory.CreateClient();
+
+        // 1. Contractor PM creates project with email invite -> Owner sees it in pending invites & accepts
+        using var createRes = await SendJsonAsync(client, HttpMethod.Post, "/v1/contractor/projects", pmToken, new
+        {
+            title = "Kandy Hillside Residence",
+            projectType = "Residential",
+            location = "Peradeniya Road, Kandy",
+            district = "Kandy",
+            startDate = "2026-12-10",
+            expectedCompletionDate = "2027-08-10",
+            approvedContractMinorUnits = 15_000_000_00L,
+            retentionPct = 7.5m,
+            defectLiabilityMonths = 12,
+            ownerEmail = "own7@test.lk",
+            ownerName = "Owner Seven",
+            milestones = new[]
+            {
+                new { title = "Substructure & Footings", plannedAmountMinorUnits = 6_000_000_00L, targetDate = "2027-02-15" },
+                new { title = "Superstructure & Roof", plannedAmountMinorUnits = 9_000_000_00L, targetDate = "2027-08-01" }
+            }
+        });
+        Assert.Equal(HttpStatusCode.Created, createRes.StatusCode);
+        var createdJson = await createRes.Content.ReadFromJsonAsync<JsonElement>();
+        var projectId = createdJson.GetProperty("id").GetString()!;
+        Assert.Equal("ContractorOriginated", createdJson.GetProperty("originType").GetString());
+        Assert.Equal("PendingOwnerLink", createdJson.GetProperty("privateOwnerLinkStatus").GetString());
+        var inviteCode = createdJson.GetProperty("inviteCode").GetString()!;
+        Assert.StartsWith("BZ-", inviteCode);
+
+        // Before Owner accepts, Owner does NOT yet see it in active projects, only in project-invites
+        using var preAcceptProjectsRes = await SendAsync(client, HttpMethod.Get, "/v1/owner/projects", ownerToken);
+        var preAcceptList = await preAcceptProjectsRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Empty(preAcceptList.GetProperty("items").EnumerateArray());
+
+        using var invitesRes = await SendAsync(client, HttpMethod.Get, "/v1/owner/project-invites", ownerToken);
+        Assert.Equal(HttpStatusCode.OK, invitesRes.StatusCode);
+        var invitesJson = await invitesRes.Content.ReadFromJsonAsync<JsonElement>();
+        var inviteItem = Assert.Single(invitesJson.GetProperty("items").EnumerateArray());
+        var inviteId = inviteItem.GetProperty("id").GetString()!;
+        Assert.Equal(projectId, inviteItem.GetProperty("projectId").GetString());
+        Assert.Equal(7.5m, inviteItem.GetProperty("retentionPct").GetDecimal());
+        Assert.Equal(2, inviteItem.GetProperty("milestonesCount").GetInt32());
+
+        using var acceptRes = await SendJsonAsync(client, HttpMethod.Post, $"/v1/owner/project-invites/{inviteId}/accept", ownerToken, new { });
+        Assert.Equal(HttpStatusCode.OK, acceptRes.StatusCode);
+        var acceptJson = await acceptRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal("Linked", acceptJson.GetProperty("status").GetString());
+        Assert.False(string.IsNullOrWhiteSpace(acceptJson.GetProperty("agreementId").GetString()));
+
+        // Verify Owner workspace has identical contract, retention, DLP, and milestones
+        using var wsRes = await SendAsync(client, HttpMethod.Get, $"/v1/owner/projects/{projectId}/workspace", ownerToken);
+        Assert.Equal(HttpStatusCode.OK, wsRes.StatusCode);
+        var wsJson = await wsRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(15_000_000_00L, wsJson.GetProperty("project").GetProperty("contractAmountMinorUnits").GetInt64());
+        Assert.Equal(7.5m, wsJson.GetProperty("project").GetProperty("retentionPct").GetDecimal());
+        Assert.Equal(12, wsJson.GetProperty("project").GetProperty("defectLiabilityMonths").GetInt32());
+        var msArray = wsJson.GetProperty("milestones").EnumerateArray().ToArray();
+        Assert.Equal(2, msArray.Length);
+        var ms1Id = msArray[0].GetProperty("id").GetString()!;
+
+        // 2. Second project created WITHOUT ownerEmail -> Owner claims via Join Code (BZ-XXXXXX)
+        using var codeCreateRes = await SendJsonAsync(client, HttpMethod.Post, "/v1/contractor/projects", pmToken, new
+        {
+            title = "Galle Fort Courtyard Villa",
+            projectType = "Residential",
+            location = "Lighthouse Street, Galle",
+            district = "Galle",
+            approvedContractMinorUnits = 8_000_000_00L,
+            retentionPct = 5.0m,
+            defectLiabilityMonths = 6,
+            milestones = new[]
+            {
+                new { title = "Phase 1 Restoration", plannedAmountMinorUnits = 8_000_000_00L, targetDate = "2027-06-01" }
+            }
+        });
+        Assert.Equal(HttpStatusCode.Created, codeCreateRes.StatusCode);
+        var codeProj = await codeCreateRes.Content.ReadFromJsonAsync<JsonElement>();
+        var codeProjectId = codeProj.GetProperty("id").GetString()!;
+        var joinCode = codeProj.GetProperty("inviteCode").GetString()!;
+
+        using var claimCodeRes = await SendJsonAsync(client, HttpMethod.Post, "/v1/owner/project-invites/claim", ownerToken, new { inviteCode = joinCode });
+        Assert.Equal(HttpStatusCode.OK, claimCodeRes.StatusCode);
+        var claimJson = await claimCodeRes.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(codeProjectId, claimJson.GetProperty("projectId").GetString());
+
+        // 3. Execution parity check on project 1: PM creates task -> Supervisor completes -> PM publishes -> Owner accepts
+        using var taskRes = await SendJsonAsync(client, HttpMethod.Post, $"/v1/contractor/projects/{projectId}/tasks", pmToken, new
+        {
+            milestoneId = ms1Id,
+            title = "Pour Raft Foundation Slab",
+            assignedSupervisorId = "usr_s7_sup",
+            priority = "High"
+        });
+        Assert.Equal(HttpStatusCode.Created, taskRes.StatusCode);
+        var taskId = (await taskRes.Content.ReadFromJsonAsync<JsonElement>()).GetProperty("id").GetString()!;
+
+        using var supDone = await SendJsonAsync(client, HttpMethod.Post, $"/v1/supervisor/projects/{projectId}/tasks/{taskId}/submit-completion", supToken, new
+        {
+            completionNotes = "Raft slab poured.",
+            photos = new[] { "https://files.buildzync.test/raft.jpg" }
+        });
+        Assert.Equal(HttpStatusCode.OK, supDone.StatusCode);
+
+        using var pmPub = await SendJsonAsync(client, HttpMethod.Post, $"/v1/contractor/projects/{projectId}/wbs/tasks/{taskId}/publish", pmToken, new { });
+        Assert.Equal(HttpStatusCode.OK, pmPub.StatusCode);
+
+        using var ownerAcc = await SendJsonAsync(client, HttpMethod.Post, $"/v1/owner/projects/{projectId}/tasks/{taskId}/accept", ownerToken, new { });
+        Assert.Equal(HttpStatusCode.OK, ownerAcc.StatusCode);
+
+        using var wsAfter = await SendAsync(client, HttpMethod.Get, $"/v1/owner/projects/{projectId}/workspace", ownerToken);
+        var wsAfterJson = await wsAfter.Content.ReadFromJsonAsync<JsonElement>();
+        Assert.Equal(1, wsAfterJson.GetProperty("project").GetProperty("completedMilestonesCount").GetInt32());
+    }
+
     private static async Task SeedActorsAsync(IServiceProvider services)
     {
         using var scope = services.CreateScope();

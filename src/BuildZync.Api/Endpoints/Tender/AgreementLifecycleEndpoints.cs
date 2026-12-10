@@ -55,7 +55,9 @@ public sealed record UploadAgreementDocumentRequest(
 
 public sealed record AnalyseBoqRiskRequest(string? UntrustedText = null);
 
-public sealed record CompareQuotationsAiRequest(IReadOnlyList<string>? QuotationVersionIds = null);
+public sealed record CompareQuotationsAiRequest(
+    IReadOnlyList<string>? QuotationVersionIds = null,
+    long? OwnerBudgetMinorUnits = null);
 
 public sealed record ExplainAgreementRequest(int? ExpectedVersion = null, string? Locale = null);
 
@@ -498,6 +500,7 @@ public static class AgreementLifecycleEndpoints
         HttpContext http,
         BuildZyncDbContext db,
         IAdvisoryModelProvider? provider,
+        BuildZync.Application.Features.AiServices.IGeminiApiClient? gemini,
         CancellationToken cancellationToken)
     {
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
@@ -556,20 +559,24 @@ public static class AgreementLifecycleEndpoints
         var orgLookup = await db.Organisations.AsNoTracking()
             .Where(o => quotes.Select(q => q.OrgId).Distinct().Contains(o.Id))
             .ToDictionaryAsync(o => o.Id, cancellationToken);
-        var budgetInfo = project.BaselineBudgetMinorUnits > 0
-            ? $"LKR {project.BaselineBudgetMinorUnits / 100.0m:N2}"
+        var effectiveBudgetMinor = (req?.OwnerBudgetMinorUnits is > 0)
+            ? req.OwnerBudgetMinorUnits.Value
+            : project.BaselineBudgetMinorUnits;
+        var budgetInfo = effectiveBudgetMinor > 0
+            ? $"LKR {effectiveBudgetMinor / 100.0m:N2}"
             : "Undisclosed";
         var compareContextLines = quotes.Select(q =>
         {
             var fact = advisory.Value.Facts.FirstOrDefault(f => f.QuotationId == q.Id);
-            var orgName = orgLookup.TryGetValue(q.OrgId, out var o) ? o.TradingName : "Bidder";
+            var orgName = orgLookup.TryGetValue(q.OrgId, out var o) ? $"{o.TradingName} (Tier: {o.GetEffectiveVerificationTier(DateOnly.FromDateTime(DateTime.UtcNow))}, CIDA: {o.CidaGrade})" : "Bidder";
             var amt = fact?.AmountMinorUnits is { } m ? $"LKR {m / 100.0m:N2}" : "Has unpriced BOQ items";
-            return $"- {orgName} (Quote {q.Id} v{q.VersionNo}): {amt}, duration={q.ProposedDurationMonths} months, validity={q.ValidityDays} days";
+            var qLines = byQuote.TryGetValue(q.Id, out var ql) ? ql : [];
+            var unpricedCount = qLines.Count(l => l.AmountMinorUnits is null || l.AmountMinorUnits <= 0);
+            var topItems = string.Join("; ", qLines.Take(8).Select(l =>
+                $"{l.Description}: {(l.AmountMinorUnits is > 0 ? $"LKR {l.AmountMinorUnits.Value / 100.0m:N0}" : "UNPRICED")}"));
+            return $"- QuoteId={q.Id} | Firm={orgName} | Version=v{q.VersionNo} | Total={amt} | Duration={q.ProposedDurationMonths} months | Validity={q.ValidityDays} days | UnpricedLines={unpricedCount}/{qLines.Count} | PaymentTerms={q.PaymentTermsText ?? "Standard"} | BOQ=[{topItems}]";
         });
-        var promptContext = $"Project: {project.Title} ({project.ProjectType}, {project.District}), TargetBudget={budgetInfo}, HandoverMonths={project.RequestedHandoverMonths}.\nSubmitted quotes:\n{string.Join("\n", compareContextLines)}";
-
-        var (providerState, aiNarrative, providerError) = await ProbeProviderAsync(provider, TenderAdvisoryFeatures.QuotationComparison, promptContext, http.TraceIdentifier, cancellationToken);
-        if (providerError is not null) return providerError;
+        var promptContext = $"Project: {project.Title} ({project.ProjectType}, {project.District}), TargetBudget={budgetInfo}, RequestedHandoverMonths={project.RequestedHandoverMonths}.\nSubmitted quotes:\n{string.Join("\n", compareContextLines)}";
 
         var pricedFacts = advisory.Value.Facts.Where(f => f.AmountMinorUnits is > 0).OrderBy(f => f.AmountMinorUnits!.Value).ToArray();
         var lowest = pricedFacts.FirstOrDefault();
@@ -577,6 +584,91 @@ public static class AgreementLifecycleEndpoints
         var lowestQuote = lowest is null ? null : quotes.FirstOrDefault(q => q.Id == lowest.QuotationId);
         var lowestOrgName = lowestQuote is not null && orgLookup.TryGetValue(lowestQuote.OrgId, out var lo) ? lo.TradingName : "Submitted Bidder";
         var medianMinor = pricedFacts.Length == 0 ? 0L : pricedFacts[pricedFacts.Length / 2].AmountMinorUnits!.Value;
+
+        if (gemini is { IsConfigured: true })
+        {
+            var systemInstruction =
+                "You are BuildZync's Construction Tender Comparison Advisor for Sri Lankan Project Owners. " +
+                "Compare all submitted contractor quotations objectively across total price vs Owner budget, BOQ completeness (flagging unpriced/missing items!), schedule duration, and value. " +
+                "Never auto-award; advise the Owner which quote to inspect first and why. Respond with STRICT valid JSON only (no markdown fences).";
+            var jsonPrompt =
+                promptContext + "\n\n" +
+                "Return STRICT JSON with exact keys:\n" +
+                "{\n" +
+                "  \"summaryText\": \"3-4 sentence objective comparative summary comparing price, BOQ completeness, unpriced risks, schedule, and budget fit\",\n" +
+                "  \"comparisonHighlights\": [\"3 to 5 crisp, specific comparative bullet points referencing firm names and concrete LKR/month/BOQ findings\"],\n" +
+                "  \"recommendedInspectFirstId\": \"exact QuoteId from the submitted quotes list that offers the best balance of completeness, realistic pricing, and timeline\"\n" +
+                "}";
+
+            var raw = await gemini.GenerateContentAsync(jsonPrompt, systemInstruction, cancellationToken: cancellationToken);
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return Problem(503, "ai-provider-failed", gemini.LastErrorMessage ?? "Gemini AI could not compare quotations right now.", http.TraceIdentifier);
+            }
+
+            var cleaned = raw.Trim();
+            if (cleaned.StartsWith("```", StringComparison.Ordinal))
+            {
+                var nl = cleaned.IndexOf('\n');
+                if (nl >= 0) cleaned = cleaned[(nl + 1)..];
+                if (cleaned.EndsWith("```", StringComparison.Ordinal)) cleaned = cleaned[..^3];
+                cleaned = cleaned.Trim();
+            }
+
+            string aiSummary = cleaned;
+            string[] aiHighlights = [];
+            string recId = lowest?.QuotationId ?? string.Empty;
+
+            try
+            {
+                using var parsed = JsonDocument.Parse(cleaned);
+                var root = parsed.RootElement;
+                if (root.TryGetProperty("summaryText", out var st) && st.ValueKind == JsonValueKind.String)
+                    aiSummary = st.GetString()?.Trim() ?? aiSummary;
+                if (root.TryGetProperty("comparisonHighlights", out var ch) && ch.ValueKind == JsonValueKind.Array)
+                    aiHighlights = ch.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!.Trim()).Where(s => s.Length > 0).ToArray();
+                if (root.TryGetProperty("recommendedInspectFirstId", out var rid) && rid.ValueKind == JsonValueKind.String)
+                {
+                    var candidate = rid.GetString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(candidate) && quotes.Any(q => string.Equals(q.Id, candidate, StringComparison.Ordinal)))
+                    {
+                        recId = candidate;
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+            }
+
+            var recQuote = quotes.FirstOrDefault(q => q.Id == recId);
+            var recOrgName = recQuote is not null && orgLookup.TryGetValue(recQuote.OrgId, out var ro) ? ro.TradingName : lowestOrgName;
+            if (aiHighlights.Length == 0)
+            {
+                aiHighlights = advisory.Value.Facts.Select(f => $"Quote {f.QuotationId} v{f.VersionNo}: {(f.AmountMinorUnits is null ? "Contains unpriced items" : $"LKR {f.AmountMinorUnits.Value / 100.0m:N2}")}").ToArray();
+            }
+
+            return Results.Ok(new
+            {
+                advisory.Value.Feature,
+                ProviderState = "gemini-live",
+                Model = gemini.ModelId,
+                advisory.Value.SelectsContractor,
+                advisory.Value.InventsPrices,
+                advisory.Value.Facts,
+                recommendedInspectFirstId = recId,
+                recommendedInspectFirstName = recOrgName,
+                summaryText = aiSummary,
+                aiNarrative = aiSummary,
+                comparisonHighlights = aiHighlights,
+                lowestBidQuoteId = lowest?.QuotationId,
+                highestBidQuoteId = highest?.QuotationId,
+                medianAmountMinorUnits = medianMinor
+            });
+        }
+
+        var (providerState, aiNarrative, providerError) = await ProbeProviderAsync(provider, TenderAdvisoryFeatures.QuotationComparison, promptContext, http.TraceIdentifier, cancellationToken);
+        if (providerError is not null) return providerError;
+
         var summaryText = !string.IsNullOrWhiteSpace(aiNarrative)
             ? aiNarrative
             : $"Compared {quotes.Count} submitted quotation(s). Advisory only — selection remains solely with Owner.";
