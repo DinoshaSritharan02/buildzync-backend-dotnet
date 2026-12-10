@@ -46,7 +46,12 @@ public static class TenderResponseMaps
             card.CoverImageUrl,
             card.VerifiedScopeLabel,
             card.VerificationState,
-            card.IsFeaturedOnLanding)).ToArray());
+            card.IsFeaturedOnLanding,
+            card.VerificationTier,
+            card.CidaRegNo,
+            card.CidaSpecialty,
+            card.CidaExpiresAt,
+            card.IsCidaActive)).ToArray());
 
     public static (DateTimeOffset ExpiresAt, DateTimeOffset AwardClosesAt, int SubmissionWindowDays, int AwardWindowDays) ResolveTimingWindows(
         TenderInvitation invitation,

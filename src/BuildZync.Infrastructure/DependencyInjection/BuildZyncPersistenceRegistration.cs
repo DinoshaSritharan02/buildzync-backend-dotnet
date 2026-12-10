@@ -96,6 +96,8 @@ public static class BuildZyncPersistenceRegistration
         services.AddHostedService<FileDeletionWorker>();
         services.AddScoped<ExpiredTenderCleanupService>();
         services.AddHostedService<ExpiredTenderCleanupWorker>();
+        services.AddScoped<CidaExpiryDowngradeService>();
+        services.AddHostedService<CidaExpiryDowngradeWorker>();
         services.AddSingleton<IActivationTransactionHook, NoOpActivationTransactionHook>();
         services.AddSingleton<IAdminMfaChallengeDispatcher, RedactingAdminMfaChallengeDispatcher>();
 

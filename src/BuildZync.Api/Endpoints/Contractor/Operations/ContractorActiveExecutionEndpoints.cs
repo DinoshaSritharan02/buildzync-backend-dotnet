@@ -75,6 +75,7 @@ public static class ContractorActiveExecutionEndpoints
         group.MapPost("/v1/contractor/projects/{projectId}/procurement/requests/{requestId}/advance-claim", CreateMaterialAdvanceClaim);
         group.MapPost("/v1/contractor/projects/{projectId}/decisions", CreateOwnerBrandDecision);
         group.MapPost("/v1/contractor/projects/{projectId}/procurement/purchase-orders", IssuePurchaseOrder);
+        group.MapPatch("/v1/contractor/projects/{projectId}/procurement/purchase-orders/{poId}", UpdatePurchaseOrder);
         group.MapPost("/v1/contractor/projects/{projectId}/procurement/purchase-orders/{poId}/disburse", DisbursePurchaseOrder);
         group.MapPost("/v1/contractor/projects/{projectId}/procurement/receipts", AttestGateReceipt);
         group.MapPost("/v1/contractor/projects/{projectId}/procurement/receipts/{receiptId}/resolve", ResolveGrnDiscrepancy);
@@ -1221,6 +1222,89 @@ public static class ContractorActiveExecutionEndpoints
             ContractorOperationsEndpoints.MapPurchaseOrderDto(po, new Dictionary<string, string> { [vendor.Id] = vendor.VendorName }, users, [], false, msDict));
     }
 
+    private static async Task<IResult> UpdatePurchaseOrder(string projectId, string poId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
+    {
+        var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct, pmOnly: true);
+        if (error is not null || actor is null) return error!;
+        if (string.IsNullOrWhiteSpace(orgId)) return Results.Forbid();
+        if (!await db.Projects.AnyAsync(p => p.Id == projectId && p.AwardedContractorOrgId == orgId, ct)) return Results.Forbid();
+        if (await ActiveProjectExecutionGuard.EnsureProjectActiveAsync(db, projectId, ct) is { } blocked) return blocked;
+
+        var po = await db.Set<ExternalPurchaseOrder>().FirstOrDefaultAsync(p => p.Id == poId && p.ProjectId == projectId, ct);
+        if (po is null) return Results.NotFound();
+
+        var hasReceipts = await db.Set<MaterialReceipt>().AsNoTracking().AnyAsync(r => r.PoId == poId, ct);
+        if (hasReceipts || !string.Equals(po.Status, "IssuedExternal", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(po.PaymentStatus, "PaidDisbursed", StringComparison.OrdinalIgnoreCase))
+        {
+            return Results.Conflict(new { error = "Purchase Order cannot be edited after gate delivery or supplier payment has been recorded." });
+        }
+
+        var input = await http.Request.ReadFromJsonAsync<IssueProcurementPoInput>(ct);
+        if (input is null || string.IsNullOrWhiteSpace(input.MaterialName) || input.OrderedQty <= 0 || input.UnitPriceLkr <= 0)
+        {
+            return Results.BadRequest(new { error = "materialName, orderedQty > 0, and unitPriceLkr > 0 are required." });
+        }
+
+        var vendor = !string.IsNullOrWhiteSpace(input.VendorId) && input.VendorId != "__custom__"
+            ? await db.Set<ExternalVendor>().FirstOrDefaultAsync(v => v.Id == input.VendorId && v.OrgId == orgId, ct)
+            : null;
+        if (vendor is null && !string.IsNullOrWhiteSpace(input.VendorName))
+        {
+            var trimmedVendor = input.VendorName.Trim();
+            vendor = await db.Set<ExternalVendor>().FirstOrDefaultAsync(
+                v => v.OrgId == orgId && v.VendorName.ToLower() == trimmedVendor.ToLower(), ct);
+            if (vendor is null)
+            {
+                vendor = new ExternalVendor
+                {
+                    Id = "ven_" + Guid.NewGuid().ToString("N")[..14],
+                    OrgId = orgId,
+                    VendorName = trimmedVendor,
+                    ContactPerson = "Sales Desk",
+                    Phone = "+94 11 200 0000",
+                    Address = "Colombo",
+                    Category = "Materials",
+                    CreatedAt = DateTimeOffset.UtcNow
+                };
+                db.Set<ExternalVendor>().Add(vendor);
+            }
+        }
+        if (vendor is not null)
+        {
+            po.VendorId = vendor.Id;
+        }
+
+        po.Items = JsonSerializer.Serialize(new[]
+        {
+            new
+            {
+                materialName = input.MaterialName.Trim(),
+                specification = input.Specification?.Trim(),
+                unit = string.IsNullOrWhiteSpace(input.Unit) ? "Units" : input.Unit.Trim(),
+                orderedQty = input.OrderedQty
+            }
+        }, Json);
+        po.TotalAmountMinorUnits = (long)Math.Round(input.OrderedQty * input.UnitPriceLkr * 100m);
+        if (DateOnly.TryParse(input.ExpectedDeliveryDate, out var edd))
+        {
+            po.ExpectedDeliveryDate = edd;
+        }
+
+        await db.SaveChangesAsync(ct);
+
+        var vendorLookup = await db.Set<ExternalVendor>().AsNoTracking()
+            .Where(v => v.Id == po.VendorId)
+            .ToDictionaryAsync(v => v.Id, v => v.VendorName, ct);
+        var users = await db.Users.AsNoTracking()
+            .Where(u => u.Id == po.IssuedByUserId)
+            .ToDictionaryAsync(u => u.Id, u => u.FullName, ct);
+        var msDict = await db.Set<Milestone>().AsNoTracking()
+            .Where(m => m.ProjectId == projectId)
+            .ToDictionaryAsync(m => m.Id, m => m.Title, ct);
+        return Results.Ok(ContractorOperationsEndpoints.MapPurchaseOrderDto(po, vendorLookup, users, [], false, msDict));
+    }
+
     private static async Task<IResult> AttestGateReceipt(string projectId, HttpContext http, BuildZyncDbContext db, CancellationToken ct)
     {
         var (actor, orgId, error) = await ContractorOperationsEndpoints.ResolveContractorAsync(http, db, ct);
@@ -1562,6 +1646,25 @@ public static class ContractorActiveExecutionEndpoints
         if (reqRow is null) return Results.NotFound();
         if (!string.IsNullOrWhiteSpace(reqRow.LinkedClaimId))
             return Results.Conflict(new { error = "A Material Advance claim is already linked to this requisition." });
+        if (reqRow.RequiresOwnerSelection)
+        {
+            var selectionDone = string.Equals(reqRow.SelectionStatus, "OwnerSelected", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(reqRow.SelectionStatus, "OwnerConfirmed", StringComparison.OrdinalIgnoreCase);
+            if (!selectionDone && !string.IsNullOrWhiteSpace(reqRow.LinkedDecisionId))
+            {
+                var decStatus = await db.Set<OwnerDecisionItem>().AsNoTracking()
+                    .Where(d => d.Id == reqRow.LinkedDecisionId)
+                    .Select(d => d.Status)
+                    .FirstOrDefaultAsync(ct);
+                selectionDone = string.Equals(decStatus, "Selected", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(decStatus, "Approved", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(decStatus, "Confirmed", StringComparison.OrdinalIgnoreCase);
+            }
+            if (!selectionDone)
+            {
+                return Results.Conflict(new { error = "Owner brand/finish response is required before requesting full payment." });
+            }
+        }
 
         var input = await http.Request.ReadFromJsonAsync<CreateMaterialAdvanceInput>(ct);
         if (input is null || input.AmountLkr <= 0)

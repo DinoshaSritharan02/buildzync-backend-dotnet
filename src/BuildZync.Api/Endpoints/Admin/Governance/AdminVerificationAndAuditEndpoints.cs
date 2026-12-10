@@ -23,7 +23,12 @@ public sealed record AdminVerificationDecisionInput(
     string Reason,
     int ExpectedRowVersion,
     string? VerifiedScope = null,
-    string? ExpiresAtUtc = null);
+    string? ExpiresAtUtc = null,
+    string? ApprovedTier = null,
+    string? CidaGrade = null,
+    string? CidaRegNo = null,
+    string? CidaSpecialty = null,
+    string? CidaExpiresAt = null);
 
 /// <summary>
 /// Real PostgreSQL-backed Platform Admin endpoints for M2 tender metadata overview,
@@ -328,29 +333,61 @@ public static class AdminVerificationAndAuditEndpoints
         entity.ReviewedAt = now;
         entity.RejectionRationale = normalizedState is "Rejected" or "NeedsInformation" or "Revoked" ? input.Reason.Trim() : null;
         meta["rowVersion"] = currentVersion + 1;
-        entity.ChecklistState = JsonSerializer.Serialize(meta, Json);
 
-        org.VerificationState = normalizedState;
         if (normalizedState == "Verified")
         {
-            org.VerifiedScopeLabel = string.IsNullOrWhiteSpace(input.VerifiedScope)
-                ? "Business Registration & CIDA Grade Documented (Not Workmanship Guarantee)"
-                : input.VerifiedScope.Trim();
-            DateOnly parsedExp;
-            if (!string.IsNullOrWhiteSpace(input.ExpiresAtUtc)
-                && (DateTimeOffset.TryParse(input.ExpiresAtUtc.Trim(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var expDto)
-                    || DateOnly.TryParse(input.ExpiresAtUtc.Trim(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out _)))
+            var requestedFromMeta = meta.TryGetValue("requestedTier", out var rtVal) ? rtVal?.ToString() : null;
+            var approvedTier = ContractorVerificationTiers.Normalize(input.ApprovedTier);
+            if (approvedTier == ContractorVerificationTiers.None)
             {
-                org.VerificationExpiresAt = DateTimeOffset.TryParse(input.ExpiresAtUtc.Trim(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out expDto)
-                    ? DateOnly.FromDateTime(expDto.UtcDateTime)
-                    : DateOnly.TryParse(input.ExpiresAtUtc.Trim(), System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out parsedExp)
-                        ? parsedExp
-                        : DateOnly.FromDateTime(now.AddYears(1).UtcDateTime);
+                approvedTier = ContractorVerificationTiers.Normalize(requestedFromMeta);
+            }
+            if (approvedTier == ContractorVerificationTiers.None)
+            {
+                var hasGrade = !string.IsNullOrWhiteSpace(input.CidaGrade ?? org.CidaGrade)
+                    && !string.Equals((input.CidaGrade ?? org.CidaGrade).Trim(), "Pending", StringComparison.OrdinalIgnoreCase);
+                approvedTier = hasGrade ? ContractorVerificationTiers.CidaVerified : ContractorVerificationTiers.BusinessVerified;
+            }
+
+            org.VerificationState = "Verified";
+            org.VerificationTier = approvedTier;
+            meta["approvedTier"] = approvedTier;
+
+            if (approvedTier == ContractorVerificationTiers.CidaVerified)
+            {
+                if (!string.IsNullOrWhiteSpace(input.CidaGrade)) org.CidaGrade = input.CidaGrade.Trim();
+                if (!string.IsNullOrWhiteSpace(input.CidaRegNo)) org.CidaRegNo = input.CidaRegNo.Trim();
+                if (!string.IsNullOrWhiteSpace(input.CidaSpecialty)) org.CidaSpecialty = input.CidaSpecialty.Trim();
+
+                var rawExpiry = !string.IsNullOrWhiteSpace(input.CidaExpiresAt) ? input.CidaExpiresAt.Trim() : input.ExpiresAtUtc?.Trim();
+                DateOnly resolvedExpiry;
+                if (!string.IsNullOrWhiteSpace(rawExpiry)
+                    && DateTimeOffset.TryParse(rawExpiry, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.RoundtripKind, out var expDto))
+                {
+                    resolvedExpiry = DateOnly.FromDateTime(expDto.UtcDateTime);
+                }
+                else if (!string.IsNullOrWhiteSpace(rawExpiry)
+                    && DateOnly.TryParse(rawExpiry, System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.None, out var parsedExp))
+                {
+                    resolvedExpiry = parsedExp;
+                }
+                else
+                {
+                    resolvedExpiry = org.CidaExpiresAt ?? DateOnly.FromDateTime(now.AddYears(1).UtcDateTime);
+                }
+
+                org.CidaExpiresAt = resolvedExpiry;
+                org.VerificationExpiresAt = resolvedExpiry;
             }
             else
             {
-                org.VerificationExpiresAt = DateOnly.FromDateTime(now.AddYears(1).UtcDateTime);
+                // Tier 1 (Identity Verified) and Tier 2 (Business Verified) do not expire automatically
+                org.VerificationExpiresAt = null;
             }
+
+            org.VerifiedScopeLabel = string.IsNullOrWhiteSpace(input.VerifiedScope)
+                ? ContractorVerificationTiers.DefaultScopeLabel(approvedTier, org.CidaGrade)
+                : input.VerifiedScope.Trim();
 
             // Promote registering owner/applicant membership from onboarding placeholder to active ContractorPM
             // so M2 Tender/Quotation/Agreement & AI Vault gates recognise the newly verified firm's PM.
@@ -382,10 +419,24 @@ public static class AdminVerificationAndAuditEndpoints
                 }
             }
         }
-        else
+        else if (normalizedState == "Revoked")
         {
+            org.VerificationState = "Revoked";
+            org.VerificationTier = ContractorVerificationTiers.None;
             org.FeaturedOnLanding = false;
         }
+        else
+        {
+            // NeedsInformation or Rejected: if the firm already holds an active lower tier and is applying for an upgrade,
+            // keep their existing verified tier active while surfacing the submission's correction/rejection status.
+            if (ContractorVerificationTiers.Normalize(org.VerificationTier) == ContractorVerificationTiers.None)
+            {
+                org.VerificationState = normalizedState;
+                org.FeaturedOnLanding = false;
+            }
+        }
+
+        entity.ChecklistState = JsonSerializer.Serialize(meta, Json);
 
         // Resolve canonical User FK for VerificationDecisionHistory.ActorAdminUserId (never fall back to applicant contractor ID)
         var adminId = httpContext.User.FindFirst("sub")?.Value;
@@ -468,6 +519,7 @@ public static class AdminVerificationAndAuditEndpoints
         var evidenceVersion = GetInt(meta, "evidenceVersion", 1);
         string? linkedAssetId = null;
         string? resolvedFileName = null;
+        string? resolvedDocType = null;
         if (meta.TryGetValue("files", out var filesObj) && filesObj is JsonElement flEl && flEl.ValueKind == JsonValueKind.Array)
         {
             foreach (var f in flEl.EnumerateArray())
@@ -477,6 +529,7 @@ public static class AdminVerificationAndAuditEndpoints
                 {
                     if (f.TryGetProperty("fileAssetId", out var faEl)) linkedAssetId = faEl.GetString();
                     if (f.TryGetProperty("fileName", out var fnEl)) resolvedFileName = fnEl.GetString();
+                    if (f.TryGetProperty("docType", out var dtEl)) resolvedDocType = dtEl.GetString();
                     break;
                 }
             }
@@ -527,14 +580,15 @@ public static class AdminVerificationAndAuditEndpoints
             ? "Verified private evidence stored in object storage; short-lived presigned preview grant issued."
             : "Verification metadata record from PostgreSQL; document bytes reside in private evidence storage.";
 
+        var inferredMime = mimeType ?? InferMimeTypeFromFileName(fileName);
         return Results.Ok(new
         {
             fileId,
             fileAssetId = linkedAssetId,
-            docType = "Verification Evidence",
+            docType = resolvedDocType ?? "Verification Evidence",
             fileName,
-            fileFormat = string.Equals(mimeType, "application/pdf", StringComparison.OrdinalIgnoreCase) || string.IsNullOrWhiteSpace(mimeType) ? "PDF" : mimeType,
-            mimeType = mimeType ?? "application/pdf",
+            fileFormat = inferredMime.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ? "IMAGE" : "PDF",
+            mimeType = inferredMime,
             sizeLabel = sizeBytes.HasValue
                 ? (sizeBytes.Value >= 1024 * 1024 ? $"{sizeBytes.Value / (1024.0 * 1024.0):0.0} MB" : $"{Math.Max(1, sizeBytes.Value / 1024)} KB")
                 : "1.0 MB",
@@ -818,13 +872,16 @@ public static class AdminVerificationAndAuditEndpoints
         {
             foreach (var f in flEl.EnumerateArray())
             {
+                var fnStr = f.TryGetProperty("fileName", out var fn) ? fn.GetString() ?? "evidence.pdf" : "evidence.pdf";
+                var mime = InferMimeTypeFromFileName(fnStr);
                 files.Add(new
                 {
                     fileId = f.TryGetProperty("fileId", out var fid) ? fid.GetString() ?? "verf_1" : "verf_1",
                     fileAssetId = f.TryGetProperty("fileAssetId", out var faId) ? faId.GetString() : null,
                     docType = f.TryGetProperty("docType", out var dt) ? dt.GetString() ?? "Document" : "Document",
-                    fileName = f.TryGetProperty("fileName", out var fn) ? fn.GetString() ?? "evidence.pdf" : "evidence.pdf",
-                    fileFormat = "PDF",
+                    fileName = fnStr,
+                    fileFormat = mime.StartsWith("image/", StringComparison.OrdinalIgnoreCase) ? "IMAGE" : "PDF",
+                    mimeType = mime,
                     sizeLabel = f.TryGetProperty("sizeLabel", out var sl) ? sl.GetString() ?? "1.0 MB" : "1.0 MB",
                     uploadedAtUtc = v.CreatedAt.ToString("O"),
                     status = "Available"
@@ -833,9 +890,24 @@ public static class AdminVerificationAndAuditEndpoints
         }
         else
         {
-            files.Add(new { fileId = "verf_cida", docType = "CIDA Certificate", fileName = v.CidaCertificateFileUrl, fileFormat = "PDF", sizeLabel = "1.0 MB", uploadedAtUtc = v.CreatedAt.ToString("O"), status = "Available" });
-            files.Add(new { fileId = "verf_brn", docType = "Business Registration", fileName = v.BrnDocumentUrl, fileFormat = "PDF", sizeLabel = "1.0 MB", uploadedAtUtc = v.CreatedAt.ToString("O"), status = "Available" });
+            if (!string.IsNullOrWhiteSpace(v.CidaCertificateFileUrl) && v.CidaCertificateFileUrl != "pending_upload")
+                files.Add(new { fileId = "verf_cida", docType = "CIDA Certificate", fileName = v.CidaCertificateFileUrl, fileFormat = "PDF", mimeType = "application/pdf", sizeLabel = "1.0 MB", uploadedAtUtc = v.CreatedAt.ToString("O"), status = "Available" });
+            if (!string.IsNullOrWhiteSpace(v.BrnDocumentUrl) && v.BrnDocumentUrl != "pending_upload")
+                files.Add(new { fileId = "verf_brn", docType = "Business Registration", fileName = v.BrnDocumentUrl, fileFormat = "PDF", mimeType = "application/pdf", sizeLabel = "1.0 MB", uploadedAtUtc = v.CreatedAt.ToString("O"), status = "Available" });
         }
+
+        var today = DateOnly.FromDateTime(DateTime.UtcNow);
+        var requestedTier = meta.TryGetValue("requestedTier", out var rtObj)
+            ? ContractorVerificationTiers.Normalize(rtObj?.ToString())
+            : ContractorVerificationTiers.None;
+        if (requestedTier == ContractorVerificationTiers.None)
+        {
+            requestedTier = !string.IsNullOrWhiteSpace(org?.CidaGrade) && !string.Equals(org.CidaGrade, "Pending", StringComparison.OrdinalIgnoreCase)
+                ? ContractorVerificationTiers.CidaVerified
+                : ContractorVerificationTiers.BusinessVerified;
+        }
+        var currentTier = org is not null ? ContractorVerificationTiers.Normalize(org.VerificationTier) : ContractorVerificationTiers.None;
+        var effectiveTier = org is not null ? org.GetEffectiveVerificationTier(today) : ContractorVerificationTiers.None;
 
         return new
         {
@@ -844,18 +916,32 @@ public static class AdminVerificationAndAuditEndpoints
             companyName = org?.TradingName ?? org?.LegalName ?? v.OrgId,
             legalName = org?.LegalName ?? v.OrgId,
             applicantName = applicant?.FullName ?? "Contractor PM",
+            applicantEmail = applicant?.Email ?? string.Empty,
+            applicantPhone = applicant?.Phone ?? string.Empty,
+            applicantNicNumber = applicant?.NicNumber ?? string.Empty,
             district = org?.LocationSummary ?? "Colombo",
+            serviceDistricts = org?.ServiceDistricts ?? new List<string>(),
+            serviceCategories = org?.ServiceCategories ?? new List<string>(),
             yearsInBusiness = org?.ExperienceYears ?? 0,
             businessRegNo = org?.BusinessRegNo ?? string.Empty,
             cidaGrade = org?.CidaGrade ?? string.Empty,
+            cidaRegNo = org?.CidaRegNo ?? string.Empty,
+            cidaSpecialty = org?.CidaSpecialty ?? string.Empty,
+            cidaExpiresAt = (org?.CidaExpiresAt ?? org?.VerificationExpiresAt)?.ToString("yyyy-MM-dd"),
+            isCidaExpired = org?.IsCidaExpired(today) ?? false,
+            requestedTier,
+            currentTier,
+            effectiveTier,
             accountState = applicant?.AccountState ?? "Active",
-            verificationState = FormatDisplayState(org?.VerificationState ?? v.Status),
+            verificationState = FormatDisplayState(v.Status),
+            orgVerificationState = FormatDisplayState(org?.VerificationState ?? v.Status),
+            rejectionRationale = v.RejectionRationale,
             featuredOnLanding = org?.FeaturedOnLanding ?? false,
             currentEvidenceVersion = evidenceVersion,
             rowVersion,
             submittedAtUtc = v.CreatedAt.ToString("O"),
             verifiedScope = org?.VerifiedScopeLabel,
-            certificateExpiresAtUtc = org?.VerificationExpiresAt?.ToString("yyyy-MM-dd"),
+            certificateExpiresAtUtc = (org?.CidaExpiresAt ?? org?.VerificationExpiresAt)?.ToString("yyyy-MM-dd"),
             evidenceHistory = new[]
             {
                 new
@@ -873,7 +959,7 @@ public static class AdminVerificationAndAuditEndpoints
                 evidenceVersion,
                 decision = FormatDisplayState(d.ResultState),
                 verifiedScope = org?.VerifiedScopeLabel ?? string.Empty,
-                expiresAtUtc = org?.VerificationExpiresAt?.ToString("yyyy-MM-dd"),
+                expiresAtUtc = (org?.CidaExpiresAt ?? org?.VerificationExpiresAt)?.ToString("yyyy-MM-dd"),
                 reason = d.Reason ?? string.Empty,
                 adminName = "Platform Admin",
                 timestampUtc = d.DecidedAt.ToString("O")
@@ -943,10 +1029,20 @@ public static class AdminVerificationAndAuditEndpoints
 
         return
         [
-            new() { ["code"] = "CHK-BRN", ["label"] = "Business Registration Valid", ["description"] = "Verify Registrar of Companies BR document.", ["checked"] = false, ["notes"] = "" },
-            new() { ["code"] = "CHK-CIDA", ["label"] = "CIDA Registration Grade Confirmed", ["description"] = "Verify CIDA grade and certificate expiry.", ["checked"] = false, ["notes"] = "" },
-            new() { ["code"] = "CHK-TAX", ["label"] = "Tax Compliance Verified", ["description"] = "Verify TIN / tax clearance status.", ["checked"] = false, ["notes"] = "" },
-            new() { ["code"] = "CHK-ID", ["label"] = "PM Identity & Authorisation", ["description"] = "Confirm signatory identity and company authority.", ["checked"] = false, ["notes"] = "" }
+            new() { ["code"] = "CHK-NIC-SELFIE", ["label"] = "NIC & Selfie Match", ["description"] = "Verify NIC front/back photos are clear and match the Selfie with NIC.", ["requiredForTiers"] = new[] { "IdentityVerified", "BusinessVerified", "CidaVerified" }, ["checked"] = false, ["notes"] = "" },
+            new() { ["code"] = "CHK-IDENTITY-CONTACT", ["label"] = "Identity, Contact & Scope", ["description"] = "Confirm Full Name, NIC number, verified contact, and operating districts/categories.", ["requiredForTiers"] = new[] { "IdentityVerified", "BusinessVerified", "CidaVerified" }, ["checked"] = false, ["notes"] = "" },
+            new() { ["code"] = "CHK-BR-MATCH", ["label"] = "Business Registration & Name Match", ["description"] = "Verify BR Certificate (Form 1 / Incorporation) and confirm owner/firm name matches NIC.", ["requiredForTiers"] = new[] { "BusinessVerified", "CidaVerified" }, ["checked"] = false, ["notes"] = "" },
+            new() { ["code"] = "CHK-CIDA-ACTIVE", ["label"] = "CIDA Certificate Active & Expiry", ["description"] = "Confirm active CIDA certificate, firm name matches BR, and record Grade, Specialty & Expiry Date.", ["requiredForTiers"] = new[] { "CidaVerified" }, ["checked"] = false, ["notes"] = "" }
         ];
+    }
+
+    private static string InferMimeTypeFromFileName(string? fileName)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)) return "application/pdf";
+        var lower = fileName.Trim().ToLowerInvariant();
+        if (lower.EndsWith(".png")) return "image/png";
+        if (lower.EndsWith(".jpg") || lower.EndsWith(".jpeg")) return "image/jpeg";
+        if (lower.EndsWith(".webp")) return "image/webp";
+        return "application/pdf";
     }
 }

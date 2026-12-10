@@ -61,6 +61,18 @@ public class OrganisationConfiguration : IEntityTypeConfiguration<Organisation>
             .HasMaxLength(32)
             .IsRequired();
 
+        builder.Property(organisation => organisation.CidaRegNo)
+            .HasColumnName("cida_reg_no")
+            .HasMaxLength(64);
+
+        builder.Property(organisation => organisation.CidaSpecialty)
+            .HasColumnName("cida_specialty")
+            .HasMaxLength(120);
+
+        builder.Property(organisation => organisation.CidaExpiresAt)
+            .HasColumnName("cida_expires_at")
+            .HasColumnType("date");
+
         builder.Property(organisation => organisation.LocationSummary)
             .HasColumnName("location_summary")
             .HasMaxLength(120)
@@ -115,6 +127,12 @@ public class OrganisationConfiguration : IEntityTypeConfiguration<Organisation>
         builder.Property(organisation => organisation.VerificationState)
             .HasColumnName("verification_state")
             .HasMaxLength(32)
+            .IsRequired();
+
+        builder.Property(organisation => organisation.VerificationTier)
+            .HasColumnName("verification_tier")
+            .HasMaxLength(32)
+            .HasDefaultValue("None")
             .IsRequired();
 
         builder.Property(organisation => organisation.AccountStatus)
