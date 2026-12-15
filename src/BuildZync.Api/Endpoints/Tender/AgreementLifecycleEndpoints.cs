@@ -537,14 +537,15 @@ public static class AgreementLifecycleEndpoints
         if (req?.QuotationVersionIds is { Count: > 0 })
         {
             var requestedIds = req.QuotationVersionIds.Where(id => !string.IsNullOrWhiteSpace(id)).ToHashSet(StringComparer.Ordinal);
-            var matchedQuotes = quotes.Where(q => requestedIds.Contains(q.Id)).ToList();
-            if (matchedQuotes.Count >= 2)
+            if (requestedIds.Count > 0)
             {
+                var matchedQuotes = quotes.Where(q => requestedIds.Contains(q.Id)).ToList();
+                if (matchedQuotes.Count != requestedIds.Count)
+                {
+                    return Problem(404, "not-found", "One or more requested quotation versions are not latest submitted versions for this project.", http.TraceIdentifier);
+                }
+
                 quotes = matchedQuotes;
-            }
-            else if (quotes.Count < 2)
-            {
-                return Problem(404, "not-found", "At least two submitted quotation versions are required for comparison.", http.TraceIdentifier);
             }
         }
 
