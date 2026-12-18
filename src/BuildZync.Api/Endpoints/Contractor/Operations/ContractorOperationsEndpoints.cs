@@ -202,10 +202,14 @@ public static class ContractorOperationsEndpoints
         var tasks = await db.Set<ProjectTask>().AsNoTracking().Where(t => projIds.Contains(t.ProjectId)).ToListAsync(ct);
 
         var isSupervisor = actor.Role == ActorRole.SiteSupervisor;
+        var todayUtc = DateOnly.FromDateTime(DateTime.UtcNow);
         var openInvitations = isSupervisor
             ? new List<TenderInvitation>()
             : await db.Set<TenderInvitation>().AsNoTracking()
-                .Where(i => i.OrgId == orgId && (i.Status == "Invited" || i.Status == "Accepted"))
+                .Where(i => i.OrgId == orgId
+                    && (i.Status == "Invited" || i.Status == "Accepted")
+                    && !projIds.Contains(i.ProjectId)
+                    && i.SubmissionDeadline >= todayUtc)
                 .OrderBy(i => i.SubmissionDeadline)
                 .ToListAsync(ct);
         var pendingAgreements = isSupervisor
@@ -274,7 +278,7 @@ public static class ContractorOperationsEndpoints
                 title = isDirect ? $"Direct 1-on-1 Request: {inv.TenderTitle}" : $"Tender Invite: {inv.TenderTitle}",
                 subtitle = $"Closes {inv.SubmissionDeadline:dd MMM yyyy}",
                 actionLabel = "Respond Now",
-                route = "/contractor/tenders",
+                route = $"/contractor/tenders/{inv.Id}",
                 tone = "emerald",
                 icon = "tender"
             });
@@ -827,8 +831,8 @@ public static class ContractorOperationsEndpoints
         }
 
         // Model 1 clean-cut: if this SiteSupervisor has zero remaining active project assignments,
-        // suspend their account, invalidate tokens/sessions, and revoke organisation membership so they
-        // are immediately signed out instead of landing on an empty dashboard (and can be re-invited later).
+        // deactivate their account (distinct from Admin governance suspension), invalidate tokens/sessions,
+        // and revoke organisation membership so they are immediately signed out (and can be re-invited by ContractorPM).
         var hasOtherActiveAssignments = await db.Set<StaffAssignment>()
             .AsNoTracking()
             .AnyAsync(a => a.Id != row.Id && a.UserId == row.UserId && a.IsActive, ct);
@@ -838,7 +842,7 @@ public static class ContractorOperationsEndpoints
             if (targetUser is not null
                 && string.Equals(targetUser.AccountCategory, AccountCategories.SiteSupervisor, StringComparison.Ordinal))
             {
-                targetUser.AccountState = AccountStates.Suspended;
+                targetUser.AccountState = AccountStates.Deactivated;
                 targetUser.TokenVersion++;
 
                 var activeSessions = await db.Set<AuthSession>()
@@ -1186,6 +1190,76 @@ public static class ContractorOperationsEndpoints
                     {
                         error = "At least one WBS task must have progress or workers must have logged daily attendance before requesting a Labour Salary Draw."
                     });
+                }
+            }
+
+            if (!input.IsDraft && baseLkr > 0)
+            {
+                var milestoneRowsForGuard = await db.Set<Milestone>().AsNoTracking()
+                    .Where(m => m.ProjectId == projectId)
+                    .OrderBy(m => m.SequenceOrder)
+                    .ToListAsync(ct);
+                var validMsIds = milestoneRowsForGuard.Select(m => m.Id).ToHashSet(StringComparer.Ordinal);
+                var defaultMsId = milestoneRowsForGuard
+                    .OrderBy(m => m.Status == "InProgress" ? 0 : 1)
+                    .ThenBy(m => m.SequenceOrder)
+                    .Select(m => m.Id)
+                    .FirstOrDefault() ?? "ms-general";
+
+                var unsettledShifts = await db.Set<AttendanceRecord>().AsNoTracking()
+                    .Where(a => a.ProjectId == projectId && a.IsPresent && a.PayrollSettledAt == null)
+                    .ToListAsync(ct);
+                var workerMap = await db.Set<WorkforceMember>().AsNoTracking()
+                    .Where(w => w.OrgId == orgId)
+                    .ToDictionaryAsync(w => w.Id, ct);
+
+                long unsettledAccruedMinor = 0;
+                foreach (var shift in unsettledShifts)
+                {
+                    var effectiveMsId = !string.IsNullOrWhiteSpace(shift.MilestoneId) && validMsIds.Contains(shift.MilestoneId)
+                        ? shift.MilestoneId
+                        : defaultMsId;
+                    if (!string.Equals(effectiveMsId, milestoneId, StringComparison.Ordinal))
+                    {
+                        continue;
+                    }
+
+                    workerMap.TryGetValue(shift.WorkforceMemberId, out var worker);
+                    unsettledAccruedMinor += ComputeAttendanceWage(worker, shift.HoursWorked, shift.OvertimeHours).TotalWageMinorUnits;
+                }
+
+                var settledLaborMinor = await db.Set<ContractorExpense>().AsNoTracking()
+                    .Where(e => e.ProjectId == projectId && e.MilestoneId == milestoneId && e.Category == "Labor")
+                    .SumAsync(e => (long?)e.AmountMinorUnits, ct) ?? 0L;
+
+                var totalEarnedSalaryMinor = unsettledAccruedMinor + settledLaborMinor;
+
+                var alreadyClaimedBaseMinor = await db.Set<MilestoneClaim>().AsNoTracking()
+                    .Where(c => c.ProjectId == projectId
+                        && c.MilestoneId == milestoneId
+                        && c.ClaimType == "LabourDraw"
+                        && c.Status != "Rejected"
+                        && c.Status != "Draft")
+                    .SumAsync(c => (long?)c.BaseAmountMinorUnits, ct) ?? 0L;
+
+                if (totalEarnedSalaryMinor > 0)
+                {
+                    var remainingClaimableBaseMinor = Math.Max(0L, totalEarnedSalaryMinor - alreadyClaimedBaseMinor);
+                    var requestedBaseMinor = baseLkr * 100L;
+                    if (requestedBaseMinor > remainingClaimableBaseMinor)
+                    {
+                        var message = remainingClaimableBaseMinor <= 0
+                            ? $"Salary for \"{milestoneTitle}\" (LKR {totalEarnedSalaryMinor / 100m:N0}) has already been claimed. Log new attendance shifts before submitting another salary claim."
+                            : $"Requested base salary LKR {baseLkr:N0} exceeds remaining unclaimed salary LKR {remainingClaimableBaseMinor / 100m:N0} for \"{milestoneTitle}\".";
+                        return Results.Conflict(new
+                        {
+                            errorCode = "SALARY_ALREADY_CLAIMED",
+                            error = message,
+                            totalEarnedSalaryLkr = totalEarnedSalaryMinor / 100m,
+                            alreadyClaimedSalaryLkr = alreadyClaimedBaseMinor / 100m,
+                            remainingClaimableSalaryLkr = remainingClaimableBaseMinor / 100m
+                        });
+                    }
                 }
             }
         }
