@@ -622,7 +622,9 @@ public static class TenderCoreEndpoints
             return url;
         }
 
-        var path = $"/v1/public/contractors/{Uri.EscapeDataString(organisationId)}/media/{kind}";
+        var hashBytes = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(url));
+        var versionTag = Convert.ToHexString(hashBytes.AsSpan(0, 4)).ToLowerInvariant();
+        var path = $"/v1/public/contractors/{Uri.EscapeDataString(organisationId)}/media/{kind}?v={versionTag}";
         return request.Host.HasValue
             ? $"{request.Scheme}://{request.Host.Value}{path}"
             : path;
@@ -1304,7 +1306,9 @@ public static class TenderCoreEndpoints
             var isDisclosed = rnd?.TargetBudgetDisclosed ?? false;
             var ownerBudget = isDisclosed && proj?.BaselineBudgetMinorUnits != null ? proj.BaselineBudgetMinorUnits.Value / 100m : (decimal?)null;
             var isActivatedForOrg = proj is not null
-                && string.Equals(proj.Status, "Active", StringComparison.OrdinalIgnoreCase)
+                && (string.Equals(proj.Status, "Active", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(proj.Status, "Handover", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(proj.Status, "Completed", StringComparison.OrdinalIgnoreCase))
                 && string.Equals(proj.AwardedContractorOrgId, inv.OrgId, StringComparison.Ordinal);
 
             return new
@@ -1320,6 +1324,8 @@ public static class TenderCoreEndpoints
                 contractorOrgId = inv.OrgId,
                 contractorName = org?.TradingName ?? string.Empty,
                 isDirectRequest = string.Equals(rnd?.Kind, "Direct", StringComparison.OrdinalIgnoreCase) || string.Equals(rnd?.Kind, "DirectQuotation", StringComparison.OrdinalIgnoreCase),
+                isProjectActivated = isActivatedForOrg,
+                projectStatus = proj?.Status,
                 scopeVersion = scopeVer,
                 acknowledgedScopeVersion = Math.Min(scopeVer, ackedVer),
                 submissionWindowDays = timing.SubmissionWindowDays,
@@ -1365,7 +1371,9 @@ public static class TenderCoreEndpoints
                     }).ToArray()
                 }
             };
-        }).ToArray();
+        })
+        .Where(item => !item.isProjectActivated)
+        .ToArray();
 
         return JsonResult(StatusCodes.Status200OK, new { items = enriched });
     }
@@ -1991,6 +1999,7 @@ public static class TenderCoreEndpoints
 
         var inclusions = new List<string>();
         var exclusions = new List<string>();
+        var attachments = new List<object>();
         if (!string.IsNullOrWhiteSpace(quoteRow?.PaymentTermsText))
         {
             try
@@ -2012,11 +2021,70 @@ public static class TenderCoreEndpoints
                         if (!string.IsNullOrWhiteSpace(val)) exclusions.Add(val);
                     }
                 }
+                if (doc.RootElement.TryGetProperty("attachments", out var attEl) && attEl.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var item in attEl.EnumerateArray())
+                    {
+                        if (item.ValueKind != JsonValueKind.Object) continue;
+                        var attName = item.TryGetProperty("name", out var nEl) ? nEl.GetString()
+                            : (item.TryGetProperty("fileName", out var fnEl) ? fnEl.GetString() : null);
+                        if (string.IsNullOrWhiteSpace(attName)) continue;
+
+                        var attId = item.TryGetProperty("id", out var idEl) ? idEl.GetString() : null;
+                        var fileAssetId = item.TryGetProperty("fileAssetId", out var faEl) ? faEl.GetString() : null;
+                        var attType = item.TryGetProperty("type", out var tEl) ? tEl.GetString() : null;
+                        var mimeType = item.TryGetProperty("mimeType", out var mtEl) ? mtEl.GetString() : null;
+                        var sizeBytes = item.TryGetProperty("sizeBytes", out var szEl) && szEl.ValueKind == JsonValueKind.Number
+                            ? szEl.GetInt64()
+                            : 0L;
+                        var attUrl = item.TryGetProperty("url", out var uEl) ? uEl.GetString() : null;
+                        var uploadedAt = item.TryGetProperty("uploadedAt", out var upEl) ? upEl.GetString() : null;
+
+                        if (string.IsNullOrWhiteSpace(attUrl) && !string.IsNullOrWhiteSpace(fileAssetId))
+                        {
+                            attUrl = $"/v1/files/{Uri.EscapeDataString(fileAssetId)}/download-url";
+                        }
+
+                        attachments.Add(new
+                        {
+                            id = string.IsNullOrWhiteSpace(attId) ? (fileAssetId ?? Guid.NewGuid().ToString("N")) : attId,
+                            fileAssetId = string.IsNullOrWhiteSpace(fileAssetId) ? null : fileAssetId,
+                            name = attName.Trim(),
+                            fileName = attName.Trim(),
+                            type = string.IsNullOrWhiteSpace(attType) ? "pdf" : attType.Trim(),
+                            mimeType = string.IsNullOrWhiteSpace(mimeType) ? null : mimeType.Trim(),
+                            sizeBytes,
+                            url = attUrl,
+                            uploadedAt = string.IsNullOrWhiteSpace(uploadedAt)
+                                ? (quoteRow.SubmittedAt ?? quoteRow.UpdatedAt).ToString("O")
+                                : uploadedAt
+                        });
+                    }
+                }
             }
             catch (JsonException)
             {
                 // Plain payment terms text
             }
+        }
+
+        if (attachments.Count == 0 && !string.IsNullOrWhiteSpace(quoteRow?.BoqFileUrl))
+        {
+            var rawUrl = quoteRow.BoqFileUrl.Trim();
+            var fallbackName = Path.GetFileName(rawUrl.Split('?')[0]);
+            if (string.IsNullOrWhiteSpace(fallbackName)) fallbackName = "BOQ-Document.pdf";
+            attachments.Add(new
+            {
+                id = $"boq_{quoteRow.Id}",
+                fileAssetId = (string?)null,
+                name = fallbackName,
+                fileName = fallbackName,
+                type = "pdf",
+                mimeType = "application/pdf",
+                sizeBytes = 0L,
+                url = rawUrl,
+                uploadedAt = (quoteRow.SubmittedAt ?? quoteRow.UpdatedAt).ToString("O")
+            });
         }
 
         var clarificationRows = await db.Set<QuotationClarification>().AsNoTracking()
@@ -2087,6 +2155,7 @@ public static class TenderCoreEndpoints
             storedTotalMatchesPricedLines = d.StoredTotalMatchesPricedLines,
             inclusions,
             exclusions,
+            attachments,
             clarificationMessages,
             lines = d.Lines
         });
@@ -2222,6 +2291,7 @@ public static class TenderCoreEndpoints
     private static async Task<IResult> AdvisoryMatchContractors(
         HttpContext http,
         OwnerAdvisoryService advisory,
+        BuildZync.Application.Features.AiServices.IGeminiApiClient? gemini,
         CancellationToken cancellationToken)
     {
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
@@ -2238,7 +2308,71 @@ public static class TenderCoreEndpoints
             return AdvisoryOutcomeToResult(false, result.Failure, result, http.TraceIdentifier);
         }
 
-        var candidates = (result.Recommendations ?? []).Select((r, idx) => new
+        var recommendations = result.Recommendations ?? [];
+        var aiReasonMap = new Dictionary<string, string[]>(StringComparer.OrdinalIgnoreCase);
+        string? aiSummary = null;
+        string? providerState = null;
+        string? modelUsed = null;
+
+        if (gemini is { IsConfigured: true } && recommendations.Count > 0)
+        {
+            var candidateSummary = string.Join("\n", recommendations.Take(8).Select(r =>
+                $"- OrgId={r.OrganisationId} | Name={r.TradingName} | CIDA={r.CidaGrade} | Location={r.LocationSummary} | Experience={r.ExperienceYears} yrs | CompletedBuilds={r.CompletedBuildsCount} | Factors={string.Join("; ", r.Factors.Select(f => $"{f.Code}: {f.Evidence}"))}"));
+            var systemInstruction =
+                "You are BuildZync's Construction Contractor Matchmaking Advisor for Sri Lankan Project Owners. " +
+                "Rank and explain ONLY the verified contractors supplied below based on district fit, CIDA grade, experience, and scope alignment. " +
+                "Never invent contractors, never invent prices, and never auto-award. Respond with STRICT valid JSON only (no markdown fences).";
+            var prompt =
+                $"Owner Requirements: District={req.District ?? "Any"}, ProjectType={req.ProjectType ?? "Residential"}, PreferredCIDA={req.CidaGrade ?? "Any"}, Scope={req.ScopeText ?? "General construction"}\n\n" +
+                $"Verified Contractors:\n{candidateSummary}\n\n" +
+                "Return STRICT JSON with exact keys:\n" +
+                "{\n" +
+                "  \"summary\": \"2-3 sentence helpful summary explaining the best contractor matches for this project\",\n" +
+                "  \"reasonsByOrgId\": { \"<OrgId>\": [\"2 to 3 concise, grounded match reasons referencing actual CIDA grade, location, and experience\"] }\n" +
+                "}";
+
+            var raw = await gemini.GenerateContentAsync(prompt, systemInstruction, null, null, null, maxOutputTokens: 700, cancellationToken: cancellationToken);
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return Results.Problem(
+                    title: "ai-provider-failed",
+                    detail: gemini.LastErrorMessage ?? "Gemini AI could not match contractors right now. Please try again.",
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+
+            providerState = "gemini-live";
+            modelUsed = gemini.ModelId;
+            var cleaned = StripCodeFences(raw);
+            try
+            {
+                using var parsed = JsonDocument.Parse(cleaned);
+                var root = parsed.RootElement;
+                if (root.TryGetProperty("summary", out var sm) && sm.ValueKind == JsonValueKind.String)
+                    aiSummary = sm.GetString()?.Trim();
+                if (root.TryGetProperty("reasonsByOrgId", out var mapEl) && mapEl.ValueKind == JsonValueKind.Object)
+                {
+                    foreach (var prop in mapEl.EnumerateObject())
+                    {
+                        if (prop.Value.ValueKind == JsonValueKind.Array)
+                        {
+                            var reasons = prop.Value.EnumerateArray()
+                                .Where(e => e.ValueKind == JsonValueKind.String)
+                                .Select(e => e.GetString()!.Trim())
+                                .Where(s => s.Length > 0)
+                                .ToArray();
+                            if (reasons.Length > 0)
+                                aiReasonMap[prop.Name] = reasons;
+                        }
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+                aiSummary = cleaned.Length > 400 ? cleaned[..400] : cleaned;
+            }
+        }
+
+        var candidates = recommendations.Select((r, idx) => new
         {
             organisationId = r.OrganisationId,
             tradingName = r.TradingName,
@@ -2247,14 +2381,18 @@ public static class TenderCoreEndpoints
             experienceYears = r.ExperienceYears,
             completedBuildsCount = r.CompletedBuildsCount,
             matchScore = Math.Max(70, 95 - idx * 5),
-            reasons = r.Factors.Select(f => $"{f.Code}: {f.Evidence}").ToArray()
+            reasons = aiReasonMap.TryGetValue(r.OrganisationId, out var aiReasons)
+                ? aiReasons
+                : r.Factors.Select(f => $"{f.Code}: {f.Evidence}").ToArray()
         }).ToArray();
 
         return JsonResult(StatusCodes.Status200OK, new
         {
             result.Succeeded,
             result.Failure,
-            result.Message,
+            message = !string.IsNullOrWhiteSpace(aiSummary) ? aiSummary : result.Message,
+            providerState = providerState ?? result.Disposition?.ProviderState,
+            model = modelUsed,
             result.Disposition,
             result.Recommendations,
             result.Limitations,
@@ -2312,7 +2450,7 @@ public static class TenderCoreEndpoints
                 "  \"keyItems\": [\"5 to 8 concise trade/deliverable bullet items\"]\n" +
                 "}";
 
-            var raw = await gemini.GenerateContentAsync(prompt, systemInstruction, cancellationToken: cancellationToken);
+            var raw = await gemini.GenerateContentAsync(prompt, systemInstruction, null, null, null, maxOutputTokens: 1200, cancellationToken: cancellationToken);
             if (string.IsNullOrWhiteSpace(raw))
             {
                 return Results.Problem(
@@ -2404,6 +2542,7 @@ public static class TenderCoreEndpoints
     private static async Task<IResult> AdvisoryBudgetSanity(
         HttpContext http,
         OwnerAdvisoryService advisory,
+        BuildZync.Application.Features.AiServices.IGeminiApiClient? gemini,
         CancellationToken cancellationToken)
     {
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
@@ -2424,6 +2563,107 @@ public static class TenderCoreEndpoints
         if (!result.Succeeded)
         {
             return AdvisoryOutcomeToResult(false, result.Failure, result, http.TraceIdentifier);
+        }
+
+        if (gemini is { IsConfigured: true })
+        {
+            var plannedMinor = result.TargetMinorUnits ?? req.PlannedBudgetMinorUnits ?? 0L;
+            var plannedLkr = plannedMinor / 100.0m;
+            var areaSqFt = req.AreaSqFt is > 0 ? req.AreaSqFt.Value : 0.0;
+            var systemInstruction =
+                "You are BuildZync's Senior Sri Lankan Quantity Surveyor (CIDA market cost advisor). " +
+                "Assess whether the Project Owner's target budget is realistic for the given Sri Lankan district, building type, floor area (sq.ft), and scope. " +
+                "Provide advisory benchmark ranges only (never binding contract quotes). Respond with STRICT valid JSON only (no markdown fences).";
+            var prompt =
+                $"Project Type: {projectType ?? "Residential"}\n" +
+                $"District: {req.District ?? "Colombo"}\n" +
+                $"Floor Area (sq.ft): {(areaSqFt > 0 ? areaSqFt.ToString("N0", CultureInfo.InvariantCulture) : "Not specified")}\n" +
+                $"Owner Planned Budget: LKR {plannedLkr:N2}\n" +
+                $"Scope Note: {req.ScopeNote ?? "Standard turnkey construction"}\n\n" +
+                "Return STRICT JSON with exact keys:\n" +
+                "{\n" +
+                "  \"status\": \"withinMarket|belowMarket|aboveMarket\",\n" +
+                "  \"benchmarkMinPerSqFtLkr\": 14000,\n" +
+                "  \"benchmarkMaxPerSqFtLkr\": 22000,\n" +
+                "  \"advisoryMessage\": \"2-3 concise sentences explaining how the planned budget compares to current Sri Lankan construction rates and key cost drivers\",\n" +
+                "  \"confidence\": \"Medium (AI Sri Lanka Market Benchmark)\"\n" +
+                "}";
+
+            var raw = await gemini.GenerateContentAsync(prompt, systemInstruction, null, null, null, maxOutputTokens: 450, cancellationToken: cancellationToken);
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return Results.Problem(
+                    title: "ai-provider-failed",
+                    detail: gemini.LastErrorMessage ?? "Gemini AI could not analyze the budget right now. Please try again.",
+                    statusCode: StatusCodes.Status503ServiceUnavailable);
+            }
+
+            var cleaned = StripCodeFences(raw);
+            string aiStatus = "withinMarket";
+            double? minPerSqFt = null;
+            double? maxPerSqFt = null;
+            string aiAdvisoryMessage = cleaned;
+            string aiConfidence = "Medium (Gemini Sri Lanka Market Benchmark)";
+
+            try
+            {
+                using var parsed = JsonDocument.Parse(cleaned);
+                var root = parsed.RootElement;
+                if (root.TryGetProperty("status", out var st) && st.ValueKind == JsonValueKind.String)
+                {
+                    var s = st.GetString()?.Trim();
+                    if (s is "withinMarket" or "belowMarket" or "aboveMarket" or "insufficientEvidence")
+                        aiStatus = s;
+                }
+                if (root.TryGetProperty("benchmarkMinPerSqFtLkr", out var mn) && mn.ValueKind == JsonValueKind.Number && mn.TryGetDouble(out var minV) && minV > 0)
+                    minPerSqFt = minV;
+                if (root.TryGetProperty("benchmarkMaxPerSqFtLkr", out var mx) && mx.ValueKind == JsonValueKind.Number && mx.TryGetDouble(out var maxV) && maxV > 0)
+                    maxPerSqFt = maxV;
+                if (root.TryGetProperty("advisoryMessage", out var msg) && msg.ValueKind == JsonValueKind.String)
+                    aiAdvisoryMessage = msg.GetString()?.Trim() ?? aiAdvisoryMessage;
+                if (root.TryGetProperty("confidence", out var cf) && cf.ValueKind == JsonValueKind.String)
+                    aiConfidence = cf.GetString()?.Trim() ?? aiConfidence;
+            }
+            catch (JsonException)
+            {
+            }
+
+            long? calcMinMinor = (areaSqFt > 0 && minPerSqFt.HasValue) ? (long)Math.Round(areaSqFt * minPerSqFt.Value * 100.0) : null;
+            long? calcMaxMinor = (areaSqFt > 0 && maxPerSqFt.HasValue) ? (long)Math.Round(areaSqFt * maxPerSqFt.Value * 100.0) : null;
+            double? variancePct = null;
+            if (plannedMinor > 0 && calcMinMinor.HasValue && calcMaxMinor.HasValue)
+            {
+                var mid = (calcMinMinor.Value + calcMaxMinor.Value) / 2.0;
+                if (mid > 0)
+                    variancePct = Math.Round(((plannedMinor - mid) / mid) * 100.0, 1);
+            }
+
+            return JsonResult(StatusCodes.Status200OK, new
+            {
+                result.Succeeded,
+                result.Failure,
+                message = aiAdvisoryMessage,
+                providerState = "gemini-live",
+                model = gemini.ModelId,
+                result.Disposition,
+                sufficientEvidence = true,
+                result.TargetMinorUnits,
+                result.TargetSource,
+                result.ReviewAreas,
+                result.Sources,
+                result.Assumptions,
+                result.Limitations,
+                status = aiStatus,
+                benchmarkMinPerSqFtLkr = minPerSqFt,
+                benchmarkMaxPerSqFtLkr = maxPerSqFt,
+                calculatedMinBudgetMinorUnits = calcMinMinor,
+                calculatedMaxBudgetMinorUnits = calcMaxMinor,
+                variancePercentage = variancePct,
+                advisoryMessage = aiAdvisoryMessage,
+                confidence = aiConfidence,
+                provenance = $"Gemini AI ({gemini.ModelId}) Sri Lanka construction cost benchmark (advisory only)",
+                analyzedAt = DateTimeOffset.UtcNow
+            });
         }
 
         var hasEvidence = result.SufficientEvidence;

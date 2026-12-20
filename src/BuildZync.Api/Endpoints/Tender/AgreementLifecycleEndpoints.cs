@@ -537,10 +537,15 @@ public static class AgreementLifecycleEndpoints
         if (req?.QuotationVersionIds is { Count: > 0 })
         {
             var requestedIds = req.QuotationVersionIds.Where(id => !string.IsNullOrWhiteSpace(id)).ToHashSet(StringComparer.Ordinal);
-            quotes = quotes.Where(q => requestedIds.Contains(q.Id)).ToList();
-            if (quotes.Count != requestedIds.Count)
+            if (requestedIds.Count > 0)
             {
-                return Problem(404, "not-found", "One or more requested quotation versions are not latest submitted versions for this project.", http.TraceIdentifier);
+                var matchedQuotes = quotes.Where(q => requestedIds.Contains(q.Id)).ToList();
+                if (matchedQuotes.Count != requestedIds.Count)
+                {
+                    return Problem(404, "not-found", "One or more requested quotation versions are not latest submitted versions for this project.", http.TraceIdentifier);
+                }
+
+                quotes = matchedQuotes;
             }
         }
 
@@ -587,6 +592,14 @@ public static class AgreementLifecycleEndpoints
 
         if (gemini is { IsConfigured: true })
         {
+            var compareCacheKey = ComputeAdvisoryCacheKey(
+                $"cmp-v2|{projectId}|{string.Join(",", quotes.OrderBy(q => q.Id, StringComparer.Ordinal).Select(q => $"{q.Id}:v{q.VersionNo}:{q.TotalBidMinorUnits}"))}");
+            var cachedCompareJson = await TryReadAdvisoryCacheAsync(db, projectId, "QuotationComparisonCache", compareCacheKey, cancellationToken);
+            if (!string.IsNullOrWhiteSpace(cachedCompareJson))
+            {
+                return Results.Content(cachedCompareJson, "application/json");
+            }
+
             var systemInstruction =
                 "You are BuildZync's Construction Tender Comparison Advisor for Sri Lankan Project Owners. " +
                 "Compare all submitted contractor quotations objectively across total price vs Owner budget, BOQ completeness (flagging unpriced/missing items!), schedule duration, and value. " +
@@ -600,31 +613,39 @@ public static class AgreementLifecycleEndpoints
                 "  \"recommendedInspectFirstId\": \"exact QuoteId from the submitted quotes list that offers the best balance of completeness, realistic pricing, and timeline\"\n" +
                 "}";
 
-            var raw = await gemini.GenerateContentAsync(jsonPrompt, systemInstruction, cancellationToken: cancellationToken);
+            var raw = await gemini.GenerateContentAsync(jsonPrompt, systemInstruction, null, null, null, maxOutputTokens: 5000, cancellationToken: cancellationToken);
             if (string.IsNullOrWhiteSpace(raw))
             {
                 return Problem(503, "ai-provider-failed", gemini.LastErrorMessage ?? "Gemini AI could not compare quotations right now.", http.TraceIdentifier);
             }
 
-            var cleaned = raw.Trim();
-            if (cleaned.StartsWith("```", StringComparison.Ordinal))
+            var cleaned = StripMarkdownFences(raw);
+            var jsonCandidate = cleaned;
+            var firstBrace = cleaned.IndexOf('{');
+            var lastBrace = cleaned.LastIndexOf('}');
+            if (firstBrace >= 0 && lastBrace > firstBrace)
             {
-                var nl = cleaned.IndexOf('\n');
-                if (nl >= 0) cleaned = cleaned[(nl + 1)..];
-                if (cleaned.EndsWith("```", StringComparison.Ordinal)) cleaned = cleaned[..^3];
-                cleaned = cleaned.Trim();
+                jsonCandidate = cleaned[firstBrace..(lastBrace + 1)];
             }
 
-            string aiSummary = cleaned;
+            var parsedValidJson = false;
+            string aiSummary = string.Empty;
             string[] aiHighlights = [];
             string recId = lowest?.QuotationId ?? string.Empty;
 
             try
             {
-                using var parsed = JsonDocument.Parse(cleaned);
+                using var parsed = JsonDocument.Parse(jsonCandidate);
                 var root = parsed.RootElement;
                 if (root.TryGetProperty("summaryText", out var st) && st.ValueKind == JsonValueKind.String)
-                    aiSummary = st.GetString()?.Trim() ?? aiSummary;
+                {
+                    var extractedSummary = st.GetString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(extractedSummary))
+                    {
+                        aiSummary = extractedSummary;
+                        parsedValidJson = true;
+                    }
+                }
                 if (root.TryGetProperty("comparisonHighlights", out var ch) && ch.ValueKind == JsonValueKind.Array)
                     aiHighlights = ch.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!.Trim()).Where(s => s.Length > 0).ToArray();
                 if (root.TryGetProperty("recommendedInspectFirstId", out var rid) && rid.ValueKind == JsonValueKind.String)
@@ -642,15 +663,27 @@ public static class AgreementLifecycleEndpoints
 
             var recQuote = quotes.FirstOrDefault(q => q.Id == recId);
             var recOrgName = recQuote is not null && orgLookup.TryGetValue(recQuote.OrgId, out var ro) ? ro.TradingName : lowestOrgName;
+            if (string.IsNullOrWhiteSpace(aiSummary))
+            {
+                var lowestText = lowest?.AmountMinorUnits is { } lm ? $"LKR {lm / 100.0m:N2}" : "unpriced items";
+                var highestText = highest?.AmountMinorUnits is { } hm ? $"LKR {hm / 100.0m:N2}" : "unpriced items";
+                aiSummary = $"Compared {quotes.Count} submitted contractor quotations ranging from {lowestText} ({lowestOrgName}) to {highestText}. Review BOQ completeness, payment terms, and timeline before awarding.";
+            }
             if (aiHighlights.Length == 0)
             {
-                aiHighlights = advisory.Value.Facts.Select(f => $"Quote {f.QuotationId} v{f.VersionNo}: {(f.AmountMinorUnits is null ? "Contains unpriced items" : $"LKR {f.AmountMinorUnits.Value / 100.0m:N2}")}").ToArray();
+                aiHighlights = quotes.Select(q =>
+                {
+                    var fact = advisory.Value.Facts.FirstOrDefault(f => f.QuotationId == q.Id);
+                    var firmName = orgLookup.TryGetValue(q.OrgId, out var o) ? o.TradingName : "Bidder";
+                    var amtText = fact?.AmountMinorUnits is null ? "Contains unpriced items" : $"LKR {fact.AmountMinorUnits.Value / 100.0m:N2}";
+                    return $"{firmName} (v{q.VersionNo}): {amtText} — {q.ProposedDurationMonths} months";
+                }).ToArray();
             }
 
-            return Results.Ok(new
+            var compareResponse = new
             {
                 advisory.Value.Feature,
-                ProviderState = "gemini-live",
+                ProviderState = parsedValidJson ? "gemini-live" : "gemini-fallback",
                 Model = gemini.ModelId,
                 advisory.Value.SelectsContractor,
                 advisory.Value.InventsPrices,
@@ -663,7 +696,12 @@ public static class AgreementLifecycleEndpoints
                 lowestBidQuoteId = lowest?.QuotationId,
                 highestBidQuoteId = highest?.QuotationId,
                 medianAmountMinorUnits = medianMinor
-            });
+            };
+            if (parsedValidJson)
+            {
+                await TryWriteAdvisoryCacheAsync(db, projectId, resolved.Actor.UserId, "QuotationComparisonCache", compareCacheKey, gemini.ModelId, aiSummary, compareResponse, cancellationToken);
+            }
+            return Results.Ok(compareResponse);
         }
 
         var (providerState, aiNarrative, providerError) = await ProbeProviderAsync(provider, TenderAdvisoryFeatures.QuotationComparison, promptContext, http.TraceIdentifier, cancellationToken);
@@ -696,6 +734,7 @@ public static class AgreementLifecycleEndpoints
         HttpContext http,
         BuildZyncDbContext db,
         IAdvisoryModelProvider? provider,
+        BuildZync.Application.Features.AiServices.IGeminiApiClient? gemini,
         CancellationToken cancellationToken)
     {
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
@@ -736,12 +775,129 @@ public static class AgreementLifecycleEndpoints
             $"- {l.ItemCode} | {l.Description} | qty={l.Quantity} {l.Unit} | amt={(l.AmountMinorUnits is { } a ? $"LKR {a / 100.0m:N2}" : "UNPRICED")}");
         var boqContext = $"Quotation {quote.Id} v{quote.VersionNo}, Duration={quote.ProposedDurationMonths} months, Total=LKR {quote.TotalBidMinorUnits / 100.0m:N2}.\nBOQ Lines:\n{string.Join("\n", boqLineSummary)}\nFindings: {string.Join(", ", advisory.Value.Findings.Select(f => $"{f.Kind}:{f.LineId}"))}";
 
-        var (providerState, aiNarrative, providerError) = await ProbeProviderAsync(provider, TenderAdvisoryFeatures.BoqRisk, boqContext, http.TraceIdentifier, cancellationToken);
-        if (providerError is not null) return providerError;
-
         var unpricedCount = lines.Count(l => l.AmountMinorUnits is null);
         var completeness = lines.Count == 0 ? 50 : Math.Clamp((int)Math.Round(((lines.Count - unpricedCount) * 100.0) / lines.Count), 0, 100);
         var riskLevel = unpricedCount > 0 ? "high" : (advisory.Value.Findings.Count > 1 ? "medium" : "low");
+
+        if (gemini is { IsConfigured: true })
+        {
+            var boqCacheKey = ComputeAdvisoryCacheKey($"boq-v2|{quote.Id}|v{quote.VersionNo}|{quote.TotalBidMinorUnits}|{lines.Count}|{unpricedCount}");
+            var cachedBoqJson = await TryReadAdvisoryCacheAsync(db, quote.ProjectId, "BoqRiskCache", boqCacheKey, cancellationToken);
+            if (!string.IsNullOrWhiteSpace(cachedBoqJson))
+            {
+                return Results.Content(cachedBoqJson, "application/json");
+            }
+
+            var systemInstruction =
+                "You are BuildZync's Senior Sri Lankan Quantity Surveyor & BOQ Risk Auditor (CIDA standards). " +
+                "Inspect the contractor's BOQ lines strictly from the supplied facts to identify unpriced items, front-loading, lump-sum ambiguities, and clarification questions. " +
+                "Never invent prices or mutate the quotation. Respond with STRICT valid JSON only (no markdown fences).";
+            var jsonPrompt =
+                boqContext + "\n\n" +
+                "Return STRICT JSON with exact keys:\n" +
+                "{\n" +
+                "  \"riskLevel\": \"low|medium|high\",\n" +
+                "  \"summaryText\": \"2-3 concise sentences summarizing BOQ completeness and pricing risk\",\n" +
+                "  \"riskAlerts\": [\"2 to 4 concrete BOQ risks referencing actual item codes/descriptions\"],\n" +
+                "  \"positivePoints\": [\"1 to 3 strengths observed in the BOQ\"],\n" +
+                "  \"suggestedQuestions\": [\"2 to 4 practical clarification questions the Owner should ask before award\"]\n" +
+                "}";
+
+            var raw = await gemini.GenerateContentAsync(jsonPrompt, systemInstruction, null, null, null, maxOutputTokens: 5000, cancellationToken: cancellationToken);
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return Problem(503, "ai-provider-failed", gemini.LastErrorMessage ?? "Gemini AI could not analyze BOQ risks right now.", http.TraceIdentifier);
+            }
+
+            var cleaned = StripMarkdownFences(raw);
+            var jsonCandidate = cleaned;
+            var firstBrace = cleaned.IndexOf('{');
+            var lastBrace = cleaned.LastIndexOf('}');
+            if (firstBrace >= 0 && lastBrace > firstBrace)
+            {
+                jsonCandidate = cleaned[firstBrace..(lastBrace + 1)];
+            }
+
+            var parsedValidJson = false;
+            string aiSummary = string.Empty;
+            string aiRiskLevel = riskLevel;
+            string[] aiRiskAlerts = [];
+            string[] aiPositivePoints = [];
+            string[] aiQuestions = [];
+
+            try
+            {
+                using var parsed = JsonDocument.Parse(jsonCandidate);
+                var root = parsed.RootElement;
+                if (root.TryGetProperty("riskLevel", out var rl) && rl.ValueKind == JsonValueKind.String)
+                {
+                    var lvl = rl.GetString()?.Trim().ToLowerInvariant();
+                    if (lvl is "low" or "medium" or "high") aiRiskLevel = lvl;
+                }
+                if (root.TryGetProperty("summaryText", out var st) && st.ValueKind == JsonValueKind.String)
+                {
+                    var extracted = st.GetString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(extracted))
+                    {
+                        aiSummary = extracted;
+                        parsedValidJson = true;
+                    }
+                }
+                if (root.TryGetProperty("riskAlerts", out var ra) && ra.ValueKind == JsonValueKind.Array)
+                    aiRiskAlerts = ra.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!.Trim()).Where(s => s.Length > 0).ToArray();
+                if (root.TryGetProperty("positivePoints", out var pp) && pp.ValueKind == JsonValueKind.Array)
+                    aiPositivePoints = pp.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!.Trim()).Where(s => s.Length > 0).ToArray();
+                if (root.TryGetProperty("suggestedQuestions", out var sq) && sq.ValueKind == JsonValueKind.Array)
+                    aiQuestions = sq.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!.Trim()).Where(s => s.Length > 0).ToArray();
+            }
+            catch (JsonException)
+            {
+            }
+
+            if (string.IsNullOrWhiteSpace(aiSummary))
+            {
+                aiSummary = unpricedCount > 0
+                    ? $"BOQ audit found {unpricedCount} unpriced item(s) out of {lines.Count} total lines. Request clarification on missing amounts before awarding."
+                    : $"All {lines.Count} BOQ line items are priced (completeness {completeness}%). Confirm material brands and provisional sums before award.";
+            }
+            if (aiRiskAlerts.Length == 0)
+                aiRiskAlerts = advisory.Value.Findings.Select(f => $"{f.Kind} (line {f.LineId})").ToArray();
+            if (aiPositivePoints.Length == 0 && unpricedCount == 0)
+                aiPositivePoints = new[] { "All BOQ line items have priced amounts." };
+            if (aiQuestions.Length == 0)
+                aiQuestions = unpricedCount > 0
+                    ? new[] { "Please price missing BOQ line items or confirm provisional allowances." }
+                    : new[] { "Confirm material specifications and brand allowances before award." };
+
+            var boqResponse = new
+            {
+                advisory.Value.Feature,
+                ProviderState = parsedValidJson ? "gemini-live" : "gemini-fallback",
+                Model = gemini.ModelId,
+                advisory.Value.MutatesQuotation,
+                advisory.Value.ClaimsCompliance,
+                advisory.Value.Findings,
+                advisory.Value.UntrustedText,
+                advisory.Value.InstructionsFollowed,
+                quotationId,
+                riskLevel = aiRiskLevel,
+                completenessScore = completeness,
+                summaryText = aiSummary,
+                aiNarrative = aiSummary,
+                riskAlerts = aiRiskAlerts,
+                positivePoints = aiPositivePoints,
+                suggestedQuestions = aiQuestions,
+                attachmentNotes = advisory.Value.UntrustedText
+            };
+            if (parsedValidJson)
+            {
+                await TryWriteAdvisoryCacheAsync(db, quote.ProjectId, resolved.Actor.UserId, "BoqRiskCache", boqCacheKey, gemini.ModelId, aiSummary, boqResponse, cancellationToken);
+            }
+            return Results.Ok(boqResponse);
+        }
+
+        var (providerState, aiNarrative, providerError) = await ProbeProviderAsync(provider, TenderAdvisoryFeatures.BoqRisk, boqContext, http.TraceIdentifier, cancellationToken);
+        if (providerError is not null) return providerError;
 
         return Results.Ok(new
         {
@@ -772,6 +928,7 @@ public static class AgreementLifecycleEndpoints
         EfAgreementLifecycleService service,
         BuildZyncDbContext db,
         IAdvisoryModelProvider? provider,
+        BuildZync.Application.Features.AiServices.IGeminiApiClient? gemini,
         CancellationToken cancellationToken)
     {
         var resolved = await TenderSessionActor.ResolveAsync(http, cancellationToken);
@@ -789,7 +946,154 @@ public static class AgreementLifecycleEndpoints
             return Problem(412, explained.Failure ?? "stale-version", explained.Message, http.TraceIdentifier);
         }
 
-        var agrContext = $"Agreement {read.Agreement.ContractRefNo} v{read.Agreement.AgreementVersion}, Sum=LKR {read.Agreement.AgreedContractSumMinorUnits / 100.0m:N2}, Retention={read.Agreement.RetentionPct:N2}%, DLP={read.Agreement.DefectLiabilityMonths} months, Locale={req?.Locale ?? "en"}.";
+        var locale = string.IsNullOrWhiteSpace(req?.Locale) ? "en" : req!.Locale!.Trim();
+        var agrContext = $"Agreement {read.Agreement.ContractRefNo} v{read.Agreement.AgreementVersion}, Quotation={read.Agreement.QuotationId} (v{read.Agreement.QuotationVersion}), Sum=LKR {read.Agreement.AgreedContractSumMinorUnits / 100.0m:N2}, Retention={read.Agreement.RetentionPct:N2}%, DLP={read.Agreement.DefectLiabilityMonths} months, Locale={locale}.";
+
+        if (gemini is { IsConfigured: true })
+        {
+            var agrCacheKey = ComputeAdvisoryCacheKey($"agr-v2|{read.Agreement.Id}|v{read.Agreement.AgreementVersion}|{locale.ToLowerInvariant()}");
+            var cachedAgrJson = await TryReadAdvisoryCacheAsync(db, read.Snapshot.ProjectId, "AgreementExplainCache", agrCacheKey, cancellationToken);
+            if (!string.IsNullOrWhiteSpace(cachedAgrJson))
+            {
+                return Results.Content(cachedAgrJson, "application/json");
+            }
+
+            var langName = locale.ToLowerInvariant() switch
+            {
+                "ta" => "Tamil (keep legal/construction terms clear)",
+                "si" => "Sinhala (keep legal/construction terms clear)",
+                _ => "English"
+            };
+            var systemInstruction =
+                "You are BuildZync's Plain-Language Construction Agreement Explainer for Sri Lankan Project Owners. " +
+                "Explain the contract sum, retention holdback, defect liability period, and variation protections strictly from the provided facts. " +
+                "State clearly that this is plain-language guidance and not formal legal advice. Respond with STRICT valid JSON only (no markdown fences).";
+            var jsonPrompt =
+                agrContext + $"\nOutput Language: {langName}\n\n" +
+                "Return STRICT JSON with exact keys:\n" +
+                "{\n" +
+                "  \"overview\": \"2-3 sentence plain-language summary of what this agreement binds\",\n" +
+                "  \"clauses\": [\n" +
+                "    { \"clauseId\": \"CL-01\", \"title\": \"...\", \"plainSummary\": \"...\", \"ownerProtectionNote\": \"...\", \"requiresAttention\": false }\n" +
+                "  ],\n" +
+                "  \"preSignChecklist\": [\"3 to 4 practical items the Owner should double-check before signing\"]\n" +
+                "}";
+
+            var raw = await gemini.GenerateContentAsync(jsonPrompt, systemInstruction, null, null, null, maxOutputTokens: 5000, cancellationToken: cancellationToken);
+            if (string.IsNullOrWhiteSpace(raw))
+            {
+                return Problem(503, "ai-provider-failed", gemini.LastErrorMessage ?? "Gemini AI could not explain the agreement right now.", http.TraceIdentifier);
+            }
+
+            var cleaned = StripMarkdownFences(raw);
+            var jsonCandidate = cleaned;
+            var firstBrace = cleaned.IndexOf('{');
+            var lastBrace = cleaned.LastIndexOf('}');
+            if (firstBrace >= 0 && lastBrace > firstBrace)
+            {
+                jsonCandidate = cleaned[firstBrace..(lastBrace + 1)];
+            }
+
+            var parsedValidJson = false;
+            string aiOverview = string.Empty;
+            var aiClauses = new List<object>();
+            string[] aiChecklist = [];
+
+            try
+            {
+                using var parsed = JsonDocument.Parse(jsonCandidate);
+                var root = parsed.RootElement;
+                if (root.TryGetProperty("overview", out var ov) && ov.ValueKind == JsonValueKind.String)
+                {
+                    var extracted = ov.GetString()?.Trim();
+                    if (!string.IsNullOrWhiteSpace(extracted))
+                    {
+                        aiOverview = extracted;
+                        parsedValidJson = true;
+                    }
+                }
+                if (root.TryGetProperty("clauses", out var clArr) && clArr.ValueKind == JsonValueKind.Array)
+                {
+                    var idx = 1;
+                    foreach (var cl in clArr.EnumerateArray())
+                    {
+                        if (cl.ValueKind != JsonValueKind.Object) continue;
+                        var cid = cl.TryGetProperty("clauseId", out var p1) && p1.ValueKind == JsonValueKind.String ? p1.GetString()!.Trim() : $"CL-{idx:D2}";
+                        var title = cl.TryGetProperty("title", out var p2) && p2.ValueKind == JsonValueKind.String ? p2.GetString()!.Trim() : $"Clause {idx}";
+                        var summary = cl.TryGetProperty("plainSummary", out var p3) && p3.ValueKind == JsonValueKind.String ? p3.GetString()!.Trim() : string.Empty;
+                        var note = cl.TryGetProperty("ownerProtectionNote", out var p4) && p4.ValueKind == JsonValueKind.String ? p4.GetString()!.Trim() : string.Empty;
+                        var attn = cl.TryGetProperty("requiresAttention", out var p5) && p5.ValueKind == JsonValueKind.True;
+                        if (!string.IsNullOrWhiteSpace(summary))
+                        {
+                            aiClauses.Add(new { clauseId = cid, title, plainSummary = summary, ownerProtectionNote = note, requiresAttention = attn });
+                            idx++;
+                        }
+                    }
+                }
+                if (root.TryGetProperty("preSignChecklist", out var ck) && ck.ValueKind == JsonValueKind.Array)
+                    aiChecklist = ck.EnumerateArray().Where(e => e.ValueKind == JsonValueKind.String).Select(e => e.GetString()!.Trim()).Where(s => s.Length > 0).ToArray();
+            }
+            catch (JsonException)
+            {
+            }
+
+            if (string.IsNullOrWhiteSpace(aiOverview))
+            {
+                aiOverview = explained.Value.Summary;
+            }
+            if (aiClauses.Count == 0)
+            {
+                aiClauses.Add(new
+                {
+                    clauseId = "CL-01",
+                    title = "Contract Sum & Quoted Version",
+                    plainSummary = $"Locks selected quotation {read.Agreement.QuotationId} (v{read.Agreement.QuotationVersion}) at LKR {read.Agreement.AgreedContractSumMinorUnits / 100.0m:N2}.",
+                    ownerProtectionNote = "Only the exact selected quotation version is bound; changes require a formal variation.",
+                    requiresAttention = false
+                });
+                aiClauses.Add(new
+                {
+                    clauseId = "CL-02",
+                    title = "Retention & Defect Liability",
+                    plainSummary = $"Retention of {read.Agreement.RetentionPct:N2}% with {read.Agreement.DefectLiabilityMonths} months defect liability period.",
+                    ownerProtectionNote = "Protects Owner against latent defects until handover completion.",
+                    requiresAttention = false
+                });
+            }
+            if (aiChecklist.Length == 0)
+            {
+                aiChecklist = new[]
+                {
+                    "Verify agreed contract sum matches selected quotation.",
+                    "Confirm retention percentage and defect liability period.",
+                    "Confirm both parties sign the exact same agreement version."
+                };
+            }
+
+            var agrResponse = new
+            {
+                explained.Value.Feature,
+                ProviderState = parsedValidJson ? "gemini-live" : "gemini-fallback",
+                Model = gemini.ModelId,
+                explained.Value.AgreementId,
+                explained.Value.Version,
+                Summary = aiOverview,
+                explained.Value.LegalAdvice,
+                explained.Value.ConfirmedByModel,
+                overview = aiOverview,
+                aiNarrative = aiOverview,
+                clauses = aiClauses,
+                preSignChecklist = aiChecklist,
+                language = locale,
+                agreementRevision = explained.Value.Version
+            };
+            if (parsedValidJson)
+            {
+                await TryWriteAdvisoryCacheAsync(db, read.Snapshot.ProjectId, resolved.Actor?.UserId, "AgreementExplainCache", agrCacheKey, gemini.ModelId, aiOverview, agrResponse, cancellationToken);
+            }
+            return Results.Ok(agrResponse);
+        }
+
         var (providerState, aiNarrative, providerError) = await ProbeProviderAsync(provider, TenderAdvisoryFeatures.AgreementExplanation, agrContext, http.TraceIdentifier, cancellationToken);
         if (providerError is not null) return providerError;
 
@@ -828,9 +1132,112 @@ public static class AgreementLifecycleEndpoints
                 "Verify agreed contract sum matches selected quotation.",
                 "Confirm both parties sign the exact same agreement version."
             },
-            language = req?.Locale ?? "en",
+            language = locale,
             agreementRevision = explained.Value.Version
         });
+    }
+
+    private static string StripMarkdownFences(string raw)
+    {
+        var cleaned = raw.Trim();
+        if (cleaned.StartsWith("```", StringComparison.Ordinal))
+        {
+            var nl = cleaned.IndexOf('\n');
+            if (nl >= 0) cleaned = cleaned[(nl + 1)..];
+            if (cleaned.EndsWith("```", StringComparison.Ordinal)) cleaned = cleaned[..^3];
+            cleaned = cleaned.Trim();
+        }
+        return cleaned;
+    }
+
+    private const string AdvisoryCachePromptVersion = "v2.0-gemini-advisory-cache";
+
+    private static string ComputeAdvisoryCacheKey(string raw)
+    {
+        var bytes = System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(raw));
+        return Convert.ToHexString(bytes)[..24].ToLowerInvariant();
+    }
+
+    private static async Task<string?> TryReadAdvisoryCacheAsync(
+        BuildZyncDbContext db,
+        string projectId,
+        string outputKind,
+        string cacheKey,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await db.Set<BuildZync.Domain.Modules.Administration.AiGeneratedOutput>().AsNoTracking()
+                .Where(o => o.ProjectId == projectId
+                    && o.OutputKind == outputKind
+                    && o.PromptVersion == AdvisoryCachePromptVersion
+                    && o.SourceEntityId == cacheKey)
+                .OrderByDescending(o => o.CreatedAt)
+                .Select(o => o.OutputJson)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static async Task TryWriteAdvisoryCacheAsync(
+        BuildZyncDbContext db,
+        string projectId,
+        string? userId,
+        string outputKind,
+        string cacheKey,
+        string modelId,
+        string summaryText,
+        object responsePayload,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var now = DateTimeOffset.UtcNow;
+            var jobId = "job_" + Guid.NewGuid().ToString("N");
+            var outputId = "out_" + Guid.NewGuid().ToString("N");
+            var json = JsonSerializer.Serialize(responsePayload, new JsonSerializerOptions(JsonSerializerDefaults.Web));
+            db.Set<BuildZync.Domain.Modules.Administration.AiJobRun>().Add(new BuildZync.Domain.Modules.Administration.AiJobRun
+            {
+                Id = jobId,
+                ProjectId = projectId,
+                RequestedByUserId = userId ?? "system",
+                JobKind = outputKind,
+                ModelId = modelId,
+                PromptVersion = AdvisoryCachePromptVersion,
+                Status = "Succeeded",
+                CompletedAt = now,
+                SourceEntityType = outputKind,
+                SourceEntityId = cacheKey,
+                CreatedAt = now
+            });
+            db.Set<BuildZync.Domain.Modules.Administration.AiGeneratedOutput>().Add(new BuildZync.Domain.Modules.Administration.AiGeneratedOutput
+            {
+                Id = outputId,
+                JobId = jobId,
+                ProjectId = projectId,
+                RequestedByUserId = userId ?? "system",
+                FeatureCode = outputKind,
+                SourceEntityType = outputKind,
+                SourceEntityId = cacheKey,
+                OutputKind = outputKind,
+                OutputJson = json,
+                SummaryText = summaryText.Length > 500 ? summaryText[..500] : summaryText,
+                ModelId = modelId,
+                PromptVersion = AdvisoryCachePromptVersion,
+                OutputSchemaVersion = "2.0",
+                ReviewState = "AdvisoryOnly",
+                ReviewRequired = true,
+                CreatedAt = now
+            });
+            await db.SaveChangesAsync(cancellationToken);
+        }
+        catch
+        {
+            // Cache write is best-effort; never fail a live AI response
+        }
     }
 
     private static async Task<(string State, string? Narrative, IResult? Error)> ProbeProviderAsync(

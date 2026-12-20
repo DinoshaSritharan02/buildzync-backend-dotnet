@@ -193,9 +193,22 @@ builder.Services.AddCors(options =>
 });
 
 // BuildZync application, object storage (Cloudflare R2 presigned / local dev fallback), and database
+builder.Services.AddSingleton<RealtimeEventBus>();
 builder.Services.AddBuildZyncApplication();
 builder.Services.AddBuildZyncObjectStorage(builder.Configuration);
 builder.Services.Configure<GeminiOptions>(builder.Configuration.GetSection(GeminiOptions.SectionName));
+builder.Services.PostConfigure<GeminiOptions>(options =>
+{
+    if (string.IsNullOrWhiteSpace(options.ApiKey))
+    {
+        var fallbackKey = builder.Configuration["Gemini:ApiKey"]
+            ?? builder.Configuration["BuildZync:Ai:ApiKey"];
+        if (!string.IsNullOrWhiteSpace(fallbackKey))
+        {
+            options.ApiKey = fallbackKey.Trim();
+        }
+    }
+});
 builder.Services.AddHttpClient<IGeminiApiClient, GeminiApiClient>();
 
 builder.Services.AddGoogleOidcAuthentication(
@@ -273,9 +286,11 @@ if (!app.Environment.IsDevelopment() && string.IsNullOrWhiteSpace(containerPort)
 app.UseCors("BuildZyncSessionBrowser");
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseBuildZyncRealtimeBroadcast();
 
 // Infrastructure, Object Storage & Health
 app.MapBuildZyncHealth();
+app.MapRealtimeEventEndpoints();
 app.MapFileStorageEndpoints();
 app.MapMobileReleaseAndWebhookEndpoints();
 
